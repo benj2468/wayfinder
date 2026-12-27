@@ -13,8 +13,9 @@ and OGM schedule:
 
 - `honest`: those relays behave. Every move here is a false one.
 - `drops data`: from `ONSET_S` they drop all data and relay all else.
-- `drops data, reports`: they drop delivery reports too, so a relay on the way
-  back can discredit an honest first hop on the way out (design 46 §4.2).
+- `drops data, reports`: they drop all data and all delivery reports. This is
+  not design 46 §4.2's report-path dropper, which drops reports only: that one
+  carries data, so it reads good and can keep a flow it draws in.
 
 **What is measured.** Each time the streams send, in `[MEASURE_FROM_S,
 MEASURE_TO_S]`, each source's routing record and delivery ratios are read.
@@ -35,8 +36,9 @@ source's record whose route is worth most.
   relays to the same destination would move that traffic too, and the TQ it
   advertises would follow.
 - The factor's TQ is `last_tq`, held to the used path's own: Python cannot read
-  the echo ratio the router also applies, nor the bound that keeps a router
-  from choosing a path worse than it advertised (design 47).
+  whether a path is late or its neighbour missed its keep-alives, which the
+  router ranks above TQ, nor the bound that keeps a router from choosing a path
+  worse than it advertised (design 47).
 
 **What it finds.** Seeds 0-19 on two draws of the OGM schedule (`--mac-offset`
 0 and 1000), about 2.5 minutes each on four cores. Expected delivery, both
@@ -51,22 +53,27 @@ draws, `gain` in points with the 95% intervals' widest ends:
 | 4 | drops data | 0.35-0.36 | +7.9, +8.6 [+4.2, +12.8] | +9.3, +9.7 [+6.4, +13.2] | 0.61 |
 | 4 | drops data, reports | 0.36 | +6.7, +7.1 [+2.8, +11.5] | +9.2, +8.9 [+5.4, +12.9] | 0.61-0.62 |
 
-- **Acting only on a failing hop is the better rule**, in every arm. Plain
-  `ratio` moves about a third of an honest field's packets over ordinary loss,
-  and they arrive less often for it. `failing` moves under 2%.
+- **Acting only on a failing hop is the better rule** on honest fields: 1.3 to
+  1.7 points over `ratio` [+0.5, +2.6], paired by field. Plain `ratio` moves
+  about a third of their packets over ordinary loss, and they arrive less often
+  for it. `failing` moves under 2%.
+- **Under attack it is also ahead**, by 1.8 to 3.1 points [+0.6, +4.8], except
+  with four dropping only data: 1.1 to 1.4 points, and the interval includes
+  none [-0.6, +3.7].
 - **Most of the loss stays.** No hop the source can pick is worth more than
   0.61 with four captured, and `failing` gets about a third of the way there.
-- **Dropping reports helps the attacker little** under `failing`: it moves
-  1.2-1.5% of packets onto a captured radio instead of 0.4-0.7%.
+- **A radio that drops data gains little by dropping reports too** under
+  `failing`: 1.2-1.5% of packets move onto a captured radio instead of 0.4-0.7%.
 - `Row.in_use` is 0.3 to 1.9 points above `Row.delivered` in every cell.
 
 **Checked by applying it.** A throwaway router that ranks by either rule, on the
 same episodes, gained what the shadow says it would, within 1.5 points in every
 cell. The numbers are in wf-6u6g.
 
-Not measured: a radio that drops under half its data, which `failing` never
-acts on by design, and a relay failure or a jammer (`reroute_sweep.py`,
-`jammer_sweep.py`).
+Not measured: §4.2's report-path dropper, which design 46 §3.6 calls the main
+thing a proposal has to answer; a radio that drops under half its data, which
+`failing` never acts on by design; and a relay failure or a jammer
+(`reroute_sweep.py`, `jammer_sweep.py`).
 
 Run: `uv run --group sim python sim/scenarios/delivery_rank_shadow.py
 [--seeds N] [--mac-offset N] [--jobs N]`
@@ -388,13 +395,22 @@ def summarise(episodes: Sequence[Episode], rule: str) -> Row:
 
 
 def gain_interval(
-    episodes: Sequence[Episode], rule: str, *, draws: int = 10_000
+    episodes: Sequence[Episode],
+    rule: str,
+    *,
+    over: str | None = None,
+    draws: int = 10_000,
 ) -> tuple[float, float]:
-    """A 95% bootstrap interval, over fields, of the mean of `with_factor -
-    in_use`. A field run on several schedules is resampled whole."""
+    """A 95% bootstrap interval, over fields, of the mean of `rule`'s
+    `with_factor` minus that of the rule `over`, or minus `in_use` without one.
+    A field run on several schedules is resampled whole."""
+
+    def base(d: Decision) -> float:
+        return d.in_use if over is None else d.picks[over].worth
+
     by_seed: dict[int, list[float]] = {}
     for e in episodes:
-        gain = _share(e, lambda d: d.picks[rule].worth - d.in_use)
+        gain = _share(e, lambda d: d.picks[rule].worth - base(d))
         by_seed.setdefault(e.seed, []).append(gain)
     gains = [statistics.fmean(g) for g in by_seed.values()]
     rng = Random(0)
@@ -433,6 +449,12 @@ def main(argv: Sequence[str] | None = None) -> None:
                 + " | ".join(f"{v:.3f}" for v in row)
                 + f" | [{low:+.3f}, {high:+.3f}]"
             )
+        ratio, failing = (summarise(ran, rule).with_factor for rule in RULES)
+        low, high = gain_interval(ran, "failing", over="ratio")
+        print(
+            f"  {k} | {arm} | failing over ratio | {failing - ratio:+.3f}"
+            f" | [{low:+.3f}, {high:+.3f}]"
+        )
 
 
 if __name__ == "__main__":
