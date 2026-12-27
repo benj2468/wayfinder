@@ -207,9 +207,27 @@ crowded run fell from 99.7% to 84.4%.
 **What it does not do.** Multicast lists, echoes and certificate requests are not
 remembered. A node that relays more than eight other packets before the first
 comes back does not notice the loop. An application that sends the same bytes
-over and over, on a route that has just grown by three hops, makes one relay take
-its second-best path until the next OGM. On an authenticated mesh a member could
-do the same on purpose, to relays its own packets pass through.
+over and over, on a route that has just grown by three hops, looks like a loop
+once: each relay behind the new hops takes its second-best path until the next OGM,
+or drops that one packet if it has no other. The new TTL is remembered, so the
+next copy is an ordinary packet again.
+
+**What a false return can do.** Payloads are not encrypted, so any node in range can
+record a unicast and send it to the relay again with a TTL three lower. If the
+relay believes it, its best path to that destination ranks last until the next OGM,
+and a re-flood it is still holding for that path is not sent. Repeated once per
+OGM, that holds the path down, and the second-best path may run through the
+sender, which need have no traffic to that destination itself. That is a way
+around the TQ clamp in `handle_ogm`, which is there to blunt such attraction.
+
+- **On an authenticated mesh an outsider cannot.** `strip_directed`
+  (`wayfinder-driver-core`) passes a unicast to the engine only if `verify_directed`
+  accepts it: the tag covers the TTL, and its counter is good for once.
+  `a_recorded_unicast_sent_again_does_not_look_like_a_loop` pins it.
+- **A member can**, at any relay it is a proven neighbour of. It gains no more than
+  second place: a path is still chosen by TQ among the rest, and the path comes back
+  with its next OGM.
+- **On an open mesh anyone in range can**, as they can forge an OGM there.
 
 ## 4. Part B, not built: a heard keep-alive keeps a direct route
 

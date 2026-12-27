@@ -4597,22 +4597,12 @@ mod tests {
         assert!(sink.mesh.is_empty(), "and nothing is relayed on its behalf");
     }
 
-    /// The relay-laundering half, which is the worse one: a group-addressed
-    /// unicast whose inner dest is a *third* node must not be forwarded,
-    /// because forwarding is where this node stamps its own genuine pairwise
-    /// tag onto content it never authenticated (`plan_dispatch` re-tags every
-    /// directed frame it sends). A peer two hops from the attacker would
-    /// otherwise accept the injection as authenticated member traffic.
-    ///
-    /// The tagged frame relayed first is the control: it proves the route and
-    /// the forwarding path are live, so the attack's empty sink means *refused*
-    /// rather than *unroutable*. Mirrors
-    /// `red_team.py::attack_injected_directed_laundered_by_relay`.
-    #[test]
-    fn a_group_addressed_unicast_is_never_laundered_by_a_relay() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let (mut router, mut peer) = router_with_verified_peer(&authority);
-        let mut third = member_auth(&authority, 3, mac(3));
+    /// A relay (`mac(1)`) between two neighbours it has proved: `mac(2)`, its
+    /// next hop to `mac(3)`, and `mac(4)`, which is returned so that a test can
+    /// tag what it hands the relay.
+    fn relay_between_members(authority: &Authority) -> (CentralRouter, OgmAuth) {
+        let (mut router, mut peer) = router_with_verified_peer(authority);
+        let mut third = member_auth(authority, 3, mac(3));
         prove_peer(&mut router, &mut peer);
 
         // `mac(3)`'s own signed OGM reaches the router over `mac(2)`, so the
@@ -4634,7 +4624,7 @@ mod tests {
 
         // A second neighbour, to hand the router a packet it may relay to
         // `mac(2)`: one from `mac(2)` itself would never be sent back there.
-        let mut upstream = member_auth(&authority, 4, mac(4));
+        let mut upstream = member_auth(authority, 4, mac(4));
         let ogm = signed_ogm_bytes(&mut upstream, mac(4), 1);
         let link = frame_bytes(Mac::BROADCAST, mac(4), DEFAULT_BATMAN_ETHER_TYPE, &ogm);
         handle_mesh_frame(
@@ -4649,6 +4639,75 @@ mod tests {
         );
         let router_ogm = signed_ogm_bytes(router.auth_mut().unwrap(), mac(1), 2);
         assert_eq!(upstream.verify_ogm(&router_ogm), OgmVerdict::Verified);
+        (router, upstream)
+    }
+
+    /// Only a member can make a relay think a packet came back (design 62 §3.3).
+    ///
+    /// The tag on every hop covers the TTL and its counter is good for once, so
+    /// an outsider's copy of a recorded unicast never reaches the engine,
+    /// whether its TTL is lowered or not.
+    #[test]
+    fn a_recorded_unicast_sent_again_does_not_look_like_a_loop() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut router, mut upstream) = relay_between_members(&authority);
+        let mut tagged = |ttl: u8| {
+            let mut body = unicast_bytes(mac(3), b"RECORDED");
+            body[2] = ttl;
+            let len = body.len();
+            body.resize(len + DIRECTED_TRAILER_LEN, 0);
+            let (f, trailer) = body.split_at_mut(len);
+            upstream.tag_directed(mac(1), f, trailer).expect("tags");
+            body
+        };
+        let recorded = tagged(50);
+        let mut lowered = recorded.clone();
+        lowered[2] = 47;
+        let returned = tagged(47);
+        let repeated = tagged(47);
+
+        let mut hand_over = |body: &[u8]| {
+            let link = frame_bytes(mac(1), mac(4), DEFAULT_BATMAN_ETHER_TYPE, body);
+            let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
+            let mut sink = CaptureSink::default();
+            handle_mesh_frame(
+                Duration::ZERO,
+                &mut router,
+                0,
+                LinkFrame::ref_from_bytes(&link).unwrap(),
+                LinkMetrics::default(),
+                &mut tx,
+                &[],
+                &mut sink,
+            );
+            sink.mesh.len()
+        };
+        assert_eq!(hand_over(&recorded), 1, "the honest packet is relayed");
+        assert_eq!(hand_over(&recorded), 0, "a plain replay is refused");
+        assert_eq!(hand_over(&lowered), 0, "so is one with a lower TTL");
+        // The first copy the relay believes to have come back is dropped, for
+        // want of another path, and the next at that TTL goes on. So these two
+        // tell a refused copy above from a believed one.
+        assert_eq!(hand_over(&returned), 0, "a member's is the first believed");
+        assert_eq!(hand_over(&repeated), 1, "and the one after it goes on");
+    }
+
+    /// The relay-laundering half, which is the worse one: a group-addressed
+    /// unicast whose inner dest is a *third* node must not be forwarded,
+    /// because forwarding is where this node stamps its own genuine pairwise
+    /// tag onto content it never authenticated (`plan_dispatch` re-tags every
+    /// directed frame it sends). A peer two hops from the attacker would
+    /// otherwise accept the injection as authenticated member traffic.
+    ///
+    /// The tagged frame relayed first is the control: it proves the route and
+    /// the forwarding path are live, so the attack's empty sink means *refused*
+    /// rather than *unroutable*. Mirrors
+    /// `red_team.py::attack_injected_directed_laundered_by_relay`.
+    #[test]
+    fn a_group_addressed_unicast_is_never_laundered_by_a_relay() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut router, mut upstream) = relay_between_members(&authority);
+        let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
 
         // Control: the same packet, honestly addressed and genuinely tagged by
         // `mac(4)`, *is* relayed toward `mac(3)`.

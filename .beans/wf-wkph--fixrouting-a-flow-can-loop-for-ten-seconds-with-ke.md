@@ -46,4 +46,4 @@ Simulation, 20 s of traffic at 5 packets a second, `main` against that fix:
 - Seed 1 at 250 ms, the case to trace: 19 of 100 packets loop, now 3. At 1000 ms, 7 and 4. The other five rows no longer loop on `main` either.
 - 100 random fields, two OGM schedules, adverts alone and 250 ms keep-alives, the flow `pick_flow` chooses and first radio to last (792 pairs of runs): looped packets 47 to 21, runs with 5 or more 5 to 1, delivery 88.8% in both (+0.03 ±0.04 points), frames sent slightly fewer.
 
-What is left is mostly one flow, n0 to n9 on seed 1. It has almost no path: at most 9 of 100 packets arrive in its worst remaining run, where 8 loop (6 before). `select_path` still picks between paths at TQ 0, as traced above, so a packet there can still go round before it is dropped.
+What is left is mostly one flow, n0 to n9 on seed 1. It has almost no path: at most 9 of 100 packets arrive in its worst remaining run, where 8 loop (6 before). `select_path` still picks between paths at TQ 0, as traced above, so a packet there can still go round before it is dropped. That remainder is wf-q0tr.

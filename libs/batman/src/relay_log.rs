@@ -70,9 +70,20 @@ impl RelayLog {
     }
 
     /// Whether this node has relayed `packet`, now at `ttl`, before.
-    pub(crate) fn pass(&self, packet: u32, ttl: u8) -> Pass {
-        match self.relayed.iter().flatten().find(|r| r.packet == packet) {
+    ///
+    /// A return is remembered at its new TTL, so the next copy to arrive with
+    /// that TTL is a [`First`](Pass::First). Otherwise an application that
+    /// sends the same bytes on a route three hops longer than it was would
+    /// lose them all, not one.
+    pub(crate) fn pass(&mut self, packet: u32, ttl: u8) -> Pass {
+        match self
+            .relayed
+            .iter_mut()
+            .flatten()
+            .find(|r| r.packet == packet)
+        {
             Some(r) if ttl.saturating_add(SHORTEST_LOOP) <= r.ttl => {
+                r.ttl = ttl;
                 if r.returned {
                     Pass::ReturnedAgain
                 } else {
