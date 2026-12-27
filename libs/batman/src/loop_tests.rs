@@ -183,6 +183,73 @@ fn packets_that_differ_are_not_a_loop() {
     assert_eq!(relayed_to(&mut engine, SOURCE, 20, b"aa"), Some(mac(2)));
 }
 
+/// An application that sends the same bytes on a route that has just grown by
+/// three hops loses one packet, not all of them.
+#[test]
+fn a_route_that_grew_costs_a_repeated_payload_one_packet() {
+    let mut engine = relay(&[(2, 200)]);
+    assert_eq!(relayed_to(&mut engine, SOURCE, 40, b"a"), Some(mac(2)));
+    assert_eq!(relayed_to(&mut engine, SOURCE, 37, b"a"), None);
+    for _ in 0..3 {
+        assert_eq!(relayed_to(&mut engine, SOURCE, 37, b"a"), Some(mac(2)));
+    }
+    assert_eq!(engine.loops_met(), 1);
+}
+
+/// The same when it grows twice, on a relay with another path.
+#[test]
+fn a_route_that_grew_twice_costs_a_repeated_payload_one_packet() {
+    let mut engine = relay(&[(2, 200), (3, 100)]);
+    relayed_to(&mut engine, SOURCE, 40, b"a");
+    assert_eq!(relayed_to(&mut engine, SOURCE, 37, b"a"), Some(mac(3)));
+    assert_eq!(relayed_to(&mut engine, SOURCE, 34, b"a"), None);
+    for _ in 0..3 {
+        assert_eq!(relayed_to(&mut engine, SOURCE, 34, b"a"), Some(mac(3)));
+    }
+}
+
+/// In a real loop each new copy starts at the TTL its source gave it, so the
+/// one before it being dropped lower down hides nothing.
+#[test]
+fn a_repeated_payload_in_a_loop_is_still_caught() {
+    let mut engine = relay(&[(2, 200)]);
+    for _ in 0..3 {
+        assert_eq!(relayed_to(&mut engine, SOURCE, 40, b"a"), Some(mac(2)));
+        assert_eq!(relayed_to(&mut engine, RETURNS, 37, b"a"), None);
+    }
+}
+
+/// A path whose packets come back is not offered to the neighbours: the
+/// re-flood that was held for it stays home.
+#[test]
+fn a_held_reflood_does_not_offer_a_looping_path() {
+    let ogm = BatmanOgmPacket {
+        packet_type: BatmanPacketType::Ogm.as_u8(),
+        version: BATMAN_VERSION,
+        ttl: 44,
+        flags: 0,
+        seqno: SEQNO.to_be(),
+        orig: mac(DEST),
+        reserved: 0,
+        tq: 190,
+        tvlv_len: 0,
+    };
+    let mut out = [0u8; 256];
+    let mut engine = relay(&[(2, 200)]);
+    relayed_to(&mut engine, SOURCE, 40, b"a");
+    assert!(
+        engine
+            .refresh_reflood(NOW, ogm.as_bytes(), &mut out)
+            .is_some()
+    );
+    relayed_to(&mut engine, RETURNS, 37, b"a");
+    assert!(
+        engine
+            .refresh_reflood(NOW, ogm.as_bytes(), &mut out)
+            .is_none()
+    );
+}
+
 /// The log is a fixed size: an older packet is forgotten, and goes on as it
 /// did before there was one.
 #[test]
