@@ -1444,7 +1444,9 @@ impl<
         if !self.wall.judges_windows() {
             return;
         }
-        self.revocations.prune_expired(self.wall.unix_or_zero());
+        if self.revocations.prune_expired(self.wall.unix_or_zero()) {
+            self.hash_rows.restart_offers();
+        }
     }
 
     /// This node's own membership certificate.
