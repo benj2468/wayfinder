@@ -4105,6 +4105,16 @@ impl<
         self.batman.originator_table.values()
     }
 
+    /// See [`batman::BatmanEngine::prefer_next_hop`].
+    pub fn prefer_next_hop(
+        &mut self,
+        now: core::time::Duration,
+        destination: Mac,
+        neighbor: Option<Mac>,
+    ) -> bool {
+        self.batman.prefer_next_hop(now, destination, neighbor)
+    }
+
     /// The number of originators currently known — O(1).
     pub fn originator_count(&self) -> usize {
         self.batman.originator_table.len()

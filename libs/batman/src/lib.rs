@@ -869,6 +869,9 @@ pub struct OriginatorRecord {
     /// is answered once. Zero before the first, which a counter that starts at
     /// one reaches only by wrapping.
     pub last_echoed: u32,
+    /// The neighbor a caller's policy wants this originator reached through
+    /// ([`BatmanEngine::prefer_next_hop`]), or `None` to rank by TQ alone.
+    pub preferred_hop: Option<Mac>,
     /// How many OGMs this originator has sent since this node last had a packet
     /// for it, saturating at [`NEVER_USED`], where a new record starts. A full
     /// table evicts the highest first, so a route that carries traffic outlives

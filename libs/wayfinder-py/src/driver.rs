@@ -236,6 +236,15 @@ impl PyDriver {
             .collect()
     }
 
+    /// Reach `dest` through `neighbor` whenever a usable path runs through
+    /// it; `None` goes back to ranking by TQ. Returns whether `dest` is known.
+    #[pyo3(signature = (dest, neighbor))]
+    fn prefer_next_hop(&mut self, dest: PyMac, neighbor: Option<PyMac>) -> bool {
+        self.inner
+            .router_mut()
+            .prefer_next_hop(self.last_now, dest.0, neighbor.map(|n| n.0))
+    }
+
     /// How many originators are reachable directly (best next hop is the
     /// destination itself), as opposed to through a relay.
     fn neighbor_count(&self) -> usize {

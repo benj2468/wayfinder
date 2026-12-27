@@ -328,6 +328,10 @@ class PyDriver:
         tracks and the neighbour its frames were handed to. `ratio` is `None`
         until enough frames have been judged."""
 
+    def prefer_next_hop(self, dest: PyMac, neighbor: PyMac | None) -> bool:
+        """Reach `dest` through `neighbor` whenever a usable path runs through
+        it; `None` goes back to ranking by TQ. Returns whether `dest` is known."""
+
     def neighbor_count(self) -> int: ...
     def originator_occupancy(self) -> tuple[int, int]: ...
     def get_egress_interface(self, dest: PyMac) -> PyEgressInterface | None:

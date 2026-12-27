@@ -212,6 +212,13 @@ impl<
             .filter(|p| Some(p.neighbor_ident) != not_via)
             .filter(|p| !Self::path_stale(now_ms, p, seed_ms))
             .filter(|p| self.selectable(now, p.neighbor_ident));
+        if let Some(preferred) = record.preferred_hop.and_then(|hop| {
+            eligible
+                .clone()
+                .find(|p| p.neighbor_ident == hop && !self.keepalive_missed(now, hop))
+        }) {
+            return Some(preferred);
+        }
         let current = record.best_next_hop;
         let holds = |p: &NeighborStats| {
             Some(p.neighbor_ident) == current
@@ -234,6 +241,28 @@ impl<
             })
         });
         self.best_ranked(now, allowed, current, seed_ms)
+    }
+
+    /// Reach `destination` through `neighbor` whenever a usable path runs
+    /// through it, whatever the TQs say; `None` goes back to ranking by TQ.
+    /// Returns whether `destination` is known.
+    ///
+    /// The simulator's experiment on steering (wf-pwgl), not for `main`. It
+    /// orders the paths that already pass every gate and creates none.
+    pub fn prefer_next_hop(
+        &mut self,
+        now: core::time::Duration,
+        destination: Mac,
+        neighbor: Option<Mac>,
+    ) -> bool {
+        let Some(record) = self.originator_table.get_mut(&destination) else {
+            return false;
+        };
+        if record.preferred_hop != neighbor {
+            record.preferred_hop = neighbor;
+            self.refresh_selection(now, destination);
+        }
+        true
     }
 
     /// Note that this node has a packet to send toward `destination`, its own
@@ -2022,6 +2051,7 @@ impl<
                 resync_watch: restored.and_then(|r| r.resync_watch),
                 paths: heapless::Vec::new(),
                 last_echoed: 0,
+                preferred_hop: None,
                 idle_rounds: crate::NEVER_USED,
             };
             // Past capacity the same originators are evicted and re-learned

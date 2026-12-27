@@ -58,6 +58,7 @@ fn holding(mut engine: BatmanEngine<8>, paths: &[NeighborStats]) -> BatmanEngine
         resync_watch: None,
         paths: paths.iter().cloned().collect(),
         last_echoed: 0,
+        preferred_hop: None,
         idle_rounds: crate::NEVER_USED,
     };
     engine.originator_table.insert(mac(DEST), record).unwrap();
