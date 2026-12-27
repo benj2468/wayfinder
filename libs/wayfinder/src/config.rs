@@ -465,18 +465,25 @@ pub struct TapConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct WireGuardConfig {
-    /// Name of the WireGuard interface to create. Defaults to `wf0`.
+    /// Name of the WireGuard interface to create. Defaults to `wfe0`
+    /// ("Wayfinder encrypted").
     pub device_name: String,
     /// The UDP port WireGuard uses on the TAP. Defaults to 51820. Every node of
     /// a mesh must use the same one, since no node is told another's.
     pub port: u16,
+    /// The largest packet the tunnel carries. Defaults to the TAP's
+    /// [`mtu`](TapConfig::mtu) less WireGuard's 80 bytes, which is also the
+    /// most it can be. At least 1280, which IPv6 needs. Set it lower where a
+    /// link of the mesh cannot carry a full-size frame.
+    pub mtu: Option<u16>,
 }
 
 impl Default for WireGuardConfig {
     fn default() -> Self {
         Self {
-            device_name: "wf0".into(),
+            device_name: "wfe0".into(),
             port: 51820,
+            mtu: None,
         }
     }
 }
@@ -1037,11 +1044,16 @@ local_egress:
         assert_eq!(
             parse("  wireguard: {}").unwrap(),
             Some(WireGuardConfig {
-                device_name: "wf0".into(),
+                device_name: "wfe0".into(),
                 port: 51820,
+                mtu: None,
             })
         );
         assert_eq!(parse("  wireguard: {port: 9}").unwrap().unwrap().port, 9);
+        assert_eq!(
+            parse("  wireguard: {mtu: 1300}").unwrap().unwrap().mtu,
+            Some(1300)
+        );
         assert!(parse("  wireguard: {prot: 9}").is_err());
     }
 

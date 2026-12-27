@@ -210,7 +210,7 @@ many peers, and a lossy mesh.
 local_egress:
   type: Tap
   device_name: tap0
-  wireguard: {}            # absent = off. Optional: device_name (wf0), port (51820)
+  wireguard: {}            # absent = off. Optional: device_name (wfe0), port (51820)
 ```
 
 - **Startup fails with a clear message** if the kernel has no WireGuard, IPv6 is off, or the TAP

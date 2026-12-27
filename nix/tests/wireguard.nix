@@ -98,7 +98,7 @@ testers.nixosTest {
 
     def tunnel_address(machine):
         return machine.succeed(
-            "ip -6 addr show dev wf0 | grep -o 'fd21[0-9a-f:]*'"
+            "ip -6 addr show dev wfe0 | grep -o 'fd21[0-9a-f:]*'"
         ).strip()
 
     start_all()
@@ -125,11 +125,11 @@ testers.nixosTest {
         start(machine)
 
     with subtest("each node makes the other a peer"):
-        alice.wait_until_succeeds("ip -6 addr show dev wf0 | grep fd21", timeout=60)
-        bob.wait_until_succeeds("ip -6 addr show dev wf0 | grep fd21", timeout=60)
+        alice.wait_until_succeeds("ip -6 addr show dev wfe0 | grep fd21", timeout=60)
+        bob.wait_until_succeeds("ip -6 addr show dev wfe0 | grep fd21", timeout=60)
         a, b = tunnel_address(alice), tunnel_address(bob)
-        alice.wait_until_succeeds(f"wg show wf0 allowed-ips | grep {b}", timeout=120)
-        bob.wait_until_succeeds(f"wg show wf0 allowed-ips | grep {a}", timeout=120)
+        alice.wait_until_succeeds(f"wg show wfe0 allowed-ips | grep {b}", timeout=120)
+        bob.wait_until_succeeds(f"wg show wfe0 allowed-ips | grep {a}", timeout=120)
 
     with subtest("traffic crosses the relay and the relay cannot read it"):
         # `-p` fills the pings with a pattern to look for in the capture.
@@ -161,11 +161,11 @@ testers.nixosTest {
         relay.succeed(
             f"wayfinder-ctl --identity {state}/identity.seed provider revoke --mac {mac}"
         )
-        alice.wait_until_fails(f"wg show wf0 allowed-ips | grep {b}", timeout=60)
+        alice.wait_until_fails(f"wg show wfe0 allowed-ips | grep {b}", timeout=60)
         alice.fail(f"ping -c 2 -W 2 {b}")
 
     with subtest("stopping the node removes the interface"):
         alice.succeed("systemctl stop wayfinder.service")
-        alice.fail("ip link show wf0")
+        alice.fail("ip link show wfe0")
   '';
 }

@@ -674,6 +674,7 @@ async fn main() -> anyhow::Result<()> {
                 port: wg.port,
                 tap_name: tap.device_name.clone(),
                 tap_mtu: mtu,
+                mtu: wg.mtu,
                 mac: Mac(mac_addr),
             });
             let mut builder = DeviceBuilder::new()
@@ -1507,6 +1508,7 @@ struct TunnelSettings {
     port: u16,
     tap_name: String,
     tap_mtu: u16,
+    mtu: Option<u16>,
     mac: Mac,
 }
 
@@ -1526,6 +1528,7 @@ async fn start_tunnel(
         port: settings.port,
         tap_name: settings.tap_name,
         tap_mtu: settings.tap_mtu,
+        mtu: settings.mtu,
         mac: settings.mac,
     })
     .await

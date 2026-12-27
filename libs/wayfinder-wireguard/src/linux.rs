@@ -40,11 +40,11 @@ use tokio::task::AbortHandle;
 
 use crate::HandshakeStamp;
 use crate::Kernel;
-use crate::MIN_TAP_MTU;
 use crate::OwnIdentity;
 use crate::Peer;
-use crate::TUNNEL_OVERHEAD;
+use crate::MtuError;
 use crate::addr;
+use crate::tunnel_mtu;
 
 /// Marks an interface as ours (`ip link` shows it as `alias`), so that one left
 /// behind by a crash is replaced and one an operator made is not.
@@ -62,6 +62,8 @@ pub struct TunnelConfig {
     pub tap_name: String,
     /// That device's MTU.
     pub tap_mtu: u16,
+    /// The tunnel's own MTU, or the largest that fits the TAP's.
+    pub mtu: Option<u16>,
     /// This node's mesh address, which is the TAP's hardware address.
     pub mac: Mac,
 }
@@ -69,9 +71,9 @@ pub struct TunnelConfig {
 /// Why the tunnel could not be created.
 #[derive(Debug, Error)]
 pub enum SetupError {
-    /// The TAP is too small to carry the tunnel's IPv6.
-    #[error("the TAP's MTU is {0}, and a WireGuard tunnel needs at least {MIN_TAP_MTU}")]
-    MtuTooSmall(u16),
+    /// The tunnel cannot have the MTU it would get.
+    #[error(transparent)]
+    Mtu(#[from] MtuError),
     /// The TAP named in the configuration does not exist.
     #[error("no network interface is called {0}")]
     NoTap(String),
@@ -123,9 +125,7 @@ impl LinuxKernel {
     ///
     /// Needs `CAP_NET_ADMIN`, which creating the TAP needed too.
     pub async fn create(config: TunnelConfig) -> Result<Self, SetupError> {
-        if config.tap_mtu < MIN_TAP_MTU {
-            return Err(SetupError::MtuTooSmall(config.tap_mtu));
-        }
+        let mtu = u32::from(tunnel_mtu(config.tap_mtu, config.mtu)?);
         let (connection, route, _) = rtnetlink::new_connection()?;
         let route_task = tokio::spawn(connection).abort_handle();
         let (connection, genl, _) = genetlink::new_connection()?;
@@ -147,7 +147,6 @@ impl LinuxKernel {
                 source,
             })?;
 
-        let mtu = u32::from(config.tap_mtu - TUNNEL_OVERHEAD);
         route
             .link()
             .add(LinkWireguard::new(device).mtu(mtu).build())
