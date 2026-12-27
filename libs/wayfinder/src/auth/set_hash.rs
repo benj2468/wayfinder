@@ -160,9 +160,16 @@ impl<const N: usize> HashRows<N> {
         self.rows.iter().all(|r| r.agrees) && self.rowless_until.iter().all(|&until| until <= now)
     }
 
-    /// This node learned a record that revokes `revoked`: that node's rows go,
-    /// and nobody else is known to hold the new set.
+    /// This node learned a record that revokes `revoked`: nobody else is known to
+    /// hold the new set, and that node's rows go.
+    ///
+    /// Its links repeat the record blindly instead. It should hear that it was
+    /// revoked, so that it stops sending, and its answer cannot be read.
     pub(super) fn set_changed(&mut self, revoked: Mac) {
+        for row in self.rows.iter().filter(|r| r.mac == revoked) {
+            let until = &mut self.rowless_until[usize::from(row.iface)];
+            *until = (*until).max(row.expires);
+        }
         self.rows.retain(|r| r.mac != revoked);
         for row in &mut self.rows {
             row.agrees = false;
@@ -765,12 +772,21 @@ mod tests {
         assert_eq!(carried(&mut a), []);
     }
 
-    /// Nobody waits for the revoked node to agree.
+    /// It has to hear the record to stop sending, and cannot say that it has: a
+    /// revoked node's OGMs are refused. Nobody waits for it past the 6 sends.
     #[test]
-    fn the_revoked_node_itself_is_not_waited_for() {
+    fn the_revoked_node_is_sent_its_own_revocation_but_not_repaired() {
         let mut a = node::<4, 4>();
         says(&mut a, 9, 0, 1, Says::Same);
+        says(&mut a, 3, 0, 1, Says::Same);
+        says(&mut a, 4, 1, 1, Says::Same);
         learns(&mut a, 9);
+        says(&mut a, 3, 0, 2, Says::Same);
+        says(&mut a, 4, 1, 2, Says::Same);
+        for _ in 0..REVOKE_FLOOD_BUDGET {
+            assert_eq!(carried_in(&mut a, 1, 2), [], "it is not on this link");
+            assert_eq!(carried(&mut a), [9]);
+        }
         assert_eq!(carried(&mut a), []);
     }
 }
