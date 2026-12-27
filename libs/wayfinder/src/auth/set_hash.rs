@@ -338,7 +338,9 @@ impl<const N: usize> HashRows<N> {
             return;
         }
         link.sent = None;
-        let mut completed = core::mem::take(&mut self.rowless_lacks[iface_idx]);
+        // With no records, the offer sent nothing. It ends only so that the
+        // neighbours' waits go on.
+        let mut completed = core::mem::take(&mut self.rowless_lacks[iface_idx]) && held > 0;
         for row in self
             .rows
             .iter_mut()
@@ -351,6 +353,9 @@ impl<const N: usize> HashRows<N> {
             row.next_offer = now.saturating_add(wait);
             // Past this many doublings every wait is the longest one.
             row.offers = (row.offers + 1).min(12);
+            if held == 0 {
+                continue;
+            }
             completed = true;
             tracing::debug!(
                 neighbor = ?row.mac,
