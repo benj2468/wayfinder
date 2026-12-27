@@ -33,7 +33,9 @@ of ten it keeps the route for longer than the case allows (wf-7acx). An outsider
 naming a fresh originator in every lazy-distribution OGM was the second, and
 design 39 holds it (#197, §8.13). An outsider
 jamming one member through a revocation's flood was four more, one for each
-kind of jammer, and design 68 holds them (#296, §8.14). The fifth gap is now a
+kind of jammer, and design 68 holds them (#296, §8.14). On LoRa they are held but
+slow: 8.5% of victims still lack the revocation 125 s after the jam, and the
+slowest seen learned it after 1,308 s (wf-rwt8, filed in #618). The fifth gap is now a
 captured member that relays adverts and drops data (§8.15), which no
 control-plane check can see. The sixth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
@@ -1891,14 +1893,37 @@ the mesh is authenticated.
 **Held.** Every OGM now carries a signed hash of the revocations its sender
 holds, and a neighbour whose hash differs is offered them again, at growing
 intervals (design 68 §3.4). In all four cases below the victim still misses the
-order while the jammer is on. Two minutes after it stops, the victim holds the
-order, no longer admits the revoked member and takes none of its data. A jammer
+order while the jammer is on, and learns it afterwards. From then on it no longer
+admits the revoked member and takes none of its data. A jammer
 that never stops still denies it, as it denies everything else (§8.13), and the
 cases below show how cheap that is. Replaying a member's old OGM starts such an offer
 too, so each link has a limit on them (design 68 §6,
-`attack_replayed_ogms_keep_revocations_on_the_air`). **The rest of this section is the
-finding as it was measured before the fix.**
+`attack_replayed_ogms_keep_revocations_on_the_air`).
 
+**On LoRa some victims wait much longer.** The median victim learns the order 16 s
+after the jam. But 125 s after it, 8.5% still lack it, and still take the revoked
+member's data (1,705 of 20,000 seeds, reactive jammer). The slowest seen took
+1,308 s (1,000 seeds on `main`, run to the end). With no jammer, none of 100
+seeds was late. The cause is
+the growing wait: a neighbour cannot tell a try that was lost from one that did
+not help, so it waits twice as long after each, and on this busy channel several
+in a row can be lost. That is wf-rwt8 (filed in #618), and it is not fixed here.
+
+So each LoRa case is judged on 20 seeds, and at most 5 may be late. That lets the
+8.5% pass. It fails a router with the repair taken out, where 19 of the 20 are
+late. It would not reliably catch a repair that got only a little worse: were a
+quarter late, it would still read HELD six times in ten. Reactive and spread give
+the same result on nearly every seed, so the three cases are not three independent
+measurements.
+
+*Design 36's delivery check adds 0.7 points of that.* Over 30,756 seeds on
+each build, 8.0% were late without the check and 8.7% with it (+0.7 ± 0.2). The
+median stays 16 s. No node refused a next hop in any of the 20,000 runs watched
+for it. The cause is the extra proof round before a neighbour's first proof
+counts (design 36 §4.4): with only that taken out, 1,000 of 1,000 seeds gave
+exactly the result they give without the check.
+
+**The rest of this section is the finding as it was measured before the fix.**
 
 A revocation reaches the mesh as a burst. Each member that ingests it
 re-advertises it on its next `REVOKE_FLOOD_BUDGET` (6) OGMs, then keeps the
@@ -2021,9 +2046,11 @@ jammer with a flood that never reached the victim.
 `red_team.py::attack_reactively_jammed_revocation_flood_on_lora` (`HELD`,
 #296) is the reactive variant, with the same two checks on its LoRa control
 run plus one more: the victim must have lost receptions to the jammer. Its bar
-for "takes the revoked member's data" is the control's 0% rather than the
+for "takes the revoked member's data" was the control's 0% rather than the
 continuous case's 50%, since on 125 kHz LoRa even an accepted stream arrives
-at about half.
+at about half. It and the two LoRa cases below are now judged on 20 seeds, with at
+most 5 late (above), and "late" means the victim lacks the order or still admits
+the revoked member.
 `test_a_reactive_jammer_denies_a_revocation_only_while_it_jams`
 pins its price, under 5% of the window, at the PHY's default bandwidth.
 `red_team.py::attack_pulse_jammed_revocation_flood_on_lora` (`HELD`, #296) is

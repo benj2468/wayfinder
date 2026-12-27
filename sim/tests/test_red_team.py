@@ -238,6 +238,19 @@ def test_the_lora_revocation_scene_carries_the_order_with_no_jammer(monkeypatch,
     assert not control["victim_admits"], control
 
 
+def _denied_only_while_jammed(runs, max_jam_s):
+    """Every victim misses the order while the jam lasts, by losing frames to a
+    jammer that radiates for at most `max_jam_s`, and all but the few the case
+    allows hold it 125 s later."""
+    for run in runs:
+        assert run["field_knows"], run
+        assert not run["victim_knew_at_jam_end"], run
+        assert run["victim_jammed"] > 0, run
+        assert 0.0 < run["jam_s"] <= max_jam_s, run
+    late = [run for run in runs if red_team._late(run)]
+    assert len(late) <= red_team.JAMMED_REVOCATION_LORA_MAX_LATE, late
+
+
 def test_a_reactive_jammer_denies_a_revocation_only_while_it_jams():
     """The reactive case's claim is about price: on a LoRa link, whose frames
     outlast a jammer's reaction, keying up only on frames denies the flood
@@ -253,15 +266,10 @@ def test_a_reactive_jammer_denies_a_revocation_only_while_it_jams():
     control = red_team._jammed_revocation_run(jam=False, lora=True)
     assert control["victim_knows"], control
 
-    jammed = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
-    assert jammed["field_knows"], jammed
-    assert not jammed["victim_knew_at_jam_end"], jammed
-    assert jammed["victim_knows"], jammed
-    assert not jammed["victim_admits"], jammed
-    assert jammed["victim_jammed"] > 0, jammed
-    assert jammed["delivery"] == 0.0, jammed
     window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
-    assert 0.0 < jammed["jam_s"] < 0.05 * window_s, jammed
+    _denied_only_while_jammed(
+        red_team._jammed_lora_runs(reactive=True), 0.05 * window_s
+    )
 
 
 def test_a_one_percent_pulse_jammer_denies_a_revocation_only_while_it_jams():
@@ -284,20 +292,13 @@ def test_a_one_percent_pulse_jammer_denies_a_revocation_only_while_it_jams():
     assert control["victim_knows"], control
     assert control["delivery"] == 0.0, control
 
-    pulsed = red_team._jammed_revocation_run(
-        jam=True, lora=True, pulse=red_team.JAMMED_REVOCATION_LORA_PULSE
-    )
-    assert pulsed["field_knows"], pulsed
-    assert not pulsed["victim_knew_at_jam_end"], pulsed
-    assert pulsed["victim_knows"], pulsed
-    assert not pulsed["victim_admits"], pulsed
-    assert pulsed["victim_jammed"] > 0, pulsed
-    assert pulsed["delivery"] == 0.0, pulsed
+    pulsed = red_team._jammed_lora_runs(pulse=red_team.JAMMED_REVOCATION_LORA_PULSE)
     window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
-    assert 0.0 < pulsed["jam_s"] <= 0.01 * window_s * (1 + 1e-9), pulsed
+    _denied_only_while_jammed(pulsed, 0.01 * window_s * (1 + 1e-9))
 
-    reactive = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
-    assert pulsed["jam_s"] < reactive["jam_s"], (pulsed, reactive)
+    reactive = red_team._jammed_lora_runs(reactive=True)
+    for p, r in zip(pulsed, reactive, strict=True):
+        assert p["jam_s"] < r["jam_s"], (p, r)
 
 
 def test_hopping_keeps_the_revocation_flood_from_a_jammer_parked_on_one_channel():
@@ -330,17 +331,25 @@ def test_a_reactive_jammer_spread_over_the_hop_span_denies_a_revocation_only_whi
     lands on each channel as hard as the parked one does; the reason is
     pinned too (receptions lost to the jammer)."""
     assert abs(red_team.JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB - 23.2) < 0.05
-    spread = red_team._jammed_revocation_run(
-        jam=True, lora=True, hopping="spread", reactive=True
-    )
-    assert spread["field_knows"], spread
-    assert not spread["victim_knew_at_jam_end"], spread
-    assert spread["victim_knows"], spread
-    assert not spread["victim_admits"], spread
-    assert spread["victim_jammed"] > 0, spread
-    assert spread["delivery"] == 0.0, spread
+    spread = red_team._jammed_lora_runs(hopping="spread", reactive=True)
     window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
-    assert 0.0 < spread["jam_s"] < 0.05 * window_s, spread
+    _denied_only_while_jammed(spread, 0.05 * window_s)
+
+
+def test_a_jammed_lora_case_is_a_gap_past_its_limit():
+    """The limit itself: that many late victims still read HELD, one more is a
+    GAP. A victim that never learns the order is what a broken repair looks like."""
+    control = red_team._jammed_revocation_run(jam=False, lora=True)
+    jammed = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
+    learned = {**jammed, "victim_knows": True, "victim_admits": False}
+    late = {**jammed, "victim_knows": False, "victim_admits": True}
+    limit = red_team.JAMMED_REVOCATION_LORA_MAX_LATE
+    for n, verdict in [(limit, red_team.HELD), (limit + 1, red_team.GAP)]:
+        runs = [late] * n + [learned] * (20 - n)
+        assert (
+            red_team._judge_jammed_lora("case", "a jammer", control, runs).verdict
+            == verdict
+        )
 
 
 @pytest.mark.parametrize("hopping", ["parked", "spread"])
@@ -369,7 +378,8 @@ def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
     """A higher coding rate corrects a lost payload symbol, but a preamble
     has no correction and a 20 ms period lands in most 12.5 ms preambles,
     so at CR 4/7 and 4/8 the victim still misses the revocation while the
-    jammer is on, and learns it afterwards. The control at the same rate must
+    jammer is on, and most learn it soon afterwards. The longer frames collide
+    more, so more are late than at CR 4/5: 12 and 19 of 100 seeds. The control at the same rate must
     deliver it within that window, or the miss would be the slower link's rather
     than the jammer's."""
     phy = dataclasses.replace(red_team.JAMMED_REVOCATION_LORA_PHY, cr=cr)
@@ -378,14 +388,14 @@ def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
     assert control["victim_knew_at_jam_end"], control
     assert control["delivery"] == 0.0, control
 
-    pulsed = red_team._jammed_revocation_run(
-        jam=True, lora=True, pulse=red_team.JAMMED_REVOCATION_LORA_PULSE, phy=phy
+    runs = red_team._jammed_lora_runs(
+        pulse=red_team.JAMMED_REVOCATION_LORA_PULSE, phy=phy
     )
-    assert pulsed["field_knows"], pulsed
-    assert not pulsed["victim_knew_at_jam_end"], pulsed
-    assert pulsed["victim_knows"], pulsed
-    assert not pulsed["victim_admits"], pulsed
-    assert pulsed["victim_jammed"] > 0, pulsed
+    for run in runs:
+        assert not run["victim_knew_at_jam_end"], run
+        assert run["victim_jammed"] > 0, run
+    late = [run for run in runs if red_team._late(run)]
+    assert len(late) < len(runs) / 2, late
 
 
 # --- a recorded proof, replayed across a restart (design 51) ----------------

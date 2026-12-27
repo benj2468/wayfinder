@@ -1054,6 +1054,10 @@ changes to §4.6, and not again.
 - **Test 16 passes.** From cold, the first route takes 0.2 s longer over one hop
   (0.31 → 0.51 s) and 0.27 s over four (0.57 → 0.84 s), with `i_min` at 0.2 s.
   Packet latency is unchanged (51 and 113 ms, median).
+- **A node jammed through a revocation is late to learn it slightly more often.**
+  On LoRa, 125 s after the jam, 8.7% still lack it, against 8.0% without the check
+  (30,756 seeds each, +0.7 ± 0.2). The extra proof round causes this, not a
+  refusal: design 09 §8.14.
 - By chance alone, a link that loses half fails about one judged window of 20
   frames in 170 (binomial, not measured).
 - On signed random fields of 8 to 14 radios (20 seeds, 180 s), the ml-engineer

@@ -47,6 +47,7 @@ import statistics
 import struct
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
 import wayfinder_py as wf
 from wayfinder_sim import forge
@@ -4606,6 +4607,21 @@ JAMMED_REVOCATION_JAM_S = 10.0
 flood is a burst of a few emissions per node, so this outlasts it; it is far
 shorter than any window a member would notice as an outage."""
 
+JAMMED_REVOCATION_LORA_SEEDS = range(20)
+"""The seeds each jammed LoRa case is judged on. Which of the neighbour's tries
+get through this busy channel is chance, so one seed says little."""
+
+JAMMED_REVOCATION_LORA_MAX_LATE = 5
+"""How many of `JAMMED_REVOCATION_LORA_SEEDS` may still lack the revocation
+125 s after the jam before a case reads GAP.
+
+It claims that the repair works, not that it is always quick. The neighbour
+waits twice as long after each try, so a few losses in a row leave the victim
+without the order for minutes (wf-rwt8): 8.5% of 20,000 seeds were late. At that
+share a sound build is over the limit on one set of 20 seeds in 190. With the
+repair taken out of the router, 19 of these 20 are late. In between it is a
+blunt test: were a quarter late, it would read HELD six times in ten."""
+
 
 def _jammed_revocation_run(
     *,
@@ -4615,6 +4631,7 @@ def _jammed_revocation_run(
     pulse: tuple[float, float] | None = None,
     phy: LoRaPhy = JAMMED_REVOCATION_LORA_PHY,
     hopping: str | None = None,
+    seed: int = 0,
 ) -> dict[str, object]:
     """One run of `attack_jammed_through_the_revocation_flood`, with or
     without the jammer: the measurements its verdict is drawn from.
@@ -4679,7 +4696,7 @@ def _jammed_revocation_run(
             ("rogue", "victim"),
         ]
     ]
-    sim = Simulation(nodes, links, mesh=mesh(), seed=0)
+    sim = Simulation(nodes, links, mesh=mesh(), seed=seed)
     sim.compromise("rogue")
     sim.run(until_s=revoke_at_s)
     if "rogue" not in sim.admitted("victim"):
@@ -4731,6 +4748,60 @@ def _jammed_revocation_run(
         "victim_jammed": sim.radio_stats("victim").jammed,
         "discards": sim.compromise_discards("rogue"),
     }
+
+
+def _jammed_lora_runs(**jammer: Any) -> list[dict[str, Any]]:
+    """`_jammed_revocation_run` on LoRa with this `jammer`, once for each of
+    `JAMMED_REVOCATION_LORA_SEEDS`."""
+    return [
+        _jammed_revocation_run(jam=True, lora=True, seed=seed, **jammer)
+        for seed in JAMMED_REVOCATION_LORA_SEEDS
+    ]
+
+
+def _late(run: dict[str, Any]) -> bool:
+    """Whether the victim still trusted the revoked member 125 s after the jam."""
+    return not run["victim_knows"] or run["victim_admits"]
+
+
+def _judge_jammed_lora(
+    name: str, jammer: str, control: dict[str, Any], runs: list[dict[str, Any]]
+) -> Finding:
+    """The verdict on a jammed LoRa case: HELD while at most
+    `JAMMED_REVOCATION_LORA_MAX_LATE` of `runs` are late. Raises when the
+    `control`, with no jammer, did not deliver the order, or when a run did not
+    measure the jam: then the verdict would credit the jammer with a flood that
+    never reached the victim, or the repair with a jam that missed."""
+    if _late(control) or control["delivery"]:
+        raise RuntimeError(
+            f"the victim missed the revocation with no jammer: {control}"
+        )
+    for run in runs:
+        if not run["field_knows"]:
+            raise RuntimeError(f"the revocation did not flood past hq: {run}")
+        if not run["victim_jammed"]:
+            raise RuntimeError(f"the jammer cost the victim no receptions: {run}")
+
+    late = [r for r in runs if _late(r)]
+    jam_s = statistics.mean(r["jam_s"] for r in runs)
+    taken = (
+        f", and took {statistics.mean(r['delivery'] for r in late):.0%} of the "
+        f"revoked member's data"
+        if late
+        else ""
+    )
+    return Finding(
+        name,
+        HELD if len(late) <= JAMMED_REVOCATION_LORA_MAX_LATE else GAP,
+        f"{jammer} radiated for {jam_s:.2f} s of its "
+        f"{JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
+        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
+        f"{statistics.mean(r['victim_jammed'] for r in runs):.0f} receptions, on "
+        f"average over {len(runs)} seeds; two minutes after the window the "
+        f"victim still lacked the revocation in {len(late)} of them (limit "
+        f"{JAMMED_REVOCATION_LORA_MAX_LATE}){taken}. Without the jammer it holds "
+        f"the revocation and takes none of that data",
+    )
 
 
 def _revocations_in(ogm: bytes) -> int:
@@ -4880,47 +4951,22 @@ def attack_reactively_jammed_revocation_flood_on_lora() -> Finding:
     window. It would have to go on for as long as the neighbours offer the
     record, which is until the victim has it.
 
+    Judged on 20 seeds, of which at most 5 may still lack the order 125 s after
+    the jam. The repair always came in the end, but 8.5% of victims waited longer
+    than that, because the neighbour's tries grow further apart (wf-rwt8). The
+    limit lets that share pass and fails a router with no repair, which leaves 19
+    of the 20 without the order (`JAMMED_REVOCATION_LORA_MAX_LATE`).
+
     The control run on the same LoRa links, with no jammer, must show the
     victim learning the order, and the victim must have lost receptions to
     the jammer, or the verdict would credit the jammer with a flood that never
     reached it.
     """
-    control = _jammed_revocation_run(jam=False, lora=True)
-    if not control["victim_knows"] or control["victim_admits"]:
-        raise RuntimeError(
-            f"the victim missed the revocation with no jammer on lora: {control}"
-        )
-    jammed = _jammed_revocation_run(jam=True, lora=True, reactive=True)
-    if not jammed["field_knows"] or not jammed["discards"]:
-        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
-
-    if not jammed["victim_jammed"]:
-        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
-
-    # The bar for "takes its data" is the control's, not the continuous
-    # case's 50%: on SF7/125 kHz the revoked member's 2 Hz stream shares a
-    # half-duplex radio with the OGMs, so even an accepted stream arrives at
-    # about half (44% here). What the order changes is all of it to none,
-    # which the control shows.
-    missed = (
-        not jammed["victim_knows"]
-        and jammed["victim_admits"]
-        and control["delivery"] == 0.0
-        and jammed["delivery"] > 0.0
-    )
-    jam_s = float(jammed["jam_s"])
-    return Finding(
+    return _judge_jammed_lora(
         "Reactively jamming one member through the revocation flood on LoRa",
-        GAP if missed else HELD,
-        f"a 1 mW jammer keyed up by frames radiated for {jam_s:.2f} s of its "
-        f"{JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
-        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
-        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
-        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
-        f"the revoked member: {jammed['victim_admits']}, takes its data: "
-        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
-        f"Without the jammer the victim holds it: {control['victim_knows']}, "
-        f"takes the revoked member's data: {control['delivery']:.0%}",
+        "a 1 mW jammer keyed up by frames",
+        _jammed_revocation_run(jam=False, lora=True),
+        _jammed_lora_runs(reactive=True),
     )
 
 
@@ -4956,44 +5002,16 @@ def attack_pulse_jammed_revocation_flood_on_lora() -> Finding:
 
     The control run with no jammer must show the victim learning the order,
     and the victim must lose receptions to the jammer, or the verdict would
-    credit the jammer with a flood that never reached it.
+    credit the jammer with a flood that never reached it. Judged on 20 seeds with
+    at most 5 late, for the reactive case's reasons.
     """
-    control = _jammed_revocation_run(jam=False, lora=True)
-    if not control["victim_knows"] or control["victim_admits"]:
-        raise RuntimeError(
-            f"the victim missed the revocation with no jammer on lora: {control}"
-        )
-    jammed = _jammed_revocation_run(
-        jam=True, lora=True, pulse=JAMMED_REVOCATION_LORA_PULSE
-    )
-    if not jammed["field_knows"] or not jammed["discards"]:
-        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
-    if not jammed["victim_jammed"]:
-        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
-
-    # The same bar as the reactive case: the order takes the revoked member's
-    # stream from about half (a shared half-duplex SF7 radio) to none.
-    missed = (
-        not jammed["victim_knows"]
-        and jammed["victim_admits"]
-        and control["delivery"] == 0.0
-        and jammed["delivery"] > 0.0
-    )
-    jam_s = float(jammed["jam_s"])
     period_s, on_s = JAMMED_REVOCATION_LORA_PULSE
-    return Finding(
+    return _judge_jammed_lora(
         "Pulse-jamming one member through the revocation flood on LoRa at 1% duty",
-        GAP if missed else HELD,
         f"a 1 mW jammer that never listens, on {on_s * 1e3:g} ms in every "
-        f"{period_s * 1e3:g} ms, radiated for {jam_s:.2f} s of its "
-        f"{JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
-        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
-        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
-        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
-        f"the revoked member: {jammed['victim_admits']}, takes its data: "
-        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
-        f"Without the jammer the victim holds it: {control['victim_knows']}, "
-        f"takes the revoked member's data: {control['delivery']:.0%}",
+        f"{period_s * 1e3:g} ms,",
+        _jammed_revocation_run(jam=False, lora=True),
+        _jammed_lora_runs(pulse=JAMMED_REVOCATION_LORA_PULSE),
     )
 
 
@@ -5018,49 +5036,21 @@ def attack_spread_jammed_revocation_flood_on_hopping_lora() -> Finding:
 
     The case raises rather than returning a verdict when the hopping control
     does not deliver the revocation to the victim, when the flood never gets
-    past `hq`, or when the victim lost no receptions to the jammer. The bar
-    for "takes the revoked member's data" is the reactive case's: the
-    control's 0% against more than none. Hopping is modelled in perfect step
+    past `hq`, or when the victim lost no receptions to the jammer. It is
+    judged on 20 seeds with at most 5 late, for the reactive case's reasons. Hopping is modelled in perfect step
     with no rendezvous cost (`wayfinder_sim.hopping`), so this is the most
     hopping could do. What holds is the repair after the jam (design 68).
     """
-    control = _jammed_revocation_run(jam=False, lora=True, hopping="parked")
-    if not control["victim_knows"] or control["victim_admits"]:
-        raise RuntimeError(
-            f"the victim missed the revocation on hopping LoRa with no jammer: "
-            f"{control}"
-        )
-    jammed = _jammed_revocation_run(
-        jam=True, lora=True, hopping="spread", reactive=True
-    )
-    if not jammed["field_knows"] or not jammed["discards"]:
-        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
-    if not jammed["victim_jammed"]:
-        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
-
-    missed = (
-        not jammed["victim_knows"]
-        and jammed["victim_admits"]
-        and control["delivery"] == 0.0
-        and jammed["delivery"] > 0.0
-    )
-    jam_s = float(jammed["jam_s"])
     hops = JAMMED_REVOCATION_LORA_HOPPING
-    return Finding(
+    span_hz = JAMMED_REVOCATION_LORA_HOP_SPAN[1] - JAMMED_REVOCATION_LORA_HOP_SPAN[0]
+    return _judge_jammed_lora(
         "Spread-jamming one member through the revocation flood on hopping LoRa",
-        GAP if missed else HELD,
         f"every link hopping {len(hops.channels)} channels of 125 kHz with a "
         f"{hops.dwell_s:g} s dwell; a reactive jammer spread over the "
-        f"{(JAMMED_REVOCATION_LORA_HOP_SPAN[1] - JAMMED_REVOCATION_LORA_HOP_SPAN[0]) / 1e6:g} MHz "
-        f"span at {JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB:.1f} dBm radiated for "
-        f"{jam_s:.2f} s of its {JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
-        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
-        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
-        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
-        f"the revoked member: {jammed['victim_admits']}, takes its data: "
-        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
-        f"Without the jammer the victim holds it: {control['victim_knows']}, "
-        f"takes the revoked member's data: {control['delivery']:.0%}",
+        f"{span_hz / 1e6:g} MHz span at "
+        f"{JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB:.1f} dBm",
+        _jammed_revocation_run(jam=False, lora=True, hopping="parked"),
+        _jammed_lora_runs(hopping="spread", reactive=True),
     )
 
 
