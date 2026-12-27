@@ -882,4 +882,73 @@ mod tests {
         assert_eq!(certs, usize::from(CERT_ANNOUNCE_COUNT), "{full:?}");
         assert_eq!(full[0], (false, 1), "the record goes first");
     }
+
+    /// How many neighbours `a` reports as differing at second `now`.
+    fn differing(a: &OgmAuth<4, 4, 2, 2>, now: u64) -> usize {
+        a.revocation_mismatch_neighbors(Duration::from_secs(now))
+    }
+
+    /// A neighbour that takes a few seconds to catch up is no news. One that
+    /// still differs after ten minutes is.
+    #[test]
+    fn a_neighbor_that_differs_for_ten_minutes_is_reported_until_it_agrees() {
+        let mut a = node::<4, 4>();
+        says(&mut a, 3, 0, 1, Says::Same);
+        learns(&mut a, 9);
+        let mut seqno = 1;
+        for t in (110..=700).step_by(10) {
+            assert_eq!(differing(&a, t - 1), 0, "at {t} s");
+            at(&mut a, t);
+            seqno += 1;
+            says(&mut a, 3, 0, seqno, Says::Nothing);
+        }
+        assert_eq!(differing(&a, 700), 1);
+
+        // Another revocation does not make its silence about the first newer.
+        learns(&mut a, 10);
+        assert_eq!(differing(&a, 700), 1);
+
+        says(&mut a, 3, 0, seqno + 1, Says::Same);
+        assert_eq!(differing(&a, 700), 0);
+    }
+
+    /// Counted once, though it has a row for each link, and not once it is gone.
+    #[test]
+    fn a_differing_neighbor_on_two_links_counts_once_while_it_is_heard() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        for (seqno, t) in (1..).zip((100..=700).step_by(10)) {
+            at(&mut a, t);
+            for iface in 0..2 {
+                says(&mut a, 3, iface, seqno, Says::Nothing);
+            }
+        }
+        assert_eq!(differing(&a, 700), 1);
+        assert_eq!(differing(&a, 700 + 6 * I_MAX), 0, "silent since");
+    }
+
+    /// The first sends of a new record are no repair.
+    #[test]
+    fn only_whole_repairs_are_counted() {
+        let mut a = node::<4, 4>();
+        for n in [9, 10] {
+            learns(&mut a, n);
+        }
+        says(&mut a, 3, 0, 1, Says::Full);
+        for _ in 0..REVOKE_FLOOD_BUDGET {
+            assert_eq!(carried(&mut a).len(), 2);
+        }
+        assert_eq!(a.revocation_repairs(), 0);
+
+        says(&mut a, 3, 0, 2, Says::Nothing);
+        assert_eq!(carried_in(&mut a, 0, 1).len(), 1);
+        assert_eq!(a.revocation_repairs(), 0, "half of it");
+        // The next OGM is the certificate's turn.
+        while a.revocation_repairs() == 0 {
+            carried_in(&mut a, 0, 1);
+        }
+        assert_eq!(a.revocation_repairs(), 1);
+        assert_eq!(carried(&mut a), [], "it waits");
+        assert_eq!(a.revocation_repairs(), 1);
+    }
 }
