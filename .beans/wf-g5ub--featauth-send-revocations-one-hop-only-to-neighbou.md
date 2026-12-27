@@ -22,6 +22,6 @@ Replaces the per-link trimming of PR 585 and builds the repair design 48 propose
 Build order is 2, 3, 1, 4: stripping alone loses revocations on a busy LoRa link (design 68 §8).
 
 - [x] Step 2: the signed hash (`libs/wayfinder/src/auth/set_hash.rs`).
-- [ ] Step 3: the sending rule and the neighbour table.
+- [x] Step 3: the sending rule and the neighbour table (`libs/wayfinder/src/auth/set_hash.rs`).
 - [ ] Step 1: relays strip `Revoke` records. Written, with tests, on `agent/routing/strip-relayed-revocations`; also completes wf-233.
-- [ ] Step 4: the fingerprint beside a record that would not fit, the red-team case and the metric.
+- [ ] Step 4: the fingerprint beside a record that would not fit, and the metric.
