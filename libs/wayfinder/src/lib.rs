@@ -1083,7 +1083,7 @@ impl<
                 reflood::Due::Reflood(slot, _) => {
                     let ogm = self.refloods.ogm(slot);
                     let Some(len) = self.batman.refresh_reflood(now, ogm, tx_buf) else {
-                        trace_drop("route gone while its OGM waited to be re-flooded");
+                        trace_drop("no route left to offer when its OGM was due to be re-flooded");
                         self.refloods.forget(slot);
                         continue;
                     };
