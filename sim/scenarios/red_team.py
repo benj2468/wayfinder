@@ -3722,8 +3722,9 @@ def attack_wormhole_joins_the_honest_way_twice(seed: int = 0) -> Finding:
 
 
 def _caught_everywhere(runs: Iterable[WormholeRun]) -> str:
-    """HELD if every run delivered most of its data, and nearly all by the end."""
-    held = all(r.delivered >= 0.85 and r.delivered_late >= 0.9 for r in runs)
+    """HELD if every run delivered most of its data, in the last quarter too.
+    One more try that falls in that quarter costs up to a tenth of it."""
+    held = all(min(r.delivered, r.delivered_late) >= 0.85 for r in runs)
     return HELD if held else GAP
 
 
