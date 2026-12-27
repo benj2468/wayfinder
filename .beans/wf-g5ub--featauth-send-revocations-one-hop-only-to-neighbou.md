@@ -24,4 +24,5 @@ Build order is 2, 3, 1, 4: stripping alone loses revocations on a busy LoRa link
 - [x] Step 2: the signed hash (`libs/wayfinder/src/auth/set_hash.rs`).
 - [x] Step 3: the sending rule and the neighbour table (`libs/wayfinder/src/auth/set_hash.rs`).
 - [x] Step 1: relays strip `Revoke` records (`libs/batman/src/wire.rs`, `passes_a_relay`). Completes wf-233.
-- [ ] Step 4: the fingerprint beside a record that would not fit, and the metric.
+- [x] Step 4, first half: the fingerprint beside a record that would not fit (`libs/wayfinder/src/auth/ogm.rs`, `takes_fingerprint_turn`).
+- [ ] Step 4, second half: the metrics (with `wf-5yr6`).

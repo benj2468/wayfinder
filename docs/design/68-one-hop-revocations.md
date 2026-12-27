@@ -154,10 +154,12 @@ or lost, a new record goes out 6 times, as today, and repair then takes over.
 A neighbour with no row, because the table is full, counts as not agreeing for
 new records.
 
-**Beside a full certificate that leaves no room**, the OGM carries the
-certificate's fingerprint for that one send, if the record then fits. The
+**Beside a full certificate that leaves no room**, every second OGM carries the
+certificate's fingerprint instead, for as long as a record is owed on that link. The
 signature covers the full certificate either way, and a direct neighbour normally
-has it already. This is what gets a revocation over BLE with full certificates.
+has it already. The OGMs between still carry the certificate, because a node that
+does not hold it cannot use the others or pass them on. This is what gets a
+revocation over BLE with full certificates.
 
 ## 4. What was measured
 
@@ -280,6 +282,30 @@ A node jammed for 150 s at the end of a line of 8 hops with 20% loss learned the
 revocation in all 100 runs, but in 4 of them only after 10 minutes: each offer that is
 lost doubles the wait. On `main` it never learned it, in all of the 20 runs that finished.
 
+With the fingerprint of §3.4 (step 4): a line of 9 nodes, full certificates, one hop in the
+middle capped at BLE's 270 B, 8 seeds a row. Measured on `d625306b` against `fa636861`; harness and
+results are `one-hop-revocations/built/` on `claude/project-thread-2ax8ea`, commit `077694fd`. The
+cap is a patch to the simulator's wheel, the `libs/wayfinder-py/src/driver.rs` change in
+`one-hop-revocations/build.patch`: without it the hop is an ordinary
+link and both sides give the same result. Run again on `8cf5a01b` against `474938da`, after the
+limit of §3.4 was added, every figure here and in §5 for the code with the fingerprint came out the
+same. Without it, no revocation crossed that hop in
+any run. With it, every node learned every revocation in all of them:
+
+| frame loss | revoked | when the last node learned the last one, median | slowest |
+|---|---|---|---|
+| 0% | 1 | 7 s | 7 s |
+| 0% | 4 | 44 s | 53 s |
+| 20% | 1 | 8 s | 14 s |
+| 20% | 4 | 97 s | 170 s |
+| 40% | 1 | 13 s | 27 s |
+| 40% | 4 | 105 s | 316 s |
+
+The hop loses no routes for it. Share of samples in which a node had no route across the
+hop, over 60 seeds of 160 s, without and with the change: none at 0% loss, 3.2% and 2.6% at
+20% loss (2.3% and 2.0% with four revoked), 45% and 45% at 40% loss (41% and 40%). What it
+costs a node that lacks the certificate is in §5.
+
 ## 5. Correctness and edge cases
 
 - **It ends.** Agreement stops all sending. Without agreement, a new record goes
@@ -289,6 +315,19 @@ lost doubles the wait. On `main` it never learned it, in all of the 20 runs that
   Trickle reset brings in `i_min / 2` to `i_min`: 0.5 to 1 s, or 2.5 to 5 s on LoRa,
   and longer if that OGM is lost. During those seconds the revoked node is still
   trusted further away. This is the price of the design.
+- **A node without the certificate gets half the OGMs, for a while.** Where a record is
+  crowded out by a full certificate (BLE), every second OGM of this node on that link has only
+  the fingerprint. A node that does not hold the certificate, because it restarted or its key
+  cache is full (`wf-22cc`), cannot use those or pass them on, there or further away. The
+  bound, per link: at most 6 such OGMs for each new record, fewer once the neighbours agree,
+  and one for each record held in a repair offer, whose waits double to an hour and which the
+  limit for each link (§3.4) bounds whoever asks. Simulated for
+  the worst neighbour, the node at the far end of the hop restarting with an empty cache just
+  after the revocation, 60 seeds: its median time to routes across the hop did not change at 0% and 20% loss
+  (18 to 23 s). The slowest tenth did get slower at 20% loss with four revoked, from 59 s to
+  97 s. At 40% loss with four revoked, 31 of 60 had no full set of routes within 160 s,
+  against 22; with one revoked, 35 against 37. A full
+  key cache was not simulated on this hop.
 - **Both sides may offer.** A hash says that two sets differ, not who lacks
   what. The one that is behind may send its set once for nothing. Design 48 avoided that
   with a count and a clock reading, which would not fit in two bytes.
@@ -400,7 +439,7 @@ updated.
    link with room for one record. **Built.** The red-team cases
    `attack_*jammed*revocation_flood*` move from `GAP` to `HELD` here, not in step 4. Check the WL55's stack with `just stack-budget`, and every
    board's RAM in the `footprint` report.
-4. **security-engineer.** The fingerprint beside a record that would not fit. The rate of repair offers becomes a metric, as in design 48 §7, whose
+4. **security-engineer.** The fingerprint beside a record that would not fit. **Built.** The rate of repair offers becomes a metric, as in design 48 §7, whose
    API half lists its out-of-lane files. `wf-5yr6` adds a neighbour that still differs.
 
 Until step 1 lands, a relayed OGM that is too long for BLE because of a revocation

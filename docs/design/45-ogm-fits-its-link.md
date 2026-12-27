@@ -379,6 +379,10 @@ interface and both lengths.
 
 ### 3.6 Full-cert on legacy BLE: say so at startup
 
+> **Superseded by design 68 §3.4.** A full-cert node now sends its certificate's
+> fingerprint in every second OGM while it owes a revocation that does not fit
+> beside the certificate. So revocations do cross BLE, and the startup warning is gone.
+
 After Parts 1 and 2, full-cert distribution on a legacy BLE link has:
 - 10 B of headroom on a forwarded OGM;
 - 0 B on a forwarded OGM that also carries a multicast TVLV.
