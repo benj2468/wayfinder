@@ -1,0 +1,518 @@
+diff --git a/bins/wayfinder-tap/Cargo.toml b/bins/wayfinder-tap/Cargo.toml
+index 995b4a19..879f7c6b 100644
+--- a/bins/wayfinder-tap/Cargo.toml
++++ b/bins/wayfinder-tap/Cargo.toml
+@@ -13,6 +13,10 @@ wayfinder-alarm.workspace = true
+ wayfinder-driver.workspace = true
+ wayfinder-server.workspace = true
+ wayfinder-wireguard.workspace = true
++gotatun-noise = { version = "0.1.0", features = ["ring"] }
++gotatun-packet = "0.1.0"
++bytes = "1"
++x25519-dalek = { version = "3", features = ["static_secrets"] }
+ wayfinder-storage = { workspace = true, features = ["std"] }
+ 
+ # The node's logging stack: installs the console + log-ring subscriber and owns
+diff --git a/bins/wayfinder-tap/src/inline.rs b/bins/wayfinder-tap/src/inline.rs
+new file mode 100644
+index 00000000..bff34fed
+--- /dev/null
++++ b/bins/wayfinder-tap/src/inline.rs
+@@ -0,0 +1,364 @@
++//! TRIAL, not for merging: encrypt on the one existing interface.
++//!
++//! [`Sealed`] wraps the local egress. A unicast IP frame the host sends to a
++//! member is sealed with that member's WireGuard session and sent as an ordinary
++//! frame with EtherType [`SEALED`]; the far end opens it and hands the host the
++//! original frame. No outer IP or UDP header, no second interface.
++
++use std::collections::HashMap;
++use std::collections::VecDeque;
++use std::convert::Infallible;
++use std::io;
++use std::net::Ipv6Addr;
++use std::sync::Arc;
++use std::sync::Mutex;
++use std::time::Duration;
++use std::time::SystemTime;
++
++use async_trait::async_trait;
++use bytes::BytesMut;
++use gotatun_noise::Tunn;
++use gotatun_noise::TunnResult;
++use gotatun_noise::index_table::IndexTable;
++use gotatun_noise::rate_limiter::RateLimiter;
++use gotatun_packet::Packet;
++use gotatun_packet::WgKind;
++use tokio::sync::Notify;
++use wayfinder::interfaces::frame::Mac;
++use wayfinder_driver::FrameIo;
++use wayfinder_wireguard::HandshakeStamp;
++use wayfinder_wireguard::Kernel;
++use wayfinder_wireguard::OwnIdentity;
++use wayfinder_wireguard::Peer;
++
++/// IEEE 802 local experimental EtherType 2.
++pub const SEALED: u16 = 0x88B6;
++use x25519_dalek::PublicKey;
++use x25519_dalek::StaticSecret;
++const ETH: usize = 14;
++/// What sealing adds to a frame.
++pub const OVERHEAD: u16 = 34;
++
++struct Session {
++    tunn: Tunn,
++    address: Ipv6Addr,
++    key: [u8; 32],
++}
++
++#[derive(Default)]
++struct State {
++    own_key: Option<[u8; 32]>,
++    peers: HashMap<Mac, Session>,
++    /// Frames for the mesh that the host did not send: handshakes, keepalives.
++    out: VecDeque<Vec<u8>>,
++    /// Which member an IPv4 address belongs to: the first that claimed it.
++    pins: HashMap<[u8; 4], Mac>,
++}
++
++#[derive(Default)]
++pub struct Shared {
++    state: Mutex<State>,
++    wake: Notify,
++}
++
++fn mac_at(f: &[u8], at: usize) -> Mac {
++    let mut m = [0u8; 6];
++    m.copy_from_slice(&f[at..at + 6]);
++    Mac(m)
++}
++
++fn bytes_of(k: WgKind) -> Vec<u8> {
++    Packet::from(k).to_vec()
++}
++
++fn header(dst: Mac, src: Mac, ethertype: u16) -> [u8; ETH] {
++    let mut h = [0u8; ETH];
++    h[..6].copy_from_slice(&dst.0);
++    h[6..12].copy_from_slice(&src.0);
++    h[12..].copy_from_slice(&ethertype.to_be_bytes());
++    h
++}
++
++pub struct Sealed<F> {
++    pub inner: F,
++    pub shared: Arc<Shared>,
++    pub own: Mac,
++}
++
++/// The answer to the host's neighbour lookup for a member's computed address,
++/// so that no lookup goes on the air and no other member can answer it.
++fn answer_lookup(st: &State, f: &[u8]) -> Option<Option<Vec<u8>>> {
++    if f.len() < ETH + 64 || f[12..14] != [0x86, 0xDD] || f[20] != 58 || f[54] != 135 {
++        return None;
++    }
++    let target: [u8; 16] = f[62..78].try_into().ok()?;
++    if !in_prefix(target.into()) {
++        return None;
++    }
++    let Some((mac, _)) = st.peers.iter().find(|(_, s)| s.address.octets() == target) else {
++        return Some(None);
++    };
++    let mut a = header(mac_at(f, 6), *mac, 0x86DD).to_vec();
++    a.extend([0x60, 0, 0, 0, 0, 32, 58, 255]);
++    a.extend(target);
++    a.extend(&f[22..38]);
++    a.extend([136, 0, 0, 0, 0x60, 0, 0, 0]);
++    a.extend(target);
++    a.extend([2, 1]);
++    a.extend(mac.0);
++    let mut sum = 32u32 + 58;
++    for w in a[ETH + 8..].chunks(2) {
++        sum += u32::from(u16::from_be_bytes([w[0], w[1]]));
++    }
++    while sum > 0xffff {
++        sum = (sum & 0xffff) + (sum >> 16);
++    }
++    a[56..58].copy_from_slice(&(!(sum as u16)).to_be_bytes());
++    Some(Some(a))
++}
++
++fn in_prefix(a: Ipv6Addr) -> bool {
++    a.octets()[..6] == wayfinder_wireguard::addr::tunnel_address(&[0; 32]).octets()[..6]
++}
++
++impl<F> Sealed<F> {
++    /// `Some(len)`: send `frame[..len]` as it now is. `None`: nothing to send.
++    fn seal(&self, frame: &mut [u8], len: usize) -> Option<usize> {
++        if len < ETH || frame[0] & 1 == 1 {
++            return Some(len); // broadcast and multicast stay plain
++        }
++        let dst = mac_at(frame, 0);
++        let mut st = self.shared.state.lock().unwrap();
++        let Some(peer) = st.peers.get_mut(&dst) else {
++            tracing::debug!(?dst, "drop: no member to encrypt to");
++            return None;
++        };
++        // The EtherType travels inside, so any protocol is carried and none shows.
++        let inner = Packet::from_bytes(BytesMut::from(&frame[12..len]));
++        let n = len - 12;
++        let sealed = bytes_of(peer.tunn.handle_outgoing_packet(inner, || n as u16)?);
++        frame[12..14].copy_from_slice(&SEALED.to_be_bytes());
++        frame[ETH..ETH + sealed.len()].copy_from_slice(&sealed);
++        Some(ETH + sealed.len())
++    }
++
++    /// The frame for the host, if there is one.
++    fn open(&self, frame: &[u8]) -> Option<Vec<u8>> {
++        if frame.len() < ETH || frame[0] & 1 == 1 && frame[12..14] != [0x08, 0x06] {
++            return Some(frame.to_vec());
++        }
++        let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
++        let src = mac_at(frame, 6);
++        let mut st = self.shared.state.lock().unwrap();
++        match ethertype {
++            0x0806 if frame.len() >= 42 && frame[0] & 1 == 1 => {
++                // An address belongs to the first member that claimed it.
++                let ip: [u8; 4] = [frame[28], frame[29], frame[30], frame[31]];
++                let claimed = mac_at(frame, 22);
++                if ip != [0; 4] {
++                    let st = &mut *st;
++                    if !st.peers.contains_key(&claimed) {
++                        return None;
++                    }
++                    let holder = *st.pins.entry(ip).or_insert(claimed);
++                    if holder != claimed {
++                        tracing::warn!(?ip, ?holder, ?claimed, "drop: address already taken");
++                        return None;
++                    }
++                }
++                Some(frame.to_vec())
++            }
++            SEALED => {
++                let st = &mut *st;
++                let peer = st.peers.get_mut(&src)?;
++                let mut out = Vec::new();
++                let mut host = None;
++                let mut from4 = None;
++                let Ok(kind) = Packet::from_bytes(BytesMut::from(&frame[ETH..])).try_into_wg()
++                else {
++                    return None;
++                };
++                match peer.tunn.handle_incoming_packet(kind) {
++                    TunnResult::WriteToTunnel(p) if p.len() > 2 => {
++                        let t = u16::from_be_bytes([p[0], p[1]]);
++                        if t == 0x0800 && p.len() >= 22 {
++                            from4 = Some([p[14], p[15], p[16], p[17]]);
++                        }
++                        if t == 0x86DD && p.len() >= 42 {
++                            let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&p[10..26]).ok()?);
++                            if in_prefix(ip) && ip != peer.address {
++                                tracing::warn!(?ip, ?src, "drop: address belongs to another member");
++                                return None;
++                            }
++                        }
++                        if t == 0x0806 && p.len() >= 20 {
++                            let ip = [p[16], p[17], p[18], p[19]];
++                            if *st.pins.entry(ip).or_insert(src) != src {
++                                tracing::warn!(?ip, ?src, "drop: address already taken");
++                                return None;
++                            }
++                        }
++                        host = Some([&header(self.own, src, t)[..], &p[2..]].concat());
++                    }
++                    TunnResult::WriteToTunnel(_) | TunnResult::Done => {}
++                    TunnResult::WriteToNetwork(k) => {
++                        out.push([&header(src, self.own, SEALED)[..], &bytes_of(k)].concat());
++                        for k in peer.tunn.get_queued_packets(|| 1500) {
++                            out.push([&header(src, self.own, SEALED)[..], &bytes_of(k)].concat());
++                        }
++                    }
++                    TunnResult::Err(e) => tracing::debug!(?src, ?e, "drop: could not open"),
++                }
++                if let Some(ip) = from4
++                    && let Some(holder) = st.pins.get(&ip)
++                    && *holder != src
++                {
++                    tracing::warn!(?ip, ?holder, ?src, "drop: address belongs to another member");
++                    return None;
++                }
++                if !out.is_empty() {
++                    st.out.extend(out);
++                    self.shared.wake.notify_one();
++                }
++                host
++            }
++            // Broadcast ARP was let through above; anything else unicast must be sealed.
++            _ => {
++                tracing::debug!(?src, ethertype, "drop: plain unicast from the mesh");
++                None
++            }
++        }
++    }
++}
++
++#[async_trait]
++impl<F: FrameIo> FrameIo for Sealed<F> {
++    async fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
++        loop {
++            let woken = self.shared.wake.notified();
++            if let Some(f) = self.shared.state.lock().unwrap().out.pop_front() {
++                buf[..f.len()].copy_from_slice(&f);
++                return Ok(f.len());
++            }
++            tokio::select! {
++                n = self.inner.recv(buf) => {
++                    let n = n?;
++                    let answer = answer_lookup(&self.shared.state.lock().unwrap(), &buf[..n]);
++                    if let Some(answer) = answer {
++                        if let Some(a) = answer {
++                            self.inner.send(&a).await?;
++                        }
++                        continue;
++                    }
++                    if let Some(n) = self.seal(buf, n) {
++                        return Ok(n);
++                    }
++                }
++                () = woken => {}
++            }
++        }
++    }
++
++    async fn send(&self, frame: &[u8]) -> io::Result<usize> {
++        match self.open(frame) {
++            Some(f) => self.inner.send(&f).await.map(|_| frame.len()),
++            None => Ok(frame.len()),
++        }
++    }
++}
++
++/// boringtun's timers: retries, rekeys and the 10 s keepalive.
++pub async fn timers(shared: Arc<Shared>, own: Mac) -> Infallible {
++    let mut tick = tokio::time::interval(Duration::from_millis(250));
++    loop {
++        tick.tick().await;
++        let mut st = shared.state.lock().unwrap();
++        let st = &mut *st;
++        for (mac, s) in &mut st.peers {
++            if let Ok(Some(k)) = s.tunn.update_timers() {
++                st.out
++                    .push_back([&header(*mac, own, SEALED)[..], &bytes_of(k)].concat());
++            }
++        }
++        if !st.out.is_empty() {
++            shared.wake.notify_one();
++        }
++    }
++}
++
++/// The orchestrator's view of the sessions above.
++pub struct Inline(pub Arc<Shared>);
++
++impl Kernel for Inline {
++    type Error = Infallible;
++
++    async fn set_identity(&mut self, own: Option<&OwnIdentity>) -> Result<(), Infallible> {
++        let mut st = self.0.state.lock().unwrap();
++        st.peers.clear();
++        st.pins.clear();
++        st.own_key = own.map(|o| o.private_key);
++        if let Some(own) = own {
++            let a = wayfinder_wireguard::addr::tunnel_address(&own.ed_pubkey);
++            let r = std::process::Command::new("ip")
++                .args(["-6", "addr", "add", &format!("{a}/48"), "dev", "wayfinder0", "nodad"])
++                .status();
++            tracing::info!(%a, ?r, "encryption: own address");
++        }
++        Ok(())
++    }
++
++    async fn add_peer(&mut self, peer: &Peer) -> Result<(), Infallible> {
++        let mut st = self.0.state.lock().unwrap();
++        if let Some(key) = st.own_key {
++            let secret = StaticSecret::from(key);
++            let public = PublicKey::from(&secret);
++            let tunn = Tunn::new(
++                secret,
++                PublicKey::from(peer.public_key),
++                None,
++                None,
++                IndexTable::from_os_rng(),
++                Arc::new(RateLimiter::new(&public, 100)),
++            );
++            tracing::info!(mac = ?peer.mac, "encryption: member added");
++            st.peers.insert(
++                peer.mac,
++                Session {
++                    tunn,
++                    address: peer.address,
++                    key: peer.public_key,
++                },
++            );
++        }
++        Ok(())
++    }
++
++    async fn remove_peer(&mut self, peer: &Peer) -> Result<(), Infallible> {
++        tracing::info!(mac = ?peer.mac, "encryption: member removed");
++        self.0.state.lock().unwrap().peers.remove(&peer.mac);
++        Ok(())
++    }
++
++    async fn last_handshakes(
++        &mut self,
++    ) -> Result<HashMap<[u8; 32], HandshakeStamp>, Infallible> {
++        let st = self.0.state.lock().unwrap();
++        Ok(st
++            .peers
++            .values()
++            .filter_map(|s| {
++                let ago = s.tunn.time_since_last_handshake()?;
++                let at = SystemTime::now()
++                    .checked_sub(ago)?
++                    .duration_since(SystemTime::UNIX_EPOCH)
++                    .ok()?;
++                Some((s.key, stamp(at)))
++            })
++            .collect())
++    }
++}
++
++fn stamp(at: Duration) -> HandshakeStamp {
++    // Whole tens of seconds: recomputed from "ago", so it jitters.
++    (at.as_secs() as i64 / 10 * 10, 0)
++}
+diff --git a/bins/wayfinder-tap/src/main.rs b/bins/wayfinder-tap/src/main.rs
+index f62a154a..d818bce6 100644
+--- a/bins/wayfinder-tap/src/main.rs
++++ b/bins/wayfinder-tap/src/main.rs
+@@ -18,6 +18,7 @@
+ #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+ 
+ mod boot_epoch;
++mod inline;
+ mod shutdown;
+ mod tap;
+ #[cfg(any(target_os = "linux", test))]
+@@ -655,6 +656,7 @@ async fn main() -> anyhow::Result<()> {
+     };
+ 
+     let mut tunnel_config: Option<TunnelSettings> = None;
++    let inline_shared = std::sync::Arc::new(inline::Shared::default());
+     let local: Box<dyn FrameIo> = match local_egress {
+         None => {
+             tracing::info!(
+@@ -669,7 +671,10 @@ async fn main() -> anyhow::Result<()> {
+             // encapsulation; without this, full-size frames would be silently
+             // truncated on read or dropped on wrap.
+             let mtu = tap.mtu.unwrap_or(wayfinder::config::TapConfig::DEFAULT_MTU);
++            let inline = tap.wireguard.as_ref().is_some_and(|w| w.inline);
++            let mtu = if inline { mtu - inline::OVERHEAD } else { mtu };
+             tunnel_config = tap.wireguard.map(|wg| TunnelSettings {
++                inline: inline.then(|| inline_shared.clone()),
+                 device_name: wg.device_name,
+                 port: wg.port,
+                 tap_name: tap.device_name.clone(),
+@@ -694,7 +699,15 @@ async fn main() -> anyhow::Result<()> {
+             let dev = builder
+                 .build_async()
+                 .context("failed to create TAP device")?;
+-            Box::new(TapDevice(dev))
++            if inline {
++                Box::new(inline::Sealed {
++                    inner: TapDevice(dev),
++                    shared: inline_shared.clone(),
++                    own: Mac(mac_addr),
++                })
++            } else {
++                Box::new(TapDevice(dev))
++            }
+         }
+         Some(LocalDistributionMechanism::RawL2Egress(cfg)) => {
+             Box::new(build_raw_l2_egress(&cfg.interface).context("failed to bind raw-L2 egress")?)
+@@ -1461,7 +1474,10 @@ async fn main() -> anyhow::Result<()> {
+ 
+     // Last, so that the tunnel's first look at the router finds the identity
+     // restored above. The TAP exists by now, which the tunnel sits on.
+-    let tunnel_device = tunnel_config.as_ref().map(|c| c.device_name.clone());
++    let tunnel_device = tunnel_config
++        .as_ref()
++        .filter(|c| c.inline.is_none())
++        .map(|c| c.device_name.clone());
+     if let Some(tunnel_config) = tunnel_config {
+         start_tunnel(tunnel_config, driver.router_handle(), &mut join_set).await?;
+     }
+@@ -1504,6 +1520,7 @@ async fn main() -> anyhow::Result<()> {
+ 
+ /// What the tunnel needs to know about the TAP it sits on.
+ struct TunnelSettings {
++    inline: Option<std::sync::Arc<inline::Shared>>,
+     device_name: String,
+     port: u16,
+     tap_name: String,
+@@ -1523,16 +1540,6 @@ async fn start_tunnel(
+     router: TapRouterHandle,
+     join_set: &mut JoinSet<anyhow::Result<()>>,
+ ) -> anyhow::Result<()> {
+-    let kernel = wayfinder_wireguard::LinuxKernel::create(wayfinder_wireguard::TunnelConfig {
+-        device_name: settings.device_name,
+-        port: settings.port,
+-        tap_name: settings.tap_name,
+-        tap_mtu: settings.tap_mtu,
+-        mtu: settings.mtu,
+-        mac: settings.mac,
+-    })
+-    .await
+-    .context("failed to set up the wireguard tunnel")?;
+     let read = move || {
+         let router = router.clone();
+         async move {
+@@ -1558,6 +1565,26 @@ async fn start_tunnel(
+                 .await
+         }
+     };
++    if let Some(shared) = settings.inline {
++        let own = settings.mac;
++        join_set.spawn({
++            let shared = shared.clone();
++            async move { match inline::timers(shared, own).await {} }
++        });
++        join_set
++            .spawn(async move { match tunnel::run(inline::Inline(shared), read).await {} });
++        return Ok(());
++    }
++    let kernel = wayfinder_wireguard::LinuxKernel::create(wayfinder_wireguard::TunnelConfig {
++        device_name: settings.device_name,
++        port: settings.port,
++        tap_name: settings.tap_name,
++        tap_mtu: settings.tap_mtu,
++        mtu: settings.mtu,
++        mac: settings.mac,
++    })
++    .await
++    .context("failed to set up the wireguard tunnel")?;
+     join_set.spawn(async move { match tunnel::run(kernel, read).await {} });
+     Ok(())
+ }
+diff --git a/libs/wayfinder/src/config.rs b/libs/wayfinder/src/config.rs
+index 9d86f144..9b97543d 100644
+--- a/libs/wayfinder/src/config.rs
++++ b/libs/wayfinder/src/config.rs
+@@ -476,6 +476,8 @@ pub struct WireGuardConfig {
+     /// most it can be. At least 1280, which IPv6 needs. Set it lower where a
+     /// link of the mesh cannot carry a full-size frame.
+     pub mtu: Option<u16>,
++    /// TRIAL: encrypt on the TAP itself, inside this process.
++    pub inline: bool,
+ }
+ 
+ impl Default for WireGuardConfig {
+@@ -484,6 +486,7 @@ impl Default for WireGuardConfig {
+             device_name: "wfe0".into(),
+             port: 51820,
+             mtu: None,
++            inline: false,
+         }
+     }
+ }

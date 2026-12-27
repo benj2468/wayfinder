@@ -1,0 +1,22 @@
+=== inline
+local_egress: {type: Tap, device_name: wayfinder0, ip_address: 10.9.0.1, wireguard: {inline: true}}
+b is fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9
+--- fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2007ms
+rtt min/avg/max/mdev = 10.536/37.086/88.773/36.552 ms
+3 packets transmitted, 3 received, 0% packet loss, time 2006ms
+rtt min/avg/max/mdev = 11.015/23.922/46.425/15.969 ms
+10.9.0.2 lladdr 8a:dc:11:47:48:bf REACHABLE 
+fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9 lladdr 8a:dc:11:47:48:bf REACHABLE 
+{'frames': 24}
+3.7 MB in 7.38s = 4 Mbit/s
+3.6 MB in 7.19s = 4 Mbit/s
+=== kernel
+local_egress: {type: Tap, device_name: wayfinder0, ip_address: 10.9.0.1, wireguard: {}}
+b is fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9
+--- fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2007ms
+rtt min/avg/max/mdev = 12.752/22.357/36.646/10.301 ms
+{'frames': 10}
+3.3 MB in 6.63s = 4 Mbit/s
+3.3 MB in 7.03s = 4 Mbit/s
