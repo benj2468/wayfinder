@@ -113,12 +113,8 @@ What changes from design 27:
 
 ### 3.4 Multicast later: a key per group
 
-Hop by hop, a relay outside the group can read the group's traffic. The next step (wf-mc5e) uses
-the same sender keys end to end: a sender gives its group key only to the group's members, and relays
-pass the frame on unopened. It still transmits once. The auth provider has to say who may be a
-member, since otherwise a relay could join to read. The cost is a key exchange per sender and member,
-over several hops, and a new key whenever someone leaves or is revoked. The bean lists cheaper ways
-to replace a key.
+Hop by hop, a relay outside the group can read the group's traffic. Closing that takes a key per
+group, with the auth provider deciding who is in it. That is a later design of its own (wf-mc5e).
 
 ### 3.5 Routing messages stay readable
 
