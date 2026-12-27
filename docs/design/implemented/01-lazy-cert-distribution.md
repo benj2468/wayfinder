@@ -351,7 +351,17 @@ and drops it. So:
   OGMs then missed on their fingerprint. So `cache_neighbor` refuses a cert
   issued before the one it holds, unless that one has not come in for ten
   minutes (`NEWER_CERT_KEPT_SECS`): a node that restarts without its renewed cert
-  goes back to the older one.
+  goes back to the older one. Any OGM under the newer cert counts, also one with
+  only its fingerprint. An outsider who replays recorded OGMs can still do two
+  things:
+  - Put the old cert in the cache of a node that has not heard the newer one for
+    ten minutes, or no longer holds it (it restarted, or reused the slot). The
+    next full cert undoes that.
+  - Keep a member that did restart under its older cert from being taken back, by
+    replaying an OGM from under the newer one at least every ten minutes. The
+    member's fingerprint OGMs and its `CertReply` are then refused until it renews
+    again or the older cert expires. Its OGMs with the full cert still verify.
+    Before this check the same replay did the same harm.
 - **Logging:** obey the repo rules — never log cert bytes. Fingerprints, MACs,
   and lengths only; parse failures of remotely-supplied req/reply frames are
   `trace!`, not `warn!`.

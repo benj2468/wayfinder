@@ -502,6 +502,9 @@ impl<
             }
         }
 
+        // Also for a certificate already cached: this records that it is still
+        // in use, which keeps a replayed older one out.
+        //
         // Deliberately discarded: a refusal does not change this OGM's verdict.
         // The certificate really is CA-signed and its signature really does
         // check out, so this stays a decision about what the node *caches*.

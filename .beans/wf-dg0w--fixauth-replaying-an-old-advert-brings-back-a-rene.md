@@ -27,3 +27,8 @@ A recorded `CertReply` does the same to a fetch in flight.
 - `cache_neighbor` refuses a certificate issued before the one it holds, unless that one has not come in for ten minutes. All three ways into the cache go through it: `verify_ogm` (`auth/ogm.rs`), `ingest_cert_reply` and `verify_cert_request` (`auth/distribution.rs`), on every node.
 - The ten minutes are for a node that restarts without its renewed certificate and goes back to the one before.
 - Design 01 §8 claimed that the OGM's number stopped this. Corrected.
+
+What an outsider who replays recorded OGMs can still do (design 01 §8):
+
+- Put the old certificate back at a node that has not heard the newer one for ten minutes, or no longer holds it. The next full certificate undoes that.
+- Keep a member that restarted under its older certificate from being taken back, by replaying an OGM from under the newer one at least every ten minutes. Its fingerprint OGMs and its `CertReply` are refused until it renews again or the older certificate expires. This is no worse than before, and needs a member that lost its renewal.

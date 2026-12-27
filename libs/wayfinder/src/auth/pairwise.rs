@@ -8,7 +8,8 @@ use super::*;
 /// and those are at most 128 s apart on the slowest link.
 ///
 /// Not until the newer one expires: a member that restarts without its renewed
-/// certificate goes back to the one before.
+/// certificate goes back to the one before. Replaying an OGM from under the
+/// newer one keeps that member waiting (design 01 §8).
 const NEWER_CERT_KEPT_SECS: u32 = 600;
 
 impl<
@@ -2591,6 +2592,26 @@ mod tests {
         }
     }
 
+    /// The old certificate stays out for as long as the member is heard, even if
+    /// all it sends is fingerprints: on the slowest link its full certificates
+    /// are 1024 s apart, longer than [`NEWER_CERT_KEPT_SECS`].
+    #[test]
+    fn fingerprints_alone_keep_the_certificate_from_before_a_renewal_out() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut old, mut new, mut node) = renewed(&authority);
+        for (seqno, t) in (3..).zip((220..=940).step_by(120)) {
+            node.set_time(Duration::from_secs(t), Clocked::At(t));
+            hear_again(&mut node, &mut old, 1);
+            // Never due a full certificate.
+            new.spend_cert_announcement();
+            assert_eq!(
+                hears_fingerprint(&mut node, &mut new, seqno),
+                OgmVerdict::Verified,
+                "at {t} s"
+            );
+        }
+    }
+
     /// The same without lazy certificates. Over BLE a revocation rides only
     /// beside a fingerprint, so the revoked radio itself could keep a node from
     /// hearing of it.
@@ -2625,8 +2646,9 @@ mod tests {
     }
 
     /// A node that did not save its renewed certificate restarts under the one
-    /// before. Nobody uses the newer one any more, so its neighbours take the
-    /// old one back after a while.
+    /// before. Its neighbours take the old one back once the newer one has not
+    /// come in for a while. Someone who replays an OGM from under the newer one
+    /// can prevent that (design 01 §8).
     #[test]
     fn a_node_that_restarts_under_its_older_certificate_is_heard_again() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
