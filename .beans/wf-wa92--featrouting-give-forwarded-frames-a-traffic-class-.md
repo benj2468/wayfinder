@@ -2,13 +2,13 @@
 # wf-wa92
 title: 'feat(routing): give forwarded frames a traffic class so bulk data cannot starve control traffic'
 status: draft
-type: feature
+type: epic
 priority: normal
 tags:
     - agent::routing
     - area::routing
 created_at: 2026-12-21T20:30:00Z
-updated_at: 2026-12-21T23:30:00Z
+updated_at: 2026-12-27T20:08:19Z
 ---
 
 🤖 Filed at Ben's request from a read of the DARPA SubT communications workshop slides (IROS 2022, resources at https://iros2022-subt-comm.soe.ucsc.edu/resources/). Status `draft` because it needs a design doc.
@@ -37,3 +37,7 @@ Out of scope: store-and-forward and data mules. The teams built those above the 
 Related: wf-14 (per-link runtime configuration).
 
 **Next step:** the design doc, answering the questions above. It is assigned to the routing-engineer through the `agent::routing` tag. wf-166 comes first.
+
+## Design
+
+Proposed in `docs/design/72-traffic-classes.md`. Once it is merged, build it in the order of its §9: `wf-zhgu`, `wf-uig8`, `wf-lizb`, `wf-ojcq`, `wf-63u1`. `wf-l387` was left out.
