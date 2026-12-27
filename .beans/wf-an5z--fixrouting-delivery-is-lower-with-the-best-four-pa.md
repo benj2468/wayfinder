@@ -66,3 +66,5 @@ With the four busiest captured, 35% is delivered. Had they gone silent, it would
 Routing has to learn that data does not arrive. Design 46's delivery reports now give a source that evidence per first hop, but §3.6 leaves ranking by it to a proposal of its own, and lists what that proposal must answer. First the sweep §3.6 asks for: compute the factor without applying it, on the reroute and mobility sweeps, and add these episodes. It needs an authenticated field, which `compromised_sweep.py` does not have yet. Then a design doc for the routing-engineer.
 
 #596 does not cover this case. Its check asks the next hop how much it received, and a captured member receives everything before dropping it.
+
+🤖 **routing-engineer**: that proposal is `docs/design/71-route-around-failing-hops.md`, and `wf-mg58` builds it. A prototype delivers 47% with the four busiest captured, against 38% today, over 89 to 239 s. This bean closes once the built router shows the same.
