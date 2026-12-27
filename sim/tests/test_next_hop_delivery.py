@@ -217,7 +217,8 @@ def test_nodes_that_share_a_relay_do_not_both_refuse_it(behind):
     """They hear each other, and `b` is the only way on for all of them. `b`
     repeats each one's adverts to the others, so it does not look like the only
     way to *them*. Without the check, 90% and 91% arrives, and each packet is
-    sent 1.9 and 2.2 times."""
+    sent 1.9 and 2.1 times. Three nodes may hand the data round for up to three
+    adverts before they take the relay back, which makes it 2.6."""
     nodes = [f"n{i}" for i in range(behind)]
     links = [
         *_segment(nodes),
@@ -226,7 +227,7 @@ def test_nodes_that_share_a_relay_do_not_both_refuse_it(behind):
     ]
     delivered, sent_each = _many_to_one(links, nodes, "g", 10.0)
     assert delivered > 0.88
-    assert sent_each < 2.5
+    assert sent_each < 2.9
 
 
 def _time_to_route(hops: int, seed: int) -> float:

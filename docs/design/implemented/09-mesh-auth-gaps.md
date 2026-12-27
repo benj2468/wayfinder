@@ -21,11 +21,14 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 62 attacks and reports **51 held, 5 by
-design, 6 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
-gap, measured as a blackhole, and design 36 holds it. An outsider naming a
+**Where the red team stands.** It runs 66 attacks and reports **53 held, 5 by
+design, 8 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
+gap, measured as a blackhole, and design 36 holds it except where the honest way
+reads TQ 0 after few hops: because one of its links is poor, or because the
+outsider forges an advert that says so. Those are two of the eight, and need a
+mark on the wire (wf-rjwp, design 36 §11.2). An outsider naming a
 fresh originator in every lazy-distribution OGM was the second, and design 39
-holds it (#197, §8.13). The first is now an outsider jamming one member through
+holds it (#197, §8.13). Of the other six, the first is an outsider jamming one member through
 a revocation's flood, which leaves it trusting the revoked node while it stays
 up (#296, §8.14); a second case
 measures the same jam made by a reactive jammer on LoRa, for under 3% of the
@@ -482,7 +485,8 @@ sustained active relaying and delivers traffic while it runs.
 > need not stop relaying to blackhole. She can carry the challenges and swallow
 > only the data, and the proof keeps passing. The proof's answer now reports how
 > much of the challenger's data arrived, and a neighbour that received under a
-> quarter is refused.
+> quarter is refused. She still keeps the route where the honest way looks given
+> up, reading TQ 0 after few hops (wf-rjwp, design 36 §11.2).
 >
 > **Residual: a jammer can use the refusal.** One who jams an honest link's data
 > for one judged round, 16 frames or more, has that neighbour refused for 10
