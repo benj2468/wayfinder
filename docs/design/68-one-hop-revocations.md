@@ -274,6 +274,19 @@ A node jammed for 150 s at the end of a line of 8 hops with 20% loss learned the
 revocation in all 100 runs, but in 4 of them only after 10 minutes: each offer that is
 lost doubles the wait. On `main` it never learned it, in all of the 20 runs that finished.
 
+With the fingerprint of §3.4 (step 4): a line of 9 nodes, full certificates, one hop in the
+middle capped at BLE's 270 B, 8 seeds a row. Without it, no revocation crossed that hop in
+any run. With it, every node learned every revocation in all of them:
+
+| frame loss | revoked | when the last node learned the last one, median | slowest |
+|---|---|---|---|
+| 0% | 1 | 7 s | 7 s |
+| 0% | 4 | 44 s | 53 s |
+| 20% | 1 | 8 s | 14 s |
+| 20% | 4 | 97 s | 170 s |
+| 40% | 1 | 13 s | 27 s |
+| 40% | 4 | 105 s | 316 s |
+
 ## 5. Correctness and edge cases
 
 - **It ends.** Agreement stops all sending. Without agreement, a new record goes
@@ -382,7 +395,7 @@ updated.
    link with room for one record. **Built.** The red-team cases
    `attack_*jammed*revocation_flood*` move from `GAP` to `HELD` here, not in step 4. Check the WL55's stack with `just stack-budget`, and every
    board's RAM in the `footprint` report.
-4. **security-engineer.** The fingerprint beside a record that would not fit. The rate of repair offers becomes a metric, as in design 48 §7, whose
+4. **security-engineer.** The fingerprint beside a record that would not fit. **Built.** The rate of repair offers becomes a metric, as in design 48 §7, whose
    API half lists its out-of-lane files. `wf-5yr6` adds a neighbour that still differs.
 
 Until step 1 lands, a relayed OGM that is too long for BLE because of a revocation
