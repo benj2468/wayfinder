@@ -17,6 +17,7 @@ from delivery_rank_shadow import (
     RULES,
     Candidate,
     choose,
+    gain_interval,
     run_episode,
     summarise,
     walk,
@@ -109,3 +110,10 @@ def test_only_a_failing_hop_moves_a_flow_under_the_failing_rule(episodes):
 
 def test_an_episode_is_the_same_twice(episodes):
     assert run_episode(SEED, 1, "drops data") == episodes["drops data"]
+
+
+def test_two_rules_are_compared_on_the_same_fields(episodes):
+    # One field, so the interval is that field's own difference.
+    ran = [episodes["drops data"]]
+    ahead = summarise(ran, "failing").with_factor - summarise(ran, "ratio").with_factor
+    assert gain_interval(ran, "failing", over="ratio") == pytest.approx((ahead, ahead))
