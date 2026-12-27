@@ -315,7 +315,10 @@ impl<
 mod tests {
     use super::super::testutil::*;
     use super::super::*;
+    use super::HashRows;
+    use super::Heard;
     use super::LIST_FULL;
+    use super::Owed;
     use wayfinder_auth::Authority;
 
     /// The header byte with the `full` bit and the hash's high bits.
@@ -575,29 +578,34 @@ mod tests {
         assert_eq!(carried_in(&mut a, 2, 2), [], "nobody is there");
     }
 
-    /// A neighbour that still differs after the 6 sends gets the whole set at
+    /// A neighbour that still differs once nothing is new gets the whole set at
     /// growing intervals, never faster than one `i_max`, up to one an hour.
+    ///
+    /// On the rows alone, since signing an OGM for each step is slow.
     #[test]
     fn repair_backs_off_from_one_i_max_to_an_hour() {
-        let mut a = node::<4, 4>();
-        learns(&mut a, 9);
-        let mut sent_at = Vec::new();
-        for (seqno, t) in (100..30_000).step_by(10).enumerate() {
-            at(&mut a, t);
-            says(&mut a, 3, 0, seqno as u32 + 1, Says::Nothing);
-            if carried(&mut a) == [9] {
-                sent_at.push(t);
+        let mut rows = HashRows::<4>::new();
+        let mut offers = Vec::new();
+        for (seqno, now) in (100..30_000).step_by(10).enumerate() {
+            rows.note(
+                now,
+                Heard {
+                    mac: mac(3),
+                    iface: 0,
+                    i_max: I_MAX as u32,
+                    seqno: seqno as u32,
+                    agrees: false,
+                    full: false,
+                },
+            );
+            if let Owed::Repair { from } = rows.owed(now, 0, false) {
+                rows.offered(now, 0, from, 1, 1);
+                offers.push(now);
             }
         }
-        let (blind, repair) = sent_at.split_at(usize::from(REVOKE_FLOOD_BUDGET));
-        assert_eq!(blind, [100, 110, 120, 130, 140, 150]);
-        let gaps: Vec<_> = repair.windows(2).map(|w| w[1] - w[0]).collect();
-        assert_eq!(repair[0], 160, "the first offer does not wait");
-        assert_eq!(
-            gaps[..8],
-            [20, 40, 80, 160, 320, 640, 1280, 2560],
-            "{sent_at:?}"
-        );
+        assert_eq!(offers[0], 100, "the first offer does not wait");
+        let gaps: Vec<_> = offers.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(gaps[..8], [20, 40, 80, 160, 320, 640, 1280, 2560]);
         assert!(gaps[8..].iter().all(|&gap| gap == 3600), "{gaps:?}");
         assert!(gaps.len() > 10);
     }
