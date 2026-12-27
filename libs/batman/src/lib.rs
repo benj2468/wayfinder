@@ -850,6 +850,10 @@ pub struct OriginatorRecord {
     /// with, or 0 while it has not. The bound on selection where
     /// [`advertised_tq`](Self::advertised_tq) is 0 (design 66).
     pub advertised_ttl: u8,
+    /// How many sequence numbers in a row, up to [`last_seqno`](Self::last_seqno),
+    /// this node has not re-flooded because only a refused neighbor brought
+    /// them. At most [`SINK_AFTER_OGMS`], and 0 once one is re-flooded.
+    pub withheld: u8,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.

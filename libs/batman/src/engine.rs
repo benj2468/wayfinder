@@ -218,7 +218,7 @@ impl<
         let holds = |p: &NeighborStats| {
             Some(p.neighbor_ident) == current
                 && !self.unfit(now, p.neighbor_ident)
-                && !Self::path_late(now_ms, p, eligible.clone(), seed_ms)
+                && !self.path_late(now_ms, p, eligible.clone(), seed_ms)
         };
         let bound = record.advertised_tq.filter(|_| eligible.clone().any(holds));
         let allowed = eligible.clone().filter(|p| {
@@ -320,7 +320,7 @@ impl<
         seed_ms: u32,
     ) -> (u8, bool, bool, u8, u8) {
         let alive = !self.keepalive_missed(now, path.neighbor_ident);
-        let on_time = !Self::path_late(Millis::from_duration(now), path, others, seed_ms);
+        let on_time = !self.path_late(Millis::from_duration(now), path, others, seed_ms);
         let tier = if self.refused(path.neighbor_ident) {
             u8::from(alive)
         } else if alive && on_time && !Self::offered_as_last_resort(path) {
@@ -401,6 +401,10 @@ impl<
     ///   overdue by more than one and a half of its own intervals, and the
     ///   other holds a number at least [`LATE_SEQNO_LAG`] newer that it heard
     ///   that much later (design 34).
+    ///   The numbers of a [refused](Self::note_refused) neighbor do not count
+    ///   here against one that is still heard from, about any originator. A
+    ///   wormhole delivers every advert, and so makes an honest path that loses
+    ///   some look late beside it (design 36 §11.1).
     /// - It has been silent for more than [`SINK_AFTER_OGMS`] of its intervals,
     ///   and another path holds any newer number (design 62). This is what puts
     ///   a silent route at the bottom long before
@@ -417,6 +421,7 @@ impl<
     /// [`LATE_SEQNO_LAG`]: crate::LATE_SEQNO_LAG
     /// [`SINK_AFTER_OGMS`]: crate::SINK_AFTER_OGMS
     fn path_late<'a>(
+        &self,
         now: Millis,
         path: &NeighborStats,
         mut others: impl Iterator<Item = &'a NeighborStats>,
@@ -426,13 +431,26 @@ impl<
         let late_ms = interval_ms.saturating_add(interval_ms / 2);
         let silent_ms = now.elapsed_since(path.last_heard);
         let sunk = silent_ms > interval_ms.saturating_mul(crate::SINK_AFTER_OGMS);
+        let own_refused = self.refused(path.neighbor_ident);
         silent_ms > late_ms
             && others.any(|q| {
                 let ahead = q.last_seqno.wrapping_sub(path.last_seqno) as i32;
                 (sunk && ahead > 0)
                     || (ahead >= crate::LATE_SEQNO_LAG
-                        && q.last_heard.elapsed_since(path.last_heard) > late_ms)
+                        && q.last_heard.elapsed_since(path.last_heard) > late_ms
+                        && (own_refused
+                            || !self.refused(q.neighbor_ident)
+                            || !self.heard_within(now, path.neighbor_ident, late_ms)))
             })
+    }
+
+    /// Whether `neighbor` has brought an OGM, of any originator, in the last
+    /// `within_ms`.
+    fn heard_within(&self, now: Millis, neighbor: Mac, within_ms: u32) -> bool {
+        self.originator_table
+            .values()
+            .flat_map(|record| &record.paths)
+            .any(|p| p.neighbor_ident == neighbor && now.elapsed_since(p.last_heard) <= within_ms)
     }
 
     /// Whether selection may use a path through `neighbor` at all: it holds a
@@ -2076,6 +2094,7 @@ impl<
                 max_tq: 0,
                 advertised_tq: None,
                 advertised_ttl: 0,
+                withheld: 0,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -2166,7 +2185,11 @@ impl<
         if is_new_seqno {
             record.idle_rounds = record.idle_rounds.saturating_add(1);
         }
+        let withheld_before = record.withheld;
+        // This is another copy of the number last withheld.
+        let owed = withheld_before > 0 && !is_new_seqno && record.last_seqno == incoming_seqno;
         if admission.high_water_written() {
+            record.withheld = 0;
             record.advertised_tq = None;
             record.advertised_ttl = 0;
         }
@@ -2356,8 +2379,8 @@ impl<
             // --- REACTIVE STEP: Forward OGM (Flood Routing Propagation) ---
             // Re-flood only the first time we see a sequence number, and only
             // while TTL remains, so each (originator, seqno) is forwarded by this
-            // node at most once.
-            if is_new_seqno && !already_flooded && ogm.ttl > 1 {
+            // node at most once. A copy withheld below does not count as seen.
+            if ((is_new_seqno && !already_flooded) || owed) && ogm.ttl > 1 {
                 // The re-flood describes the path *this node* would forward
                 // on, which need not be the one this copy arrived on: its next
                 // hop to `orig`, by the same selection forwarding makes, and a
@@ -2379,13 +2402,33 @@ impl<
                     return RoutingAction::Consumed;
                 };
 
+                // A copy from a refused neighbor says nothing about a better
+                // route in use, and a wormhole's always comes first. So wait
+                // for another neighbor's copy of this number, for as many numbers
+                // as a silent route keeps its place.
+                let from_refused = self.refused(frame.src);
+                let withhold = from_refused
+                    && !self.unfit(now, via)
+                    && (owed || u32::from(withheld_before) < crate::SINK_AFTER_OGMS);
+                if let Some(record) = self.originator_table.get_mut(&orig_ident) {
+                    record.withheld = if withhold {
+                        withheld_before + u8::from(!owed)
+                    } else {
+                        0
+                    };
+                }
+                if withhold {
+                    trace_drop("copy from a refused neighbour, waiting for a better one");
+                    self.apply_topology_change(now);
+                    return RoutingAction::Consumed;
+                }
+
                 let mut outbound_ogm = ogm;
                 outbound_ogm.ttl -= 1;
-                // A copy from a refused neighbor is worth nothing here. Passed
-                // on at the TQ of a route learned from an older number, it
-                // would let neighbors hand that TQ round in a circle, each
-                // time under a new number.
-                outbound_ogm.tq = if self.refused(frame.src) {
+                // If none came for that long, the route in use may be this node's
+                // own, handed round in a circle under each new number. Passing
+                // this one on at TQ 0 ends that.
+                outbound_ogm.tq = if from_refused {
                     0
                 } else {
                     computed_tq.min(via_tq)
