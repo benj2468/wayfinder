@@ -23,3 +23,10 @@ relayed OGMs, records in those, other frames, and their bytes.
 
 Airtime is worked out from frame lengths (`AIR` in `oh.py`). The prototype does
 not sign the hash.
+
+## The code as built (design 68 §4.1)
+
+`built/` compares `main` at `bc12be15` (`main.jsonl.gz`) with steps 1 to 3 (`built.jsonl.gz`),
+using `cfg.py main 0 10` and `cfg.py lora 0 10`. `jammed150.jsonl.gz` is one node jammed for 150 s,
+100 seeds. `main.jsonl.gz` also has some `deaf` runs; its run was stopped before the rest. Both wheels had one extra line that turns on fingerprint certificates from the
+environment (`LAZYC`). `lora_seeds.py <seeds>` runs the red team's busy LoRa scene with the jammer off.
