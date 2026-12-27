@@ -15,6 +15,14 @@ const LIST_FULL: u16 = 1 << 15;
 /// dropped.
 const SILENT_INTERVALS: u32 = 5;
 
+/// How many offers are followed by a wait of one `i_max`. From the next on,
+/// each wait is twice the one before.
+///
+/// An offer that was lost looks the same as one that did not help. On a busy
+/// LoRa channel about half are lost, and doubling from the first left 2% of
+/// jammed nodes without a revocation for ten minutes (wf-rwt8).
+const SHORT_WAITS: u8 = 6;
+
 /// The longest wait between two offers to a neighbour that still differs, in
 /// seconds. As long an agreement starts its waits again from one `i_max`.
 const LONGEST_WAIT_SECS: u32 = 3600;
@@ -348,11 +356,11 @@ impl<const N: usize> HashRows<N> {
         {
             let wait = link
                 .i_max
-                .checked_shl(row.offers.into())
+                .checked_shl((row.offers + 1).saturating_sub(SHORT_WAITS).into())
                 .map_or(LONGEST_WAIT_SECS, |w| w.min(LONGEST_WAIT_SECS));
             row.next_offer = now.saturating_add(wait);
             // Past this many doublings every wait is the longest one.
-            row.offers = (row.offers + 1).min(12);
+            row.offers = (row.offers + 1).min(SHORT_WAITS + 12);
             if held == 0 {
                 continue;
             }
@@ -892,8 +900,8 @@ mod tests {
             says(&mut a, 3, 0, i + 2, what);
             sent += carried(&mut a).len();
         }
-        // At 0, 20, 60 and 140 s of the 200.
-        assert_eq!(sent, 4);
+        // At 0, 20, 40, 60, 80, 100, 120 and 160 s of the 200.
+        assert_eq!(sent, 8);
     }
 
     #[test]

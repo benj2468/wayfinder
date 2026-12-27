@@ -132,7 +132,8 @@ not agree:
    other's, and a neighbour then waited for a repair.
 2. **Repair**: with no new records left, offer the whole set once, spread over as
    many OGMs as it needs. Then wait one `i_max` before the next offer (20 s, or
-   128 s on LoRa), doubling to one hour. Skip a neighbour that says it is full.
+   128 s on LoRa). The first 6 waits are that long, and from there each is twice the last,
+   up to one hour (§4.2). Skip a neighbour that says it is full.
    The wait starts again when this node's own list changes, or after an hour of
    agreement. If any agreement reset it, a neighbour could switch between
    agreeing and not, and be sent the whole set each time.
@@ -280,7 +281,8 @@ of them.
 
 A node jammed for 150 s at the end of a line of 8 hops with 20% loss learned the
 revocation in all 100 runs, but in 4 of them only after 10 minutes: each offer that is
-lost doubles the wait. On `main` it never learned it, in all of the 20 runs that finished.
+lost doubled the wait (§4.2 changed that). On `main` it never learned it, in all of the 20
+runs that finished.
 
 With the fingerprint of §3.4 (step 4): a line of 9 nodes, full certificates, one hop in the
 middle capped at BLE's 270 B, 8 seeds a row. Measured on `d625306b` against `fa636861`; harness and
@@ -320,7 +322,7 @@ costs a node that lacks the certificate is in §5.
   the fingerprint. A node that does not hold the certificate, because it restarted or its key
   cache is full (`wf-22cc`), cannot use those or pass them on, there or further away. The
   bound, per link: at most 6 such OGMs for each new record, fewer once the neighbours agree,
-  and one for each record held in a repair offer, whose waits double to an hour and which the
+  and one for each record held in a repair offer, whose waits grow to an hour and which the
   limit for each link (§3.4) bounds whoever asks. Simulated for
   the worst neighbour, the node at the far end of the hop restarting with an empty cache just
   after the revocation, 60 seeds: its median time to routes across the hop did not change at 0% and 20% loss
