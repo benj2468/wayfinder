@@ -34,3 +34,7 @@ environment (`LAZYC`). `lora_seeds.py <seeds>` runs the red team's busy LoRa sce
 `ble_before.jsonl.gz` and `ble_after.jsonl.gz` are step 4: `cfg.py ble 0 8 real`, full certificates only, on wheels
 that cap links named `ble` at 270 B (the change to `libs/wayfinder-py/src/driver.rs` in `build.patch`). Rows with
 `"hor": 1800` run the lossy four-revocation cases for 30 minutes.
+
+`built/ble_routes.py` asks whether the capped hop loses routes meanwhile: 60 seeds, 160 s, `before` is `fa636861` and
+`after` is `d625306b`. `steady`: share of samples without a route across the hop. `reboot`: the node at its far end restarts
+with an empty key cache right after the revocation; the seconds until it has routes to all five nodes on the near side.
