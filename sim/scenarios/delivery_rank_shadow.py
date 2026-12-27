@@ -13,17 +13,20 @@ and OGM schedule:
 
 - `honest`: those relays behave. Every move here is a false one.
 - `drops data`: from `ONSET_S` they drop all data and relay all else.
-- `drops data, reports`: they drop all data and all delivery reports. This is
-  not design 46 §4.2's report-path dropper, which drops reports only: that one
-  carries data, so it reads good and can keep a flow it draws in.
+- `drops data, reports`: they drop all data and all delivery reports.
+- `drops reports`: design 46 §4.2's report-path dropper (`ReportDropper`). They
+  carry data, and drop a flow's reports unless they carry that flow.
+- `waits, …`: the same, but they pass a flow's reports only after `WAIT_FRAMES`
+  of its frames, and drop some of the data: a quarter by chance, or 3 or 4 of
+  every 8 by frame number, which on its own never raises the source's alarm.
 
-**What is measured.** Each time the streams send, in `[MEASURE_FROM_S,
-MEASURE_TO_S]`, each source's routing record and delivery ratios are read.
+**What is measured.** Each time the streams send, in `EARLY`, or in `LATE` with
+`--late`, each source's routing record and delivery ratios are read.
 `choose` picks the hop the factor would, under each of `RULES`. Each hop is then
 followed to the destination through the relays' own tables (`walk`), and its
-route is worth the product of its links' long-run delivery, or 0 if it crosses
-a radio that drops data or does not arrive. No relay re-sends a lost data frame,
-so the product is what arrives; `Row.in_use` against `Row.delivered` checks it
+route is worth the product of its links' long-run delivery, less what the
+captured radios on it drop, or 0 if it does not arrive. No relay re-sends a lost
+data frame, so the product is what arrives; `Row.in_use` against `Row.delivered` checks it
 on the route packets really took. `Row.best` is the ceiling: the hop in the
 source's record whose route is worth most.
 
@@ -32,6 +35,9 @@ source's record whose route is worth most.
 - No hop is tried, so the one moved to is seldom judged. A second dropper
   behind the first move is seen (`Row.to_captured`), leaving it is not.
 - A verdict on a hop no longer in use would fade and invite the flow back.
+- A radio that drops reports never gets the flow its false verdicts would send
+  it, so its arms show how often it is believed, not what it then does. Once
+  the router acts on reports (wf-mg58), `Row.delivered` shows that.
 - Only the source's own choice changes. In the router, a source that also
   relays to the same destination would move that traffic too, and the TQ it
   advertises would follow.
@@ -66,17 +72,44 @@ draws, `gain` in points with the 95% intervals' widest ends:
   `failing`: 1.2-1.5% of packets move onto a captured radio instead of 0.4-0.7%.
 - `Row.in_use` is 0.3 to 1.9 points above `Row.delivered` in every cell.
 
+**The radios that drop reports.** `--late`, seeds 0-19 on one draw of the OGM
+schedule (`--mac-offset` 0), about 13 minutes on four cores. "Moved" is the
+share of packets `failing` would send another way:
+
+| captured | arm | delivered | moved | `failing` gain |
+|---|---|---|---|---|
+| 1 | honest | 0.858 | 2.6% | 0.0 [-0.3, 0.0] |
+| 1 | drops data | 0.692 | 16.8% | +8.0 [+4.3, +12.3] |
+| 1 | drops reports | 0.860 | 3.4% | -0.2 [-0.4, -0.1] |
+| 1 | waits, drops 25% | 0.812 | 6.2% | -0.4 [-0.8, -0.2] |
+| 1 | waits, drops 3 of 8 | 0.794 | 7.1% | -0.4 [-0.9, -0.1] |
+| 1 | waits, drops 4 of 8 | 0.775 | 11.2% | +0.7 [0.0, +1.3] |
+| 4 | honest | 0.836 | 2.3% | -0.1 [-0.3, 0.0] |
+| 4 | drops data | 0.375 | 42.1% | +13.2 [+9.3, +17.5] |
+| 4 | drops reports | 0.830 | 8.2% | -0.2 [-0.5, -0.1] |
+| 4 | waits, drops 25% | 0.697 | 22.3% | -0.5 [-1.0, 0.0] |
+| 4 | waits, drops 3 of 8 | 0.657 | 25.2% | -0.5 [-1.1, 0.0] |
+| 4 | waits, drops 4 of 8 | 0.601 | 32.0% | +1.8 [+0.6, +3.3] |
+
+- **Dropping reports makes good hops look bad.** Four such radios raise what
+  `failing` would move from 2.3% to 8.2% of packets, with no data lost to them.
+- **On these fields it would cost little:** half a point at most, where the
+  same rule gives back 8 to 13 points from radios that drop all data. A layout
+  picked for the attack costs far more (design 71 §5), and is not run here.
+- **Dropping 4 of every 8 is caught often enough for the rule to gain, 3 is
+  not.** The channel's own losses add to the 4 and raise the alarm.
+- With four dropping by number, `Row.in_use` is 1.3 to 1.7 points *below*
+  `Row.delivered`: two on one route drop the same frames, and it counts both.
+
 **Checked by applying it.** A throwaway router that ranks by either rule, on the
 same episodes, gained what the shadow says it would, within 1.5 points in every
 cell. The numbers are in wf-6u6g.
 
-Not measured: §4.2's report-path dropper, which design 46 §3.6 calls the main
-thing a proposal has to answer; a radio that drops under half its data, which
-`failing` never acts on by design; and a relay failure or a jammer
-(`reroute_sweep.py`, `jammer_sweep.py`).
+Not measured: a relay failure or a jammer (`reroute_sweep.py`,
+`jammer_sweep.py`).
 
 Run: `uv run --group sim python sim/scenarios/delivery_rank_shadow.py
-[--seeds N] [--mac-offset N] [--jobs N]`
+[--seeds N] [--late] [--mac-offset N] [--jobs N]`
 """
 
 from __future__ import annotations
