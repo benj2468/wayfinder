@@ -69,9 +69,11 @@ use tracing::trace;
 use tracing::warn;
 use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
 use wayfinder::EgressInterface;
+use wayfinder::auth::CHALLENGE_NONCE_LEN;
 use wayfinder::auth::DIRECTED_TRAILER_LEN;
 use wayfinder::auth::FANOUT_TRAILER_LEN;
 use wayfinder::batman::MAX_MCAST_DESTS;
+use wayfinder::batman::wire::BatmanNextHopChallengePacket;
 use wayfinder::batman::wire::BatmanPacketType;
 use wayfinder::batman::wire::McastAuthForm;
 use wayfinder::batman::wire::McastPacketView;
@@ -339,6 +341,31 @@ fn required_proof(payload: &[u8]) -> RequiredProof {
     }
 }
 
+/// `frame` without the bytes an Ethernet card added to reach its 60-byte
+/// minimum.
+///
+/// The trailer is found from the end of the frame, so padding behind it makes
+/// a genuine tag fail. Only a next-hop challenge needs this: every other tagged
+/// packet is long enough not to be padded, or carries a body of its own length.
+/// (An echo with a 1 or 2-byte body is still lost: nothing in it says where the
+/// body ends.) A challenge's size is fixed, so whatever follows is not part of
+/// it, and the tag still covers everything that is kept.
+fn without_padding(frame: &LinkFrame) -> &LinkFrame {
+    const CHALLENGE_LEN: usize =
+        size_of::<BatmanNextHopChallengePacket>() + CHALLENGE_NONCE_LEN + DIRECTED_TRAILER_LEN;
+    let excess = frame.payload.len().saturating_sub(CHALLENGE_LEN);
+    if excess == 0
+        || frame.payload.first().copied() != Some(BatmanPacketType::NextHopChallenge.as_u8())
+    {
+        return frame;
+    }
+    let bytes = frame.as_bytes();
+    bytes
+        .get(..bytes.len() - excess)
+        .and_then(|bytes| LinkFrame::ref_from_bytes(bytes).ok())
+        .unwrap_or(frame)
+}
+
 /// Verify and strip the authentication trailer from a directed data-plane frame
 /// when auth is enabled, returning the frame to route on: the original frame
 /// (auth off, or a sub-type that carries no pairwise tag), a shorter *view*
@@ -357,6 +384,7 @@ fn strip_directed<'a, R: RouterOps>(router: &mut R, frame: &'a LinkFrame) -> Opt
     if frame.protocol.get() != DEFAULT_BATMAN_ETHER_TYPE {
         return Some(frame);
     }
+    let frame = without_padding(frame);
     let proof = required_proof(&frame.payload);
     let trailer_len = proof.trailer_len();
     match proof {
@@ -2185,6 +2213,40 @@ mod tests {
         );
     }
 
+    /// An Ethernet card pads a frame to its 60-byte minimum, and a raw-L2 link
+    /// hands the padding up. A next-hop challenge is shorter than that: read
+    /// with its padding, the tag is looked for in the wrong place, no neighbor
+    /// ever proves itself, and a mesh with auth on has no routes.
+    #[test]
+    fn strip_directed_ignores_the_padding_of_a_short_ethernet_frame() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut router = CentralRouter::new(mac(1));
+        router.set_auth(member_auth(&authority, 1, mac(1)));
+        let mut peer = member_auth(&authority, 2, mac(2));
+        let ogm_from_peer = signed_ogm_bytes(&mut peer, mac(2), 1);
+        assert_eq!(
+            router.auth_mut().unwrap().verify_ogm(&ogm_from_peer),
+            OgmVerdict::Verified
+        );
+        let ogm_from_router = signed_ogm_bytes(router.auth_mut().unwrap(), mac(1), 1);
+        assert_eq!(peer.verify_ogm(&ogm_from_router), OgmVerdict::Verified);
+
+        let body_len = size_of::<BatmanNextHopChallengePacket>() + CHALLENGE_NONCE_LEN;
+        let mut tagged = vec![0x5A; body_len + DIRECTED_TRAILER_LEN];
+        tagged[0] = BatmanPacketType::NextHopChallenge.as_u8();
+        let (body, trailer) = tagged.split_at_mut(body_len);
+        peer.tag_directed(mac(1), body, trailer)
+            .expect("peer tags to a verified neighbor");
+        let body = body.to_vec();
+
+        let mut link = frame_bytes(mac(1), mac(2), DEFAULT_BATMAN_ETHER_TYPE, &tagged);
+        assert!(link.len() < 60, "a challenge is short enough to be padded");
+        link.resize(60, 0);
+        let stripped = strip_directed(&mut router, LinkFrame::ref_from_bytes(&link).unwrap())
+            .expect("a padded challenge is kept");
+        assert_eq!(&stripped.payload[..], &body[..], "without its padding");
+    }
+
     /// A next-hop proof *response* must go back out exactly the interface its
     /// challenge arrived on — never resolved through routing state.
     ///
@@ -3900,7 +3962,6 @@ mod tests {
     /// directed sub-types this change now demands a trailer on — so this
     /// doubles as coverage that an honest proof exchange still completes.
     fn prove_peer(router: &mut CentralRouter, peer: &mut OgmAuth) {
-        use wayfinder::batman::wire::BatmanNextHopChallengePacket;
         use wayfinder::batman::wire::BatmanNextHopResponsePacket;
 
         let mut chal = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
