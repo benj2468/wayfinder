@@ -28,3 +28,13 @@ Scratch scripts, not for merging. Run from this directory after
 - `tw.py <checkout> <processes>`: a tunnel heard by one, two or three members of
   the honest chain, and one that also forges `r3`'s advert at TQ 0.
 - `two.py <checkout> <seed> <members>`: prints the next hops and paths of one run.
+
+## Round 4, against `1bd5bf59`
+
+- `r4.py <checkout> <place|loss|second|far|kill|share> <seeds> <processes>`: other
+  places for the radios, lossy links, a second tunnel, a far radio that also
+  hears `r1` (`far`), a relay that fails, and nodes that share one relay.
+- `tr4.py <checkout> <hops> <seed>`: next hops and paths when the far radio hears
+  `hq` and `r1`.
+- `withhold-given-up.patch`: a candidate fix, against `1bd5bf59`. Two tests in
+  `long_path_tests` fail with it.

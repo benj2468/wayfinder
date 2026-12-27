@@ -1,0 +1,19 @@
+diff --git a/libs/batman/src/engine.rs b/libs/batman/src/engine.rs
+index f48a814..74be5dd 100644
+--- a/libs/batman/src/engine.rs
++++ b/libs/batman/src/engine.rs
+@@ -2407,7 +2407,13 @@ impl<
+                 // for another neighbor's copy of this number, for as many numbers
+                 // as a silent route keeps its place.
+                 let from_refused = self.refused(frame.src);
+-                let withhold = from_refused
++                let given_up = via != frame.src
++                    && self.originator_table.get(&orig_ident).is_some_and(|r| {
++                        r.paths.iter().any(|p| {
++                            p.neighbor_ident == frame.src && Self::offered_as_last_resort(p)
++                        })
++                    });
++                let withhold = (from_refused || given_up)
+                     && !self.unfit(now, via)
+                     && (owed || u32::from(withheld_before) < crate::SINK_AFTER_OGMS);
+                 if let Some(record) = self.originator_table.get_mut(&orig_ident) {
