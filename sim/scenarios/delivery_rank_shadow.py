@@ -93,7 +93,6 @@ from typing import NamedTuple
 import wayfinder_py as wf
 from captured_device import MESH_ROOT_SEED, mesh
 from compromised_sweep import (
-    END_S,
     FLOWS,
     MEASURE_FROM_S,
     MEASURE_TO_S,
@@ -105,15 +104,27 @@ from compromised_sweep import (
 )
 from wayfinder_sim import forge
 from wayfinder_sim.delivery import ALARM_BELOW, ALARM_MIN_JUDGED
-from wayfinder_sim.insider import DATA_PACKET_TYPES, Insider
+from wayfinder_sim.insider import DATA_PACKET_TYPES, Insider, ReportDropper
 from wayfinder_sim.randomise import AttackRanges, draw_field
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.sweep import arguments, run_over
+
+WAIT_FRAMES = 16
+"""How long the waiting droppers carry a flow before they pass its reports: 8 s
+at `RATE_HZ`, as in design 71's field runs."""
 
 ARMS: Mapping[str, Insider | None] = {
     "honest": None,
     "drops data": Insider.selective_forwarding(),
     "drops data, reports": Insider(DATA_PACKET_TYPES | {forge.PACKET_DELIVERY_REPORT}),
+    "drops reports": ReportDropper(),
+    "waits, drops 25%": ReportDropper(drop_fraction=0.25, wait_frames=WAIT_FRAMES),
+    "waits, drops 3 of 8": ReportDropper(
+        drop_fraction=3 / 8, wait_frames=WAIT_FRAMES, by_number=True
+    ),
+    "waits, drops 4 of 8": ReportDropper(
+        drop_fraction=4 / 8, wait_frames=WAIT_FRAMES, by_number=True
+    ),
 }
 """What the captured radios do in each arm, `None` for nothing."""
 
@@ -124,6 +135,22 @@ router's own alarm would name (under `ALARM_BELOW` over `ALARM_MIN_JUDGED`
 frames); any other counts as 1."""
 
 COUNTS = (1, 4)
+
+
+class Window(NamedTuple):
+    """When the packets that are measured are sent. A run ends a second later:
+    the last ones are still in flight."""
+
+    from_s: float
+    to_s: float
+
+
+EARLY = Window(MEASURE_FROM_S, MEASURE_TO_S)
+"""`compromised_sweep.py`'s window: how the mesh meets the attack."""
+
+LATE = Window(MEASURE_TO_S, 239.0)
+"""Past the 60 s in which an unused hop's ratio fades, so it counts flows that
+go back to a dropper (design 71 §4)."""
 
 
 class Candidate(NamedTuple):
@@ -212,10 +239,14 @@ class Episode:
     decisions: tuple[Decision, ...]
 
 
-def run_episode(seed: int, insiders: int, arm: str, *, mac_seed: int = 0) -> Episode:
+def run_episode(
+    seed: int, insiders: int, arm: str, *, mac_seed: int = 0, window: Window = EARLY
+) -> Episode:
     """Run `seed`'s field with its `insiders` busiest relays behaving as
-    `ARMS[arm]` from `ONSET_S`, on the OGM schedule `mac_seed` draws. Raises
-    `RuntimeError` if a flow has no route at the onset."""
+    `ARMS[arm]` from `ONSET_S`, on the OGM schedule `mac_seed` draws, and
+    measure the packets sent in `window`. Raises `RuntimeError` if a flow has
+    no route at the onset."""
+    end_s = window.to_s + 1.0
     attack = AttackRanges(
         insiders=(insiders, insiders),
         behaviours=("selective_forwarding",),
@@ -243,23 +274,22 @@ def run_episode(seed: int, insiders: int, arm: str, *, mac_seed: int = 0) -> Epi
             b,
             rate_hz=RATE_HZ,
             start_s=STREAM_START_S,
-            duration_s=END_S - STREAM_START_S,
+            duration_s=end_s - STREAM_START_S,
         )
         for a, b in flows
     ]
     decisions: list[Decision] = []
-    droppers = frozenset(captured if insider else ())
 
     def sample() -> None:
-        if sim.env.now <= MEASURE_TO_S * 1000.0:
-            decisions.extend(decide(sim, flows, frozenset(captured), droppers))
+        if sim.env.now <= window.to_s * 1000.0:
+            decisions.extend(decide(sim, flows, frozenset(captured)))
 
-    sim.every(1.0 / RATE_HZ, sample, start_s=MEASURE_FROM_S)
+    sim.every(1.0 / RATE_HZ, sample, start_s=window.from_s)
     sim.run(until_s=ONSET_S, sample_interval_ms=1000)
     require_routes(sim.has_route, flows, seed)
-    sim.run(until_s=END_S, sample_interval_ms=1000)
+    sim.run(until_s=end_s, sample_interval_ms=1000)
 
-    ratios = [s.delivery_ratio(MEASURE_FROM_S, MEASURE_TO_S) for s in streams]
+    ratios = [s.delivery_ratio(*window) for s in streams]
     return Episode(
         seed=seed,
         arm=arm,
@@ -274,7 +304,6 @@ def decide(
     sim: Simulation,
     flows: Sequence[tuple[str, str]],
     captured: frozenset[str],
-    droppers: frozenset[str],
 ) -> list[Decision]:
     """What each flow's source would do now. A flow with no route is left out:
     the factor only reorders paths."""
@@ -294,12 +323,19 @@ def decide(
                 if driver.proof_current(p.neighbor)
             ]
 
+    passed = {
+        node: 1.0 - insider.unicast_loss()
+        for node in captured
+        if (insider := sim.insider(node)) is not None
+    }
+
     def worth(route: tuple[str, ...] | None) -> float:
-        if route is None or droppers & set(route):
+        if route is None:
             return 0.0
-        return math.prod(
+        channel = math.prod(
             sim.average_delivery(a, b) for a, b in itertools.pairwise(route)
         )
+        return channel * math.prod(passed.get(node, 1.0) for node in route)
 
     out = []
     for src, dest in flows:
@@ -420,18 +456,29 @@ def gain_interval(
     return means[int(0.025 * draws)], means[int(0.975 * draws)]
 
 
-def _run_cell(cell: tuple[int, str, int], mac_offset: int) -> list[Episode]:
+def _run_cell(
+    cell: tuple[int, str, int], mac_offset: int, window: Window
+) -> list[Episode]:
     insiders, arm, seed = cell
-    return [run_episode(seed, insiders, arm, mac_seed=seed + mac_offset)]
+    mac_seed = seed + mac_offset
+    return [run_episode(seed, insiders, arm, mac_seed=mac_seed, window=window)]
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    args = arguments(__doc__, seeds=len(SEEDS), export=False).parse_args(argv)
+    parser = arguments(__doc__, seeds=len(SEEDS), export=False)
+    parser.add_argument(
+        "--late", action="store_true", help="run to 240 s and measure from 89 s"
+    )
+    args = parser.parse_args(argv)
     wf.init_tracing()
 
     cells = [(k, arm) for k in COUNTS for arm in ARMS]
     episodes, _ = run_over(
-        functools.partial(_run_cell, mac_offset=args.mac_offset),
+        functools.partial(
+            _run_cell,
+            mac_offset=args.mac_offset,
+            window=LATE if args.late else EARLY,
+        ),
         [(*cell, seed) for cell in cells for seed in range(args.seeds)],
         jobs=args.jobs,
     )

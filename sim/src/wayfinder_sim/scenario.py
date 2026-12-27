@@ -1845,6 +1845,8 @@ class Simulation:
 
     def _misbehave_proc(self, node: str, insider: Insider, at_s: float):
         yield from self._wait_until(at_s)
+        # A copy, so two radios given one `ReportDropper` keep separate counts.
+        insider = dataclasses.replace(insider)
         # Its own stream, so a grayhole never shifts the channel's draws.
         self._insiders[node] = (insider, Random(f"{self._seed}:insider:{node}"))
 
