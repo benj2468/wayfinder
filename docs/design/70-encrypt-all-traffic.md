@@ -1,0 +1,281 @@
+# 70 — Encrypt all traffic, behind one interface
+
+**Status:** Proposed (revision 2). Merging accepts §9 and puts design 27 back to work, for the
+frames named in §3.3. Revision 1 used the kernel's WireGuard and a second interface, `wfe0`.
+
+**Scope:** `wayfinder-tap` encrypts unicast end to end, on the interface it already has. Every node,
+boards included, encrypts broadcast and multicast hop by hop, as design 27 specifies.
+**Not touched:** routing messages, their format and their airtime, and the certificate.
+
+---
+
+## 1. Motivation
+
+Wayfinder signs its routing messages but encrypts nothing, so every relay and anyone in radio range
+can read what its users send. Broadcasts are not even checked: one mesh delivers and repeats
+another's on a shared channel (wf-bc5t). Ben, 2026-12-27:
+
+> It's important to me to keep everything behind a single interface, like how tailscale does.
+> Whether that's wireguard or ipsec I don't care much. But the design should provide a path forward
+> for multicast and other types of traffic. Broadcasts, since they are broadcasted hop by hop should
+> just be encrypted hop by hop too!
+
+## 2. Goals and non-goals
+
+**Goals**
+
+- One interface, `wayfinder0`. Programs keep the addresses they use today.
+- Every frame carrying a user's data is encrypted: unicast, broadcast, multicast, IP or not.
+- Relays cannot read unicast. No kernel module, on any Linux.
+- No more airtime while idle.
+
+**Non-goals**
+
+- Hiding routing messages (§3.5 gives the cost).
+- Hiding who talks to whom, when and how much.
+- Meshes with no certificates. They have no keys to start from, and stay as they are.
+
+## 3. Design
+
+### 3.1 Two layers, one rule
+
+| traffic | encrypted | who can read it |
+|---|---|---|
+| unicast between two Linux nodes, any protocol | end to end | the two ends |
+| broadcast | hop by hop | every member, who are its audience |
+| multicast | hop by hop | the group and the relays between (group keys later, §3.4) |
+| unicast to a machine behind a node's Ethernet port | hop by hop | the relays on the path |
+| routing messages | no, signed as today | anyone in range |
+
+The rule every node applies: **a frame with user data that is not already sealed end to end is
+encrypted for the next hop.** Nothing is encrypted twice.
+
+### 3.2 Unicast: WireGuard's protocol, inside `wayfinder-tap`
+
+`wayfinder-tap` already handles every frame between the TAP and the mesh. It now seals a unicast
+frame for the node that owns the destination MAC, and the far end opens it:
+
+```
+from the host   dst(6) src(6) type(2) payload
+on the mesh     dst(6) src(6) 0x88B6  WireGuard data message( type(2) payload )
+```
+
+- **No UDP, no outer IP, no port, no second interface.** A frame grows by 34 bytes: WireGuard's 32
+  and the type that moved inside. The interface's MTU drops by 34.
+- **Any protocol.** WireGuard's own checks accept only IP. The library we use, `gotatun-noise`, leaves
+  those to its caller, so a whole frame fits (tried, §5).
+- **The keys are the ones in the certificates.** Each certificate carries an X25519 key, and each node
+  already holds the certificate of every member whose adverts it accepts. Nothing new is sent. A
+  member counts only once its own signed advert has verified, so whoever holds the mesh root key
+  cannot swap in a key of their own.
+- **Revoking** a member drops its session as soon as the revocation arrives (checked every second).
+- **Never plain by accident.** With encryption on, a frame for a member with no session waits for
+  the handshake or is dropped, and a plain unicast frame from the mesh is refused. Rollout: §7.
+- **A clock that went back** makes a peer refuse the handshake. A session silent for over 180 s is
+  reset, which clears that.
+- **No padding.** WireGuard pads to 16 bytes to blur sizes. We skip it, for airtime.
+
+**Which library.** Ben does not mind which protocol, so the choice is on what carries every frame with
+the least code of ours:
+
+| | carries | code we would own | reviewed |
+|---|---|---|---|
+| **`gotatun-noise`** (Mullvad's fork of `boringtun`) | any frame | the 34 bytes above | [audited 2026](https://github.com/mullvad/gotatun/blob/main/audits/2026-02-17-Assured.md), two low findings, fixed. 8 releases since August |
+| `boringtun` (Cloudflare) | IP only | the same, and a way round its IP check | no release from July 2023 to January 2026 |
+| `snow` (a Noise library) | any frame | session numbers, replay window, retries, re-keying: a protocol of our own | [audited 2024](https://github.com/mcginty/snow) |
+| IPsec in the kernel | IP only | a key daemon, or no forward secrecy | yes, but each kernel must have it switched on |
+
+`gotatun-noise` is recommended. Its licence is MPL-2.0: changes to its own files must be
+published, and ours stay Apache-2.0. It became a separate crate, version 0.1.0, after the audit, so pin it.
+
+### 3.3 Broadcast and multicast: design 27, for these frames only
+
+Design 27 already specifies this layer, and most of its groundwork is done and measured. Each node
+makes a random **sender key** at boot. It encrypts a broadcast once and transmits it once, and each
+neighbour asks for the key the first time it needs it. The answer is wrapped with the secret the two
+certificates already give. A relay opens the frame, then sends it on under its own key.
+
+Hop by hop is right for broadcast. Every member receives it anyway, so no relay learns anything
+extra. It also stops outsiders' broadcasts at the first hop, which fixes wf-bc5t. A key per
+originator, shared with the whole mesh, would save the re-encryption but cost about 16 times the key
+traffic: 476 kB against 28 kB for 32 nodes with 6 neighbours each and 3-hop paths (calculated).
+
+What changes from design 27:
+
+- **It covers the frames in §3.1's rule, not whole links.** Adverts, keep-alives and probes
+  stay as they are. Design 27's problem with full certificates on BLE goes away with that, and a
+  silent mesh sends nothing extra.
+- **One setting for the node** (§7), not one for each link.
+- **A certified neighbour's key is requested on the first unknown frame,** not the second, so that one
+  lost broadcast is the usual price of first contact. ARP and DHCP retry.
+- **Pre-shared keys are dropped** from the first version.
+- Everything else stands: message format, nonces, replay rules, re-keying after a revocation.
+
+### 3.4 Multicast later: a key per group
+
+Hop by hop, a relay outside the group can read the group's traffic. The next step (wf-mc5e) uses
+the same sender keys end to end: a sender gives its group key only to nodes that have announced they
+joined, and relays pass the frame on unopened. It still transmits once. The cost is a key exchange per
+sender and member, over several hops, and a new key whenever someone leaves or is revoked.
+
+### 3.5 Routing messages stay readable
+
+Anyone in range can learn which nodes exist and how they connect, but cannot change it. Hiding it
+is the same layer applied to more frames, 27 bytes each, and unlike the rest it costs airtime
+all the time:
+
+| frame | bytes | LoRa SF7, 125 kHz | 802.15.4 |
+|---|---|---|---|
+| advert, at its originator | 112 → 139 | +21% | +35%, two fragments for one |
+| advert, forwarded | 122 → 149 | +19% | +17% |
+| keep-alive (off by default) | 88 → 115 | +22% | +43%, two fragments for one |
+
+(Sizes measured in design 27 §10.2, airtime calculated.) Not recommended. It can be switched on
+later without another design.
+
+### 3.6 Addresses
+
+The host still picks the destination, from ARP. **ARP says who has an address, and nothing proves
+it.** Any member can answer for another's address, and the traffic is then sealed for the liar. In
+the trial a member that claimed the address first received and read the traffic.
+
+1. **First claim holds.** A node remembers which member an address belongs to, refuses another's
+   claim, refuses packets sent from it by anyone else, and raises an alarm. This stops a later theft,
+   not a first one.
+2. **Computed addresses cannot be taken.** Each node also gets an IPv6 address on the same interface,
+   in `fd21:a70d:469e::/48`, from a hash of its identity key. `wayfinder-tap` answers the host's
+   lookups for it itself, so nothing goes on the air and no other member can answer. An IPv4 one follows
+   (wf-v4qa): 22 bits of the hash, with the authority refusing to enrol a node whose address is taken.
+
+So **existing addresses are safe from relays that listen, and computed ones also from members that lie.**
+An operator who wants the second uses the computed address, as Tailscale's users use `100.x` ones.
+
+## 4. What it costs
+
+| | bytes added | when |
+|---|---|---|
+| unicast | 34 a frame, whatever the number of hops | in use |
+| first contact, unicast | 314 for each pair of nodes, again about every 2 minutes while they talk | in use |
+| a receiver with nothing to send back | one 46-byte frame after 10 s | in use |
+| broadcast, multicast | 27 a frame. A 70-byte ARP: +31% on LoRa, +30% on 802.15.4 | in use |
+| first contact, broadcast | about 290 for each pair of neighbours per boot, 590 if certificates are missing | first broadcast |
+| idle | 0 | |
+
+Unicast could shrink by 12 more bytes: both MACs are repeated in a frame whose ends are known
+(wf-h7sq). The hop-by-hop exchange sizes are design 27's specification, not measurements.
+
+**Boards** only do the hop-by-hop half. Design 27 measured 2.9 kB of flash for the cipher. The key
+exchange and tables are not built, so their size is unknown (tables about 2 kB of RAM on the WL55, estimated).
+Time is estimated at 0.5 ms for a 512-byte frame at 64 MHz (wf-220 measures it).
+
+**Boards without a random number generator:** only the STM32F411, which holds no
+certificate and so cannot join an authenticated mesh today either. All others have one and
+already draw from it at every boot.
+
+## 5. What was tried
+
+A trial inside `wayfinder-tap`, first with `boringtun` and then with `gotatun-noise`: real nodes A,
+relay and B, in network namespaces on one machine. **Hop-by-hop encryption was not part of it.**
+
+| question | result |
+|---|---|
+| one interface, existing IPv4 addresses | yes, up in 4 s |
+| IPv6 to the computed address | yes, in a virtual machine |
+| a frame that is not IP | delivered (`gotatun-noise`) |
+| does the relay see the data? | no. Without encryption the same capture shows it |
+| a 98-byte ping frame | 145 bytes on the link plain, 179 sealed |
+| TCP through the relay, 3 runs each | 297 to 322 Mbit/s sealed, 268 to 290 plain: no cost seen, forwarding is the limit |
+| against the kernel's WireGuard, in an emulated machine | both 4 Mbit/s |
+| idle for 30 s | no sealed frame (`boringtun`) |
+| revoke B | A drops it within 1 s (`boringtun`) |
+| a member steals an address already in use | refused |
+| a member claims an address first | **it reads the traffic** (§3.6) |
+
+**One failure:** `gotatun-noise` died with an illegal instruction on QEMU's most basic x86 CPU, and
+works on a modern one. Find the cause before release (wf-t4nl). **Not tried:** radios, loss, many
+peers, ARM.
+
+The patch, scripts and output are in `design-70/one-interface/` on `claude/project-thread-le752i`.
+
+## 6. Security
+
+| | before | with this |
+|---|---|---|
+| someone in range reads the data | yes | no |
+| a relay reads unicast | yes | no |
+| a relay reads broadcast | yes | yes, it is addressed to it |
+| a relay outside a multicast group reads it | yes | yes, until §3.4 |
+| an outsider injects a broadcast | yes | no |
+| a member pretends to be another in unicast | yes | not from a computed address, nor one already claimed |
+| a member forges a neighbour's broadcast | yes | yes, every neighbour holds the sender's key |
+| a revoked node reads new traffic | yes | no, once its neighbours have heard |
+| a stolen identity opens recorded unicast | not applicable | no |
+| a stolen identity opens recorded broadcasts | not applicable | yes, if the key exchange was recorded too (design 27 §3) |
+
+**One key, three uses.** The certificate's X25519 key makes our per-hop tags, wraps sender keys, and is
+now the WireGuard key. The Noise specification, which WireGuard is built on, says a static key
+"should not be used outside of Noise" without careful analysis
+([§14](https://noiseprotocol.org/noise.html)). The case for it: ours hash
+`"wayfinder-pairwise-v1" ‖ dh`, 53 bytes, while WireGuard's hash inputs all start with a 64-byte key
+block, so the two never hash the same input. **Nobody independent has checked this.** wf-k9rv does, before release.
+The way out is a second key: 32 bytes in every full certificate.
+
+The key now stays inside our process. Revision 1 gave it to the kernel, where `wg show` prints it.
+
+## 7. Settings and rollout
+
+```yaml
+encryption: {}          # absent = off
+  # mode: strict        # or check, while upgrading
+```
+
+- **`strict`:** user data that is not encrypted is neither sent nor accepted.
+- **`check`:** for upgrading a mesh. A node encrypts to members that answer, sends plain to those that
+  do not, and counts and reports what went plain. Once a member has encrypted, it is never sent plain again.
+- A node with no certificate refuses to start with it on.
+- Boards store the setting and take it over the management API. The WL55 has no management port, so it
+  is built in.
+- **Status**, over the management API: for each member whether its traffic is encrypted, last handshake,
+  bytes. For each link, keys held and frames refused. No key is ever returned.
+
+## 8. Build order
+
+The epic is wf-w1rg. Each step is one bean and one PR.
+
+| step | bean | contents | main tests |
+|---|---|---|---|
+| 1 | wf-k9rv | review of the key's three uses | none. The answer goes into §6 |
+| 2 | wf-t4nl | unicast end to end on the TAP, computed IPv6 address, first claim holds | the rows of §5, as tests. NixOS test |
+| 3 | wf-l5cy | design 27's `wayfinder-linksec`: format, key exchange, replay | design 27 §11, fuzz targets |
+| 4 | wf-b7rd | hop by hop for the frames of §3.1, in the router and all three drivers | a relayed broadcast is unreadable on every link. Another mesh's broadcast is refused (completes wf-bc5t) |
+| 5 | wf-q8hw | boards: random source, flash, RAM, setting | footprint and stack budgets. A real board relays an ARP |
+| 6 | wf-g3sx, wf-d8bw | status and CLI, then the dashboard | request table, CLI and dashboard tests |
+| 7 | wf-h7sq | do not repeat the MAC addresses | round trip, fuzz target |
+| 7 | wf-v4qa | computed IPv4 addresses | the authority refuses a taken one |
+| 7 | wf-r5on, wf-c6nt, wf-z2wt | Orin, containers, website | |
+| later | wf-mc5e | group keys for multicast | its own design |
+
+Steps 2 and 3 can go in parallel. **Do not call the mesh encrypted before step 5**: until then
+broadcasts are readable, and a board that relays them cannot join a `strict` mesh.
+
+**PR #606** (the kernel's WireGuard and `wfe0`) should not merge. Step 2 reuses its member tracking, its
+clock rule, its computed address, its router and key accessors and its NixOS test. The netlink code, the
+UDP port and the Orin kernel change are dropped.
+
+## 9. Decisions
+
+1. **One interface, and WireGuard's protocol inside `wayfinder-tap`** through `gotatun-noise`. It adds a
+   dependency under MPL-2.0.
+2. **Broadcast and multicast hop by hop**, with design 27's keys. Group keys for multicast follow.
+3. **Routing messages stay readable** (§3.5).
+4. **Existing addresses go by first claim**, and computed ones are the safe choice (§3.6).
+5. **Off by default** until steps 1 to 5 are in and have run on boards.
+6. **Reuse the certificate's key**, if wf-k9rv agrees.
+
+## 10. Alternatives
+
+- **The kernel's WireGuard and `wfe0`** (revision 1). Works, and built in PR #606. But it is a second
+  interface with its own addresses, carries only IP unicast, and needs a kernel module the Orin's kernel lacks.
+- **Everything hop by hop** (design 27 as written). One mechanism, but every relay reads everything.
+- **Everything end to end.** Broadcast would need a copy for each member, or a key shared with the whole mesh (§3.3).
+- **MACsec.** Hop by hop, Ethernet only, and Linux only.

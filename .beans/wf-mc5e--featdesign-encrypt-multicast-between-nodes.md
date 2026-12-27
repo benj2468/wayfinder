@@ -8,14 +8,18 @@ tags:
     - area::auth
     - effort::L
 created_at: 2026-12-27T01:00:00Z
-updated_at: 2026-12-27T01:00:00Z
+updated_at: 2026-12-27T01:30:00Z
+blocked_by:
+    - wf-b7rd
 ---
 
-🤖 Ben, reviewing design 70 (2026-12-27): "I would like to support some form of encrypted multicast."
+🤖 Ben, reviewing design 70 (2026-12-27): "I would like to support some form of encrypted multicast." Design 70 encrypts it hop by hop, so relays outside the group can still read it. This bean closes that.
 
-WireGuard cannot do it: an address belongs to one peer. Needs a design that compares, by airtime first:
+Design 70 §3.4's direction: use the same sender keys end to end. A sender gives its group key only to nodes that announced they joined, and relays pass the frame on unopened. One transmission for all.
 
-- **A copy to each group member** through the WireGuard tunnel. The mesh already knows who has joined a group. No new cryptography. One transmission per member.
-- **One key per group**, as IPsec multicast (G-IKEv2, RFC 9838) and MACsec do. One transmission for all. Someone has to hand the key out, and every revocation needs a new key at every remaining member. Any member can send as any other unless frames are also signed.
+The design must say, with airtime first:
 
-Must also say what happens to nodes that are offline when the key changes, and to mDNS and ROS 2 discovery.
+- the cost of handing a key to each member over several hops, against sending each member its own copy, by group size
+- when a key changes, since a leaving or revoked member still holds it
+- what happens to a member that was offline when it changed
+- what mDNS and ROS 2 discovery do, whose groups everyone joins
