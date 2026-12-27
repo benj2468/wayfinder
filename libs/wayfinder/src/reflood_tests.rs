@@ -482,6 +482,56 @@ fn a_signed_ogm_waits_with_up_to_four_multicast_groups() {
     });
 }
 
+/// A relay drops the revocations from an OGM it passes on (design 68 §3.1), on
+/// both ways out: from the queue, and at once when the OGM is too long to wait.
+/// What is left still verifies. With a full certificate and no group it also fits
+/// BLE's 270 B frame, however many revocations it came with (wf-233).
+#[test]
+fn a_reflooded_ogm_carries_no_revocation() {
+    const BLE_FRAME: usize = 270;
+    const LINK_HEADER: usize = 14;
+    roomy(|| {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        for (revoked, groups, waits) in [(1, 0, true), (4, 0, true), (1, 5, false)] {
+            let case = std::format!("{revoked} revoked, {groups} groups");
+            let [mut a, mut b, mut c] = [1, 2, 3].map(|n| member(&authority, n));
+            let (a_mac, b_mac) = (a.self_ident(), b.self_ident());
+            b.pace_refloods();
+            b.batman.note_proven(ms(10), a_mac, 0);
+            for n in 0..revoked {
+                let record = authority.revoke(mac(100 + n), 50, 1000);
+                assert!(a.ingest_revocation(&record, ms(10)));
+            }
+
+            // `a` hears that `b` lacks them.
+            let without = signed_ogm(&mut b, 0);
+            rx(&mut a, ms(10), 0, &signed_frame(b_mac, &without));
+            let sent = signed_ogm(&mut a, groups);
+            assert_eq!(revocations_in(&sent), usize::from(revoked), "{case}");
+            let now = rx(&mut b, ms(10), 0, &signed_frame(a_mac, &sent));
+            assert_eq!(now.is_none(), waits, "{case}");
+            let reflood = now.unwrap_or_else(|| drain(&mut b, ms(400)).pop().unwrap().1);
+
+            assert_eq!(header(&reflood).orig, a_mac, "{case}");
+            assert_eq!(revocations_in(&reflood), 0, "{case}");
+            if groups == 0 {
+                assert!(LINK_HEADER + reflood.len() <= BLE_FRAME, "{case}");
+            }
+            rx(&mut c, ms(400), 0, &signed_frame(b_mac, &reflood));
+            assert_eq!(c.originator_count(), 1, "{case}");
+            // The relay read them before it dropped them.
+            let held = b.auth().unwrap().revoked_macs().count();
+            assert_eq!(held, usize::from(revoked), "{case}");
+        }
+    });
+}
+
+/// How many revocation records the OGM `payload` carries.
+fn revocations_in(payload: &[u8]) -> usize {
+    let tail = &payload[core::mem::size_of::<BatmanOgmPacket>()..];
+    batman::wire::iter_tvlv(tail, batman::wire::TvlvType::Revoke).count()
+}
+
 /// Node 9 through 2, re-flooded, after which 2's path gets worse and 3's copy
 /// of the same OGM arrives, `offered` high. The next hop that leaves node 1.
 fn after_reflood(paced_refloods: bool, offered: u8) -> Option<Mac> {

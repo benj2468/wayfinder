@@ -19,6 +19,7 @@ use wayfinder::batman::wire::BatmanTvlvHdr;
 use wayfinder::batman::wire::BatmanUnicastPacket;
 use wayfinder::batman::wire::TvlvType;
 use wayfinder::batman::wire::find_tvlv;
+use wayfinder::batman::wire::iter_tvlv;
 use wayfinder::config::Config;
 use wayfinder::config::LinkConfig;
 use wayfinder::config::LinkFeatures;
@@ -1072,6 +1073,100 @@ fn test_revocation_floods_and_shuns_node() {
             .any(|r| r.neighbor_ident == m2),
         "the honest survivors must remain reachable"
     );
+}
+
+/// A revocation crosses a line of 5 hops with no relay passing it on: each node
+/// sends it in its own OGMs (design 68 §3.1), on the real Trickle schedule, and
+/// the 6 sends it has for that are enough on clean links. With full certificates
+/// and with fingerprints, which leave a relay at different lengths.
+#[test]
+fn a_revocation_crosses_a_line_in_each_nodes_own_ogms() {
+    const NODES: usize = 6;
+    setup();
+    for lazy in [false, true] {
+        let mut config = TestConfig::default();
+        for link in 1..NODES {
+            config
+                .switches
+                .push(TestSwitchConfig::shared(format!("s{link}")));
+        }
+        for node in 0..NODES {
+            // Node `n` is on links `n` and `n + 1`; the ends have one each.
+            let links = (node.max(1)..=(node + 1).min(NODES - 1))
+                .map(|link| LinkConfig::test(format!("s{link}")))
+                .collect();
+            config.machines.push(TestMachineConfig {
+                name: format!("n{node}"),
+                wayfinder: Config {
+                    links,
+                    ..Default::default()
+                },
+            });
+        }
+        let mut harness = config.validate().unwrap();
+        let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+        for node in 0..NODES {
+            let machine = harness.get_machine_mut(&format!("n{node}"));
+            enable_auth(machine, &authority, node);
+            machine.router_mut().set_lazy_cert_distribution(lazy);
+        }
+
+        // Records in OGMs, as (the sender's own, relayed).
+        let own = Arc::new(AtomicUsize::new(0));
+        let relayed = Arc::new(AtomicUsize::new(0));
+        for switch in harness.switches.values_mut() {
+            for port in switch.port_ids() {
+                let (own, relayed) = (own.clone(), relayed.clone());
+                switch
+                    .add_tap(
+                        port,
+                        TapConfig::new(move |meta| {
+                            if meta.direction == Direction::ToSwitch && is_ogm_frame(meta.data) {
+                                let frame = parse_frame(meta.data);
+                                let (ogm, tail) =
+                                    BatmanOgmPacket::ref_from_prefix(&frame.payload).unwrap();
+                                let records = iter_tvlv(tail, TvlvType::Revoke).count();
+                                let count = if ogm.orig == frame.src {
+                                    &own
+                                } else {
+                                    &relayed
+                                };
+                                count.fetch_add(records, Ordering::Relaxed);
+                            }
+                            true
+                        }),
+                    )
+                    .unwrap();
+            }
+        }
+
+        harness.advance_trickle(Duration::from_secs(20));
+        for (name, r) in &harness.machines {
+            assert_eq!(r.router().originator_count(), NODES - 1, "{name}");
+        }
+        let revoked = mac(200);
+        let now = harness.clock;
+        assert!(
+            harness
+                .get_machine_mut("n0")
+                .router_mut()
+                .ingest_revocation(&authority.revoke(revoked, 50, 1_000_000), now)
+        );
+        harness.advance_trickle(now + Duration::from_secs(20));
+
+        for (name, r) in &harness.machines {
+            assert!(
+                r.router()
+                    .auth()
+                    .unwrap()
+                    .revoked_macs()
+                    .any(|m| m == revoked),
+                "{name} did not learn it, lazy: {lazy}"
+            );
+        }
+        assert!(own.load(Ordering::Relaxed) > 0, "the tap saw no record");
+        assert_eq!(relayed.load(Ordering::Relaxed), 0, "lazy: {lazy}");
+    }
 }
 
 #[test]

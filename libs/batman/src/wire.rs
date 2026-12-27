@@ -253,6 +253,8 @@ pub enum TvlvType {
     /// propagate with normal control-plane traffic; each record is independently
     /// signed by the mesh root, so its authenticity does not depend on the
     /// carrying OGM's signature.  An OGM may carry several of these back-to-back.
+    /// Only a node's own OGMs carry them: [`stamp_prev_sender`] drops them from
+    /// one a relay passes on, and each node that learns one sends it itself.
     Revoke = 0x82,
     /// An 8-byte `MembershipCert::fingerprint()`, replacing [`TvlvType::Cert`]
     /// on a mesh with lazy cert distribution enabled. A receiver that already
@@ -342,6 +344,18 @@ const PREV_SENDER_LEN: usize = core::mem::size_of::<Mac>();
 /// what forwarding an OGM adds to it.
 pub const PREV_SENDER_RECORD_LEN: usize = TVLV_HDR_LEN + PREV_SENDER_LEN;
 
+/// Whether a relay copies a record of this type into the OGM it passes on.
+///
+/// It leaves out two. The previous hop's [`TvlvType::PrevSender`] is replaced by
+/// its own. A [`TvlvType::Revoke`] record goes one hop only (design 68 §3.1): a node
+/// that reads one stores it and sends it in its own OGMs, so relaying it too
+/// would repeat it on the air for every originator that carries it, and could
+/// make the OGM too long for the next link. The originator's signature covers
+/// neither.
+fn passes_a_relay(tvlv_type: u8) -> bool {
+    tvlv_type != TvlvType::PrevSender.as_u8() && tvlv_type != TvlvType::Revoke.as_u8()
+}
+
 /// The exact number of bytes [`stamp_prev_sender`] would write for `tail`, or
 /// `None` if `tail` is malformed.
 ///
@@ -356,7 +370,7 @@ pub const PREV_SENDER_RECORD_LEN: usize = TVLV_HDR_LEN + PREV_SENDER_LEN;
 /// The count is exact rather than an upper bound, which matters because it is
 /// the number an operator sizes a link by: a tail that already carries a
 /// previous hop's stamp does not grow, since [`stamp_prev_sender`] replaces
-/// that record rather than appending to it.
+/// that record rather than appending to it, and one with revocations shrinks.
 pub fn stamped_len(tail: &[u8]) -> Option<usize> {
     let mut read = 0usize;
     let mut kept = 0usize;
@@ -367,7 +381,7 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
         if value_end > tail.len() {
             return None;
         }
-        if hdr.tvlv_type != TvlvType::PrevSender.as_u8() {
+        if passes_a_relay(hdr.tvlv_type) {
             kept = kept.checked_add(value_end - read)?;
         }
         read = value_end;
@@ -377,8 +391,8 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
 }
 
 /// Copy the TVLV region `tail` into `out`, dropping any
-/// [`TvlvType::PrevSender`] record already there and appending one naming
-/// `prev`.  Returns the number of bytes written, or `None` if `out` cannot
+/// [`TvlvType::PrevSender`] and [`TvlvType::Revoke`] record already there and
+/// appending a stamp naming `prev`.  Returns the number of bytes written, or `None` if `out` cannot
 /// hold the result, or a record in `tail` claims more bytes than `tail` holds.
 /// A trailing fragment shorter than a TVLV header is dropped rather than
 /// refused.
@@ -394,8 +408,9 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
 ///
 /// Every other record is copied through byte-for-byte and in order, since a
 /// relay is not entitled to alter what the originator said — the certificate,
-/// the signature over it, multicast memberships and revocations all propagate
-/// unchanged.
+/// the signature over it and multicast memberships all propagate unchanged.
+/// A revocation is not the originator's word but the mesh root's, and travels in
+/// each node's own OGMs instead (design 68 §3.1).
 pub fn stamp_prev_sender(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize> {
     let mut read = 0usize;
     let mut written = 0usize;
@@ -408,7 +423,7 @@ pub fn stamp_prev_sender(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize
         if value_end > tail.len() {
             return None;
         }
-        if hdr.tvlv_type != TvlvType::PrevSender.as_u8() {
+        if passes_a_relay(hdr.tvlv_type) {
             let record = tail.get(read..value_end)?;
             out.get_mut(written..written.checked_add(record.len())?)?
                 .copy_from_slice(record);
@@ -1195,6 +1210,36 @@ mod tests {
     #[test]
     fn iter_tvlv_empty_tail() {
         assert_eq!(iter_tvlv(&[], TvlvType::Revoke).count(), 0);
+    }
+
+    /// A relay passes on everything the originator said but its revocations
+    /// (design 68 §3.1): what it writes for a tail that carries some is what it
+    /// would write for the same tail without them, wherever they stand in it.
+    #[test]
+    fn stamping_drops_every_revocation_and_nothing_else() {
+        let kept: [(TvlvType, &[u8]); 3] = [
+            (TvlvType::Mcast, &[9, 9, 9]),
+            (TvlvType::Cert, &[7; 20]),
+            (TvlvType::OgmSig, &[8; 12]),
+        ];
+        let without = tvlv_region(&kept);
+        let with = tvlv_region(&[
+            (TvlvType::Revoke, &[1; 5]),
+            kept[0],
+            (TvlvType::Revoke, &[2; 5]),
+            kept[1],
+            (TvlvType::PrevSender, mac(4).as_bytes()),
+            kept[2],
+            (TvlvType::Revoke, &[]),
+            (TvlvType::Revoke, &[3; 5]),
+        ]);
+
+        let mut expected = [0u8; 128];
+        let expected_len = stamp_prev_sender(&without, &mut expected, mac(5)).unwrap();
+        let mut out = [0u8; 128];
+        let len = stamp_prev_sender(&with, &mut out, mac(5)).unwrap();
+        assert_eq!(out[..len], expected[..expected_len]);
+        assert_eq!(stamped_len(&with), Some(len));
     }
 
     /// The enum's discriminants are the documented on-the-wire bytes.
