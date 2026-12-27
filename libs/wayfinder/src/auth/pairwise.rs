@@ -938,7 +938,8 @@ mod tests {
         // b asks for a's certificate and gets it.
         let mut req = [0u8; 512];
         let fp = a.own_cert().fingerprint();
-        b.build_cert_request(mac(2), fp, mac(2), &mut req).expect("request");
+        b.build_cert_request(mac(2), fp, mac(2), &mut req)
+            .expect("request");
         assert!(b.ingest_cert_reply(a.own_cert().as_bytes()));
         assert_eq!(b.neighbors().len(), 1);
         assert!(listed(&b).is_empty());

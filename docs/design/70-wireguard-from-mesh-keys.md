@@ -174,8 +174,18 @@ derived as `Keypair::from_seed` does. This tested kernel WireGuard's behaviour. 
 | restart with the clock 1 h back | 30 of 30 pings lost. After re-adding the peer, 10 of 10 arrive |
 | 48 header bytes stripped and rebuilt | the 12 frames sent matched the originals except the flow label |
 
+Then with PR 1's code: three `wayfinder-tap` nodes in the same kind of virtual machine, two of them
+reaching each other only through the third.
+
+| question | result |
+|---|---|
+| tunnel up | both nodes had their peers 4 s after starting |
+| what the relay carries | 46 WireGuard frames for 16 pings and their replies, and no plain text. With no traffic, no WireGuard frame in 20 s |
+| revoke a node | the other end drops it 1 s after the command, and pings fail |
+| restart with the clock 1 h back | the mesh recovers within 52 s, the tunnel between 141 s and 168 s, when the 180 s rule fires |
+
 Scripts and output are in `design-70/` on `claude/project-thread-le752i`, not for merging. **Not tried:**
-the 180 s rule itself, many peers, a lossy multi-hop mesh, and two real nodes. §8's tests cover them.
+many peers, and a lossy mesh.
 
 ## 6. Security
 

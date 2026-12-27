@@ -44,8 +44,14 @@ network they're standing on* and adapt to it.
 ### 5. Optional Mesh Segregation
 Meshes can be gated by a per-mesh trust anchor: a node joins only with a
 membership certificate binding `Ed25519 key ↔ MAC ↔ mesh`. OGMs are signed
-(authenticity, not confidentiality — payloads are never encrypted), so
-outsiders and foreign nodes can't inject topology.
+(authenticity, not confidentiality — the mesh itself does not encrypt
+payloads), so outsiders and foreign nodes can't inject topology.
+
+Linux nodes can encrypt end to end between themselves: with `wireguard: {}` under
+a `Tap` egress, `wayfinder-tap` sets up the kernel's WireGuard with every other
+such node, using the keys in those certificates. Traffic to a node's tunnel
+address is then private from the relays that carry it. Traffic to its other
+addresses is not.
 
 ---
 

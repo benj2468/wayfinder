@@ -1021,6 +1021,30 @@ local_egress:
         assert_eq!(tap.netmask, Some(Ipv4Addr::new(255, 255, 255, 0)));
     }
 
+    /// The tunnel is off unless asked for, an empty block takes the defaults,
+    /// and a misspelt setting is refused: it would leave an operator thinking
+    /// they had changed something.
+    #[test]
+    fn tap_wireguard_parses() {
+        let parse = |line: &str| {
+            let yaml = format!("local_egress:\n  type: Tap\n  device_name: wayfinder0\n{line}");
+            serde_yaml::from_str::<Config>(&yaml).map(|c| match c.local_egress {
+                Some(LocalDistributionMechanism::Tap(tap)) => tap.wireguard,
+                other => panic!("expected a TAP egress, got {other:?}"),
+            })
+        };
+        assert_eq!(parse("").unwrap(), None);
+        assert_eq!(
+            parse("  wireguard: {}").unwrap(),
+            Some(WireGuardConfig {
+                device_name: "wf0".into(),
+                port: 51820,
+            })
+        );
+        assert_eq!(parse("  wireguard: {port: 9}").unwrap().unwrap().port, 9);
+        assert!(parse("  wireguard: {prot: 9}").is_err());
+    }
+
     /// A raw-L2 egress config round-trips through YAML, and `mac_state_path`
     /// defaults to `None` when omitted.
     #[test]

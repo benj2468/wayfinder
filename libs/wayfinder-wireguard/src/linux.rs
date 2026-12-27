@@ -87,7 +87,9 @@ pub enum SetupError {
         source: rtnetlink::Error,
     },
     /// The kernel refused the TAP an IPv6 address.
-    #[error("cannot give {device} an IPv6 address: {source} (is net.ipv6.conf.all.disable_ipv6 set?)")]
+    #[error(
+        "cannot give {device} an IPv6 address: {source} (is net.ipv6.conf.all.disable_ipv6 set?)"
+    )]
     NoIpv6 {
         /// The interface asked for.
         device: String,
@@ -233,11 +235,7 @@ impl LinuxKernel {
         let message = GenlMessage::from_payload(WireguardMessage { cmd, attributes });
         let mut message = NetlinkMessage::from(message);
         message.header.flags = NLM_F_REQUEST | flags;
-        let mut replies = self
-            .genl
-            .request(message)
-            .await
-            .map_err(io::Error::other)?;
+        let mut replies = self.genl.request(message).await.map_err(io::Error::other)?;
         let mut out = Vec::new();
         while let Some(reply) = replies.next().await {
             match reply.map_err(io::Error::other)?.payload {
@@ -271,9 +269,7 @@ impl Kernel for LinuxKernel {
         // An all-zero key is how the kernel is told to forget one.
         let private_key = own.map_or([0; 32], |o| o.private_key);
         self.set_device(vec![
-            WireguardAttribute::Flags(
-                netlink_packet_wireguard::WireguardDeviceFlags::ReplacePeers,
-            ),
+            WireguardAttribute::Flags(netlink_packet_wireguard::WireguardDeviceFlags::ReplacePeers),
             WireguardAttribute::PrivateKey(private_key),
             WireguardAttribute::Peers(Vec::new()),
         ])

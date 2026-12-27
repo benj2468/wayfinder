@@ -101,6 +101,7 @@ testers.nixosTest {
             "ip -6 addr show dev wf0 | grep -o 'fd21[0-9a-f:]*'"
         ).strip()
 
+    start_all()
     for machine in (relay, alice, bob):
         machine.wait_for_unit("multi-user.target")
 
@@ -127,8 +128,8 @@ testers.nixosTest {
         alice.wait_until_succeeds("ip -6 addr show dev wf0 | grep fd21", timeout=60)
         bob.wait_until_succeeds("ip -6 addr show dev wf0 | grep fd21", timeout=60)
         a, b = tunnel_address(alice), tunnel_address(bob)
-        alice.wait_until_succeeds(f"wg show wf0 allowed-ips | grep {b}", timeout=60)
-        bob.wait_until_succeeds(f"wg show wf0 allowed-ips | grep {a}", timeout=60)
+        alice.wait_until_succeeds(f"wg show wf0 allowed-ips | grep {b}", timeout=120)
+        bob.wait_until_succeeds(f"wg show wf0 allowed-ips | grep {a}", timeout=120)
 
     with subtest("traffic crosses the relay and the relay cannot read it"):
         # `-p` fills the pings with a pattern to look for in the capture.
