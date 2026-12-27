@@ -649,7 +649,7 @@ impl<
     }
 
     /// The monotonic clock in whole seconds, as `held_until` counts it.
-    fn now_secs(&self) -> u32 {
+    pub(super) fn now_secs(&self) -> u32 {
         u32::try_from(self.now.as_secs()).unwrap_or(u32::MAX)
     }
 

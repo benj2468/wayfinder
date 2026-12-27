@@ -57,7 +57,7 @@ from wayfinder_sim.insider import Insider
 from wayfinder_sim.interference import Band, Reaction
 from wayfinder_sim.medium import LoRaPhy, Medium
 from wayfinder_sim.mobility import Static, Vec3
-from wayfinder_sim.node import Node
+from wayfinder_sim.node import DEFAULT_TRICKLE, Node
 from wayfinder_sim.report import (
     BY_DESIGN,
     GAP,
@@ -4717,8 +4717,11 @@ def _jammed_revocation_run(
     flow = sim.stream(
         "rogue", "victim", rate_hz=2.0, start_s=jam_end_s + 60.0, duration_s=60.0
     )
+    sim.run(until_s=jam_end_s)
+    victim_knew_at_jam_end = sim.knows_revoked("victim", "rogue")
     sim.run(until_s=jam_end_s + 125.0)
     return {
+        "victim_knew_at_jam_end": victim_knew_at_jam_end,
         "field_knows": sim.knows_revoked("field", "rogue"),
         "victim_knows": sim.knows_revoked("victim", "rogue"),
         "victim_admits": "rogue" in sim.admitted("victim"),
@@ -4730,33 +4733,104 @@ def _jammed_revocation_run(
     }
 
 
-def attack_jammed_through_the_revocation_flood() -> Finding:
-    """An outsider with no key and no frame to send keeps one member from
-    ever learning that a neighbour was revoked.
+def _revocations_in(ogm: bytes) -> int:
+    """How many revocation records an OGM body carries."""
+    n, tail = 0, ogm[_OGM_HDR_LEN:]
+    while len(tail) >= 4:
+        n += tail[0] == _TVLV_REVOKE
+        tail = tail[4 + int.from_bytes(tail[2:4], "big") :]
+    return n
 
-    A revocation reaches the mesh as a burst: each member that ingests it
-    re-advertises it on its next `REVOKE_FLOOD_BUDGET` (6) OGMs and then
-    stops, keeping the record but no longer offering it. A member that hears
-    none of the burst has no later chance to learn it while it stays up.
-    Persistence (design 03 §3.1) does not help, since the member never held
-    the record. Design 03's peer catch-up (§3.7) and CA pull (§3.4) would, but
-    both are triggered at boot, and whether a node also retries without
-    rebooting is left open in its §10.
+
+def attack_replayed_ogms_keep_revocations_on_the_air() -> Finding:
+    """An outsider spending a member's airtime through the repair of design 68.
+
+    Every OGM says, signed, which revocations its sender holds, and a node
+    offers its list again to a neighbour whose OGM says something else. The
+    outsider recorded one OGM from each of five members before a revocation.
+    The members have left. It replays the recordings in turn, each with its
+    signer's address as the link source, for half an hour. Each one looks
+    like a neighbour that lacks the record.
+
+    Counted: how many of `hq`'s own OGMs carry a record in that time. Without a
+    limit it is nearly all of them. Design 68 §3.4 allows a link 16, and then
+    one in 8 of the OGMs it settles to.
+    """
+    names = [f"gone{i}" for i in range(5)]
+    radio = ["hq", "field", "rogue", *names, "eve"]
+    sim = Simulation(
+        [*_members(*radio[:-1]), Node("eve")],
+        shared_lan(radio, PerfectWire()),
+        mesh=mesh(),
+    )
+    tap = sim.wiretap("-".join(radio))
+    sim.run(until_s=30.0)
+    recorded = {}
+    for frame in tap.of_type(forge.PACKET_OGM):
+        for name in names:
+            if frame.src == sim.mac(name) and frame.payload[8:14] == frame.src.bytes:
+                recorded[name] = forge.link_frame(
+                    wf.PyMac.BROADCAST, frame.src, frame.payload
+                )
+    if len(recorded) != len(names):
+        raise RuntimeError(f"recorded only {sorted(recorded)}")
+    for name in [*names, "rogue"]:
+        sim.fail_node(name, at_s=31.0)
+    sim.run(until_s=35.0)
+    sim.revoke("rogue", notify=["hq"])
+
+    start_s, duration_s, i_max_s = 400.0, 1800.0, DEFAULT_TRICKLE[1] / 1000
+    for n in range(int(duration_s / 5)):
+        frame = recorded[names[n % len(names)]]
+        sim.inject("eve", frame, at_s=start_s + 5 * n)
+    sim.run(until_s=start_s)
+    seen = len(tap.frames)
+    sim.run(until_s=start_s + duration_s)
+    hq = sim.mac("hq")
+    own = [
+        _revocations_in(f.payload)
+        for f in tap.frames[seen:]
+        if f.payload[:1] == bytes((forge.PACKET_OGM,))
+        and f.src == hq
+        and f.payload[8:14] == hq.bytes
+    ]
+    carrying = sum(n > 0 for n in own)
+    allowed = 16 + duration_s / (8 * i_max_s) + 1
+    return Finding(
+        "Replayed OGMs keep revocations on the air",
+        HELD if 0 < carrying <= allowed else GAP,
+        f"{carrying} of hq's {len(own)} OGMs in {duration_s / 60:.0f} minutes "
+        f"carried a revocation; the limit is {allowed:.0f}",
+    )
+
+
+def attack_jammed_through_the_revocation_flood() -> Finding:
+    """An outsider with no key and no frame to send tries to keep one member
+    from ever learning that a neighbour was revoked.
+
+    A new revocation goes out as a burst: each member that ingests it sends it
+    in its next `REVOKE_FLOOD_BUDGET` (6) OGMs at most. A member that heard none
+    of them used to have no later chance to learn it while it stayed up (#296).
+    Every OGM now carries a signed hash of its sender's revocations, so a
+    neighbour sees that the member still lacks one and offers it again, at
+    growing intervals (design 68 §3.4).
 
     So the attacker jams the victim's receiver for the few seconds the burst
     takes, starting when the order is issued: a 1 mW jammer 5 m from the
     victim, on for `JAMMED_REVOCATION_JAM_S`. The revoked member is captured
     (`Simulation.compromise`), so it keeps sending under its still-valid
     certificate and never re-floods its own revocation. Everyone else
-    learns the order and shuns it; the victim keeps admitting it, routing to
-    it and accepting its data until the certificate expires. A control run
+    learns the order and shuns it. The victim misses it while the jam lasts and
+    has to learn it afterwards, or it would keep admitting the revoked member,
+    routing to it and accepting its data until the certificate expires. A
+    control run
     without the jammer must show the victim learning the order, or the
     verdict would credit the jammer with a flood that never reached it.
 
     Jamming is outside the threat model as an availability attack (§8.13),
-    but this is not a loss of availability: the victim was dark for seconds
-    and is fully back, and the jam bought a lasting failure of revocation,
-    which is an integrity property. The fix is a design 03 revision (#296).
+    but this case is not about availability: the victim is dark for seconds
+    and fully back, and what counts is whether the jam bought a lasting failure
+    of revocation, which is an integrity property.
     """
     control = _jammed_revocation_run(jam=False)
     if not control["victim_knows"] or control["victim_admits"]:
@@ -4801,11 +4875,10 @@ def attack_reactively_jammed_revocation_flood_on_lora() -> Finding:
     burst costs the victim the frame that set it off. The jammer pays for
     its bursts and nothing else: `jam_s` is the time it actually radiated.
 
-    This is the same gap (#296), not a new one, and the fix is the same.
-    What it measures is the price. Design 48, the proposed fix, prices
-    defeating its re-offers as jamming the victim's receiver for a window of
-    up to `3 x i_max` each time; a jammer that keys up on frames pays only for
-    the frames in that window, which is the figure this case reports.
+    The defence is the same (design 68). What this case adds is the price of
+    the jam: a jammer that keys up on frames pays only for the frames in its
+    window. It would have to go on for as long as the neighbours offer the
+    record, which is until the victim has it.
 
     The control run on the same LoRa links, with no jammer, must show the
     victim learning the order, and the victim must have lost receptions to
@@ -4867,13 +4940,12 @@ def attack_pulse_jammed_revocation_flood_on_lora() -> Finding:
     within the capture margin of the signal. One lost symbol in the
     preamble, or in a payload block at CR 4/5, loses the packet.
 
-    This is the same gap (#296), and the fix is the same. What it measures is
-    the price, which matters to design 48: it prices defeating each re-offer
-    as jamming the victim for up to `3 x i_max`. The reactive jammer showed
-    that costs only the frames in the window. This one shows the attacker
-    does not even need to hear the frames: a blind pulse at 1% duty spends
-    less airtime than the reactive jammer, and it carries no receiver whose
-    sensitivity or reaction time could be the limit.
+    The defence is the same (design 68), and what this case adds is again the
+    price. The reactive jammer pays only for the frames in the window. This one
+    shows the attacker does not even need to hear them: a blind pulse at 1%
+    duty spends less airtime than the reactive jammer, and it carries no
+    receiver whose sensitivity or reaction time could be the limit. So a jammer
+    that never stops is cheap, and only that one still denies the order.
 
     The verdict rests on the simulator's capture model
     (`pulse_jam_sweep`'s module docstring states it): a symbol is lost when
@@ -4929,7 +5001,7 @@ def attack_spread_jammed_revocation_flood_on_hopping_lora() -> Finding:
     """The reactive jam of `attack_reactively_jammed_revocation_flood_on_lora`,
     with every link hopping 64 channels of 125 kHz across 902-928 MHz
     (`JAMMED_REVOCATION_LORA_HOPPING`): does frequency hopping, a defence the
-    simulator now models (#264), close #296 without a protocol change?
+    simulator now models (#264), get the order past a jammer while it is on?
 
     It does against a jammer parked on one channel. That jammer hits only
     the frames that start on its channel, and the victim hears the order from
@@ -4950,7 +5022,7 @@ def attack_spread_jammed_revocation_flood_on_hopping_lora() -> Finding:
     for "takes the revoked member's data" is the reactive case's: the
     control's 0% against more than none. Hopping is modelled in perfect step
     with no rendezvous cost (`wayfinder_sim.hopping`), so this is the most
-    hopping could do for the flood, and it still does not hold.
+    hopping could do. What holds is the repair after the jam (design 68).
     """
     control = _jammed_revocation_run(jam=False, lora=True, hopping="parked")
     if not control["victim_knows"] or control["victim_admits"]:
@@ -5261,6 +5333,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_reactively_jammed_revocation_flood_on_lora,
     attack_pulse_jammed_revocation_flood_on_lora,
     attack_spread_jammed_revocation_flood_on_hopping_lora,
+    attack_replayed_ogms_keep_revocations_on_the_air,
     # --- a captured member: genuine keys, misbehaving firmware ---
     attack_insider_selective_forwarding,
     attack_insider_goes_silent,

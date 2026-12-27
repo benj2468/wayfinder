@@ -21,24 +21,19 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 68 attacks and reports **53 held, 5 by
-design, 10 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
+**Where the red team stands.** It runs 69 attacks and reports **58 held, 5 by
+design, 6 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
 gap, measured as a blackhole, and design 36 holds it except where the honest way
 reads TQ 0 after few hops: because one of its links is poor, because the
 outsider forges an advert that says so, or because both her radios hear relays of
-a longer way and those tell each other so. Those are three of the ten, and need a
+a longer way and those tell each other so. Those are three of the six, and need a
 mark on the wire (wf-rjwp, design 36 §11.2). A fourth is the same wormhole beside
 honest links that lose a fifth of their frames: it is caught, but in about one run
-of ten it keeps the route for longer than the case allows (wf-7acx). An outsider naming a
-fresh originator in every lazy-distribution OGM was the second, and design 39
-holds it (#197, §8.13). Of the other six, the first is an outsider jamming one member through
-a revocation's flood, which leaves it trusting the revoked node while it stays
-up (#296, §8.14); a second case
-measures the same jam made by a reactive jammer on LoRa, for under 3% of the
-airtime of the window it listens through, and a third makes it with a blind
-pulse jammer at a 1% duty cycle, for less airtime still; a fourth repeats the
-reactive jam on links that hop 64 channels, which hopping does not stop once
-the jammer spreads over the span. The fifth is a
+of ten it keeps the route for longer than the case allows (wf-7acx). An outsider
+naming a fresh originator in every lazy-distribution OGM was the second, and
+design 39 holds it (#197, §8.13). An outsider
+jamming one member through a revocation's flood was four more, one for each
+kind of jammer, and design 68 holds them (#296, §8.14). The fifth gap is now a
 captured member that relays adverts and drops data (§8.15), which no
 control-plane check can see. The sixth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
@@ -1891,7 +1886,19 @@ test_an_outsider_on_the_air_is_heard_and_only_an_open_mesh_believes_it` pins
 the forgery verdict's reason as a pair of runs that differ only in whether
 the mesh is authenticated.
 
-## 8.14 A member jammed through the revocation flood keeps trusting the revoked node — **gap** (#296)
+## 8.14 A member jammed through the revocation flood kept trusting the revoked node — held since design 68 (#296)
+
+**Held.** Every OGM now carries a signed hash of the revocations its sender
+holds, and a neighbour whose hash differs is offered them again, at growing
+intervals (design 68 §3.4). In all four cases below the victim still misses the
+order while the jammer is on. Two minutes after it stops, the victim holds the
+order, no longer admits the revoked member and takes none of its data. A jammer
+that never stops still denies it, as it denies everything else (§8.13), and the
+cases below show how cheap that is. Replaying a member's old OGM starts such an offer
+too, so each link has a limit on them (design 68 §6,
+`attack_replayed_ogms_keep_revocations_on_the_air`). **The rest of this section is the
+finding as it was measured before the fix.**
+
 
 A revocation reaches the mesh as a burst. Each member that ingests it
 re-advertises it on its next `REVOKE_FLOOD_BUDGET` (6) OGMs, then keeps the
@@ -2005,34 +2012,34 @@ pricing does not change on a hopping link.
 
 ### Reproduced by
 
-`red_team.py::attack_jammed_through_the_revocation_flood` (`GAP`, #296), with
+`red_team.py::attack_jammed_through_the_revocation_flood` (`HELD`, #296), with
 its `BASELINE` entry. The case raises rather than returning a verdict when its
 control run does not deliver the revocation to `victim`, or when the jammed
 run's flood never gets past `hq`. Either failure would otherwise credit the
 jammer with a flood that never reached the victim.
 
-`red_team.py::attack_reactively_jammed_revocation_flood_on_lora` (`GAP`,
+`red_team.py::attack_reactively_jammed_revocation_flood_on_lora` (`HELD`,
 #296) is the reactive variant, with the same two checks on its LoRa control
 run plus one more: the victim must have lost receptions to the jammer. Its bar
 for "takes the revoked member's data" is the control's 0% rather than the
 continuous case's 50%, since on 125 kHz LoRa even an accepted stream arrives
 at about half.
-`test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_window`
+`test_a_reactive_jammer_denies_a_revocation_only_while_it_jams`
 pins its price, under 5% of the window, at the PHY's default bandwidth.
-`red_team.py::attack_pulse_jammed_revocation_flood_on_lora` (`GAP`, #296) is
+`red_team.py::attack_pulse_jammed_revocation_flood_on_lora` (`HELD`, #296) is
 the pulsed variant, with the reactive case's three checks.
-`test_a_one_percent_pulse_jammer_denies_the_revocation_flood_without_listening`
+`test_a_one_percent_pulse_jammer_denies_a_revocation_only_while_it_jams`
 pins its claim and its reason: the pulse is within 1% duty, its period is
 shorter than an empty packet's airtime, the victim's receptions are lost to
 the jammer, and it radiates for less than the reactive jammer does.
-`red_team.py::attack_spread_jammed_revocation_flood_on_hopping_lora` (`GAP`,
+`red_team.py::attack_spread_jammed_revocation_flood_on_hopping_lora` (`HELD`,
 #296) is the hopping variant, with the reactive case's three checks run on
 the hopping control.
 `test_hopping_keeps_the_revocation_flood_from_a_jammer_parked_on_one_channel`
 pins what hopping does buy, against a continuous and a reactive jammer on one
 channel, and
-`test_a_reactive_jammer_spread_over_the_hop_span_still_denies_the_flood` pins
-the gap with its reason and its price, under 5% of the window.
+`test_a_reactive_jammer_spread_over_the_hop_span_denies_a_revocation_only_while_it_jams`
+pins the jam with its reason and its price, under 5% of the window.
 `test_the_lora_revocation_scene_carries_the_order_with_no_jammer` pins the
 control at 125, 250 and 500 kHz, so the scene cannot drift back into
 saturation (#340).

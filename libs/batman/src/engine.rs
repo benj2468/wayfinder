@@ -2461,15 +2461,15 @@ impl<
 
                 // Build the outgoing TVLV tail directly in the caller's
                 // scratchpad: every record the originator sent propagates
-                // unchanged, with only our `PrevSender` stamp rewritten onto
-                // it. Naming our next hop is what lets *that* neighbour see
+                // unchanged except revocations, which go one hop (design 68
+                // §3.1), with our `PrevSender` stamp rewritten onto it. Naming our next hop is what lets *that* neighbour see
                 // our route runs through it and discard the copy (see Rule
                 // 1b) — the guard is useless unless every forwarder stamps.
                 //
                 // The tail is written before the header because the header
                 // carries its length, which is only known once the rewrite has
                 // run: `stamp_prev_sender` drops any stamp the previous hop
-                // left, so the tail can shrink as well as grow.
+                // left and any revocation, so the tail can shrink as well as grow.
                 let size = core::mem::size_of::<BatmanOgmPacket>();
 
                 // Ask how long the rewrite will be before attempting it, which
@@ -2492,8 +2492,7 @@ impl<
                 };
 
                 // Exact, not an upper bound: `stamped_len` has already
-                // accounted for the previous hop's record being replaced
-                // rather than appended, so this is the number an operator
+                // accounted for the records the rewrite leaves out, so this is the number an operator
                 // would size a link by.
                 let needed = size + out_tvlv_len;
                 let stamped = reply
@@ -5210,7 +5209,7 @@ mod tests {
         let mut tail = Vec::new();
         for (ty, value) in [
             (TvlvType::Mcast, &[9u8, 9, 9][..]),
-            (TvlvType::Revoke, &[1, 2]),
+            (TvlvType::Cert, &[1, 2]),
         ] {
             let hdr = crate::wire::BatmanTvlvHdr {
                 tvlv_type: ty.as_u8(),
