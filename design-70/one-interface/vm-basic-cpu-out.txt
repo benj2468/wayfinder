@@ -1,0 +1,24 @@
+=== inline
+local_egress: {type: Tap, device_name: wayfinder0, ip_address: 10.9.0.1, wireguard: {inline: true}}
+b is fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9
+--- fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2007ms
+rtt min/avg/max/mdev = 11.772/32.179/72.743/28.682 ms
+3 packets transmitted, 3 received, 0% packet loss, time 2005ms
+rtt min/avg/max/mdev = 10.073/18.301/31.950/9.718 ms
+{'frames': 28}
+-- a
+[2m2026-12-27T06:05:16.432260Z[0m [32m INFO[0m [1mrun_once[0m[1m{[0m[3mnow[0m[2m=[0m2.03421946s [3mident[0m[2m=[0m0a:90:00:ef:41:e7[1m}[0m[2m:[0m[1mhandle_rx[0m[1m{[0m[3mnow[0m[2m=[0m2.07137773s [3mlocal_quality[0m[2m=[0mNone [3mident[0m[2m=[0m0a:90:00:ef:41:e7[1
+[2m2026-12-27T06:05:16.515180Z[0m [32m INFO[0m [2mwayfinder_tap::inline[0m[2m:[0m encryption: member added [3mmac[0m[2m=[0m8a:dc:11:47:48:bf
+[2m2026-12-27T06:05:16.515588Z[0m [32m INFO[0m [2mwayfinder_wireguard::orchestrator[0m[2m:[0m wireguard: added peer [3mmac[0m[2m=[0m8a:dc:11:47:48:bf [3maddress[0m[2m=[0mfd21:a70d:469e:9f07:1466:1eff:2ef9:bee9
+[2m2026-12-27T06:05:49.016358Z[0m [32m INFO[0m [2mwayfinder_tap::shutdown[0m[2m:[0m shutting down on operator signal
+-- b
+[2m2026-12-27T06:05:16.254648Z[0m [32m INFO[0m [1mrun_once[0m[1m{[0m[3mnow[0m[2m=[0m1.75655838s [3mident[0m[2m=[0m8a:dc:11:47:48:bf[1m}[0m[2m:[0m[1mhandle_rx[0m[1m{[0m[3mnow[0m[2m=[0m1.89221804s [3mlocal_quality[0m[2m=[0mNone [3mident[0m[2m=[0m8a:dc:11:47:48:bf[1
+[2m2026-12-27T06:05:16.515645Z[0m [32m INFO[0m [2mwayfinder_tap::inline[0m[2m:[0m encryption: member added [3mmac[0m[2m=[0m0a:90:00:ef:41:e7
+[2m2026-12-27T06:05:16.516256Z[0m [32m INFO[0m [2mwayfinder_wireguard::orchestrator[0m[2m:[0m wireguard: added peer [3mmac[0m[2m=[0m0a:90:00:ef:41:e7 [3maddress[0m[2m=[0mfd21:a70d:469e:8da0:7155:1a3a:30c9:785e
+[2m2026-12-27T06:05:49.017131Z[0m [32m INFO[0m [2mwayfinder_tap::shutdown[0m[2m:[0m shutting down on operator signal
+-- r
+[2m2026-12-27T06:05:15.083496Z[0m [32m INFO[0m [1mrun_once[0m[1m{[0m[3mnow[0m[2m=[0m692.77614ms [3mident[0m[2m=[0m62:49:88:a2:a9:24[1m}[0m[2m:[0m [2mwayfinder_alarm::global[0m[2m:[0m alarm raised [3malarm[0m[2m=[0m"unauthenticated_traffic" [3mseverity[0m[2m=[0m"info" 
+[2m2026-12-27T06:05:15.092796Z[0m [32m INFO[0m [1mrun_once[0m[1m{[0m[3mnow[0m[2m=[0m726.92607ms [3mident[0m[2m=[0m62:49:88:a2:a9:24[1m}[0m[2m:[0m[1mhandle_rx[0m[1m{[0m[3mnow[0m[2m=[0m727.1275ms [3mlocal_quality[0m[2m=[0mNone [3mident[0m[2m=[0m62:49:88:a2:a9:24[1m
+[2m2026-12-27T06:05:15.258607Z[0m [32m INFO[0m [1mrun_once[0m[1m{[0m[3mnow[0m[2m=[0m823.81764ms [3mident[0m[2m=[0m62:49:88:a2:a9:24[1m}[0m[2m:[0m[1mhandle_rx[0m[1m{[0m[3mnow[0m[2m=[0m897.69603ms [3mlocal_quality[0m[2m=[0mNone [3mident[0m[2m=[0m62:49:88:a2:a9:24[1
+[2m2026-12-27T06:05:49.015594Z[0m [32m INFO[0m [2mwayfinder_tap::shutdown[0m[2m:[0m shutting down on operator signal
