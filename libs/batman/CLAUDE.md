@@ -110,7 +110,8 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    router refuses for not delivering (`note_refused`, design 36) goes behind
    every route in good order, but before one that is late or that another node
    offers as a last resort (TQ 0 after too few hops to explain it): taking one
-   of those can close a loop. Once this node has re-flooded the newest seqno
+   of those can close a loop. Its own numbers make another path late only if
+   that path's neighbour has gone quiet. Once this node has re-flooded the newest seqno
    (`note_reflooded`, called by the router when the frame leaves), it only
    moves to a neighbour that offered more for that seqno than it advertised
    (TQ, or TTL where both are 0), or a loop can close that nobody hears about
@@ -125,7 +126,10 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    on, not the one the copy arrived on: `PrevSender` is `next_hop(orig)`, the TQ
    is clamped to that path's, and with no next hop nothing is sent. At TQ 0 the
    TTL is clamped the same way (`cap_ttl`), and nothing is sent if that leaves
-   none; above 0 it must stay the copy's, or an originator misses its echo. Naming the
+   none; above 0 it must stay the copy's, or an originator misses its echo. A
+   copy from a refused neighbour does not count as the first while a better route
+   is in use, unless no other came for `SINK_AFTER_OGMS` numbers; it then goes out
+   at TQ 0. Naming the
    copy's sender looped two nodes across a one-way link (#120,
    `docs/design/implemented/29-relay-advertises-its-own-path.md`). The router
    then holds the re-flood for a random time, and `refresh_reflood` rewrites
