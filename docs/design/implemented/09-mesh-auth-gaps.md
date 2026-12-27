@@ -21,7 +21,7 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 58 attacks and reports **51 held, 4 by
+**Where the red team stands.** It runs 59 attacks and reports **52 held, 4 by
 design, 3 gaps**. The first gap is the wormhole (#121, §4's "Residual:
 wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
 addresses it. An outsider naming a fresh originator in every lazy-distribution
@@ -1875,8 +1875,9 @@ order while the jammer is on. Two minutes after it stops, the victim holds the
 order, no longer admits the revoked member and takes none of its data. A jammer
 that never stops still denies it, as it denies everything else (§8.13), and the
 cases below show how cheap that is. Replaying a member's old OGM starts such an offer
-too, so each link has a limit on them (design 68 §6). **The rest of this section is the finding as
-it was measured before the fix.**
+too, so each link has a limit on them (design 68 §6,
+`attack_replayed_ogms_keep_revocations_on_the_air`). **The rest of this section is the
+finding as it was measured before the fix.**
 
 
 A revocation reaches the mesh as a burst. Each member that ingests it
