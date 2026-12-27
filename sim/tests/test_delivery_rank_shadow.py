@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from delivery_rank_shadow import (
     ARMS,
+    RULES,
     Candidate,
     choose,
     run_episode,
@@ -80,24 +81,30 @@ def test_every_arm_streams_the_same_pairs_past_the_same_radios(episodes):
     assert all(captured not in pair for pair in episodes["honest"].flows)
 
 
-def test_an_honest_field_has_little_to_route_around(episodes):
-    honest = summarise([episodes["honest"]])
+def test_moving_on_an_honest_field_costs_little(episodes):
+    honest = summarise([episodes["honest"]], "ratio")
     assert honest.delivered > 0.9
-    assert honest.moved < 0.1
+    assert honest.with_factor == pytest.approx(honest.in_use, abs=0.02)
 
 
 def test_the_expected_delivery_matches_what_arrived(episodes):
     # The yardstick: if the walk and the link averages were wrong, the figure
     # for the route the factor would pick would mean nothing.
     for arm, episode in episodes.items():
-        row = summarise([episode])
+        row = summarise([episode], "ratio")
         assert row.in_use == pytest.approx(row.delivered, abs=0.08), arm
 
 
-def test_reports_move_the_source_off_a_radio_that_drops_data(episodes):
-    row = summarise([episodes["drops data"]])
+@pytest.mark.parametrize("rule", RULES)
+def test_reports_move_the_source_off_a_radio_that_drops_data(episodes, rule):
+    row = summarise([episodes["drops data"]], rule)
     assert row.moved > 0
-    assert row.with_factor > row.in_use
+    assert row.in_use < row.with_factor <= row.best
+
+
+def test_only_a_failing_hop_moves_a_flow_under_the_failing_rule(episodes):
+    honest = [episodes["honest"]]
+    assert summarise(honest, "failing").moved < summarise(honest, "ratio").moved
 
 
 def test_an_episode_is_the_same_twice(episodes):
