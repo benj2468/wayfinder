@@ -1375,7 +1375,7 @@ None of this needs a Rust change from the ml lane (1 and 2 are built, wf-mcj9):
    -> list[(dest, neighbour, ratio, judged)]`, with `ratio` 0..1, or `None`
    before the first window. A simulated node tracks with
    `Node(track_data=True)`.
-3. **Features (`ml/src/.../schema.py`, schema v3).** Two per-candidate columns,
+3. **Features (`ml/src/.../schema.py`, schema v6; built).** Two per-candidate columns,
    `delivery` (ratio, 1.0 if unknown) and `delivery_judged`
    (log-scaled count). The oracle already labels around an insider
    (`oracle.withhold`), so roadmap 2.2's retrain needs no label change.
