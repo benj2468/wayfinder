@@ -45,3 +45,9 @@ Scratch scripts, not for merging. Run from this directory after
   radio hearing its end and up to three relays.
 - `s32.py <checkout> <seeds> <processes> <frames/s> "[(3,30,900)]" <phase s>`:
   nodes on one relay at 32 s adverts, down 30 s in 900.
+
+## Round 6, against `aec3f883`, with and without `ff80c426` reverted
+
+- `lp32.py <checkout> <runs> <processes>`: nodes on one relay, adverts 0.2 to
+  32 s apart, two outages at random times, no attacker. Longest stretch of
+  looped data.
