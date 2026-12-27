@@ -30,3 +30,7 @@ not sign the hash.
 using `cfg.py main 0 10` and `cfg.py lora 0 10`. `jammed150.jsonl.gz` is one node jammed for 150 s,
 100 seeds. `main.jsonl.gz` also has some `deaf` runs; its run was stopped before the rest. Both wheels had one extra line that turns on fingerprint certificates from the
 environment (`LAZYC`). `lora_seeds.py <seeds>` runs the red team's busy LoRa scene with the jammer off.
+
+`ble_before.jsonl.gz` and `ble_after.jsonl.gz` are step 4: `cfg.py ble 0 8 real`, full certificates only, on wheels
+that cap links named `ble` at 270 B (the change to `libs/wayfinder-py/src/driver.rs` in `build.patch`). Rows with
+`"hor": 1800` run the lossy four-revocation cases for 30 minutes.
