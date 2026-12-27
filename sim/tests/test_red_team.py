@@ -115,6 +115,7 @@ BASELINE = {
     "attack_reactively_jammed_revocation_flood_on_lora": red_team.HELD,  # design 68
     "attack_pulse_jammed_revocation_flood_on_lora": red_team.HELD,  # design 68
     "attack_spread_jammed_revocation_flood_on_hopping_lora": red_team.HELD,  # design 68
+    "attack_replayed_ogms_keep_revocations_on_the_air": red_team.HELD,  # design 68 §6
     # --- a captured member: genuine keys, misbehaving firmware (§8.15) ---
     "attack_insider_selective_forwarding": red_team.GAP,
     "attack_insider_goes_silent": red_team.HELD,

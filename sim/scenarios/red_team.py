@@ -57,7 +57,7 @@ from wayfinder_sim.insider import Insider
 from wayfinder_sim.interference import Band, Reaction
 from wayfinder_sim.medium import LoRaPhy, Medium
 from wayfinder_sim.mobility import Static, Vec3
-from wayfinder_sim.node import Node
+from wayfinder_sim.node import DEFAULT_TRICKLE, Node
 from wayfinder_sim.report import (
     BY_DESIGN,
     GAP,
@@ -4287,6 +4287,77 @@ def _jammed_revocation_run(
     }
 
 
+def _revocations_in(ogm: bytes) -> int:
+    """How many revocation records an OGM body carries."""
+    n, tail = 0, ogm[_OGM_HDR_LEN:]
+    while len(tail) >= 4:
+        n += tail[0] == _TVLV_REVOKE
+        tail = tail[4 + int.from_bytes(tail[2:4], "big") :]
+    return n
+
+
+def attack_replayed_ogms_keep_revocations_on_the_air() -> Finding:
+    """An outsider spending a member's airtime through the repair of design 68.
+
+    Every OGM says, signed, which revocations its sender holds, and a node
+    offers its list again to a neighbour whose OGM says something else. The
+    outsider recorded one OGM from each of five members before a revocation.
+    The members have left. It replays the recordings in turn, each with its
+    signer's address as the link source, for half an hour. Each one looks
+    like a neighbour that lacks the record.
+
+    Counted: how many of `hq`'s own OGMs carry a record in that time. Without a
+    limit it is nearly all of them. Design 68 §3.4 allows a link 16, and then
+    one in 8 of the OGMs it settles to.
+    """
+    names = [f"gone{i}" for i in range(5)]
+    radio = ["hq", "field", "rogue", *names, "eve"]
+    sim = Simulation(
+        [*_members(*radio[:-1]), Node("eve")],
+        shared_lan(radio, PerfectWire()),
+        mesh=mesh(),
+    )
+    tap = sim.wiretap("-".join(radio))
+    sim.run(until_s=30.0)
+    recorded = {}
+    for frame in tap.of_type(forge.PACKET_OGM):
+        for name in names:
+            if frame.src == sim.mac(name) and frame.payload[8:14] == frame.src.bytes:
+                recorded[name] = forge.link_frame(
+                    wf.PyMac.BROADCAST, frame.src, frame.payload
+                )
+    if len(recorded) != len(names):
+        raise RuntimeError(f"recorded only {sorted(recorded)}")
+    for name in [*names, "rogue"]:
+        sim.fail_node(name, at_s=31.0)
+    sim.run(until_s=35.0)
+    sim.revoke("rogue", notify=["hq"])
+
+    start_s, duration_s, i_max_s = 400.0, 1800.0, DEFAULT_TRICKLE[1] / 1000
+    for n in range(int(duration_s / 5)):
+        frame = recorded[names[n % len(names)]]
+        sim.inject("eve", frame, at_s=start_s + 5 * n)
+    sim.run(until_s=start_s)
+    seen = len(tap.frames)
+    sim.run(until_s=start_s + duration_s)
+    hq = sim.mac("hq")
+    own = [
+        _revocations_in(f.payload)
+        for f in tap.frames[seen:]
+        if f.payload[:1] == bytes((forge.PACKET_OGM,))
+        and f.src == hq
+        and f.payload[8:14] == hq.bytes
+    ]
+    carrying = sum(n > 0 for n in own)
+    allowed = 16 + duration_s / (8 * i_max_s) + 1
+    return Finding(
+        "Replayed OGMs keep revocations on the air",
+        HELD if 0 < carrying <= allowed else GAP,
+        f"{carrying} of hq's {len(own)} OGMs in {duration_s / 60:.0f} minutes "
+        f"carried a revocation; the limit is {allowed:.0f}",
+    )
+
+
 def attack_jammed_through_the_revocation_flood() -> Finding:
     """An outsider with no key and no frame to send tries to keep one member
     from ever learning that a neighbour was revoked.
@@ -4807,6 +4878,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_reactively_jammed_revocation_flood_on_lora,
     attack_pulse_jammed_revocation_flood_on_lora,
     attack_spread_jammed_revocation_flood_on_hopping_lora,
+    attack_replayed_ogms_keep_revocations_on_the_air,
     # --- a captured member: genuine keys, misbehaving firmware ---
     attack_insider_selective_forwarding,
     attack_insider_goes_silent,
