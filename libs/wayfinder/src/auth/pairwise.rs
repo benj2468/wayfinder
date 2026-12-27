@@ -2529,4 +2529,96 @@ mod tests {
         assert!((1..=2).all(|n| !node.has_live_key(mac(n))));
         assert!((3..=6).all(|n| node.has_live_key(mac(n))));
     }
+
+    /// Member 2 before and after a renewal, and a node that heard it renew. The
+    /// old certificate is still valid, as it is for a quarter of its life.
+    fn renewed(authority: &Authority) -> (OgmAuth, OgmAuth, OgmAuth<4, 4, 2, 2>) {
+        let clock = Clocked::At(100);
+        let mut old = member_issued_at(authority, 2, mac(2), 10, 1000, clock);
+        let mut new = member_issued_at(authority, 2, mac(2), 90, 4000, clock);
+        let mut node = small_node(authority);
+        hear_again(&mut node, &mut old, 1);
+        hear_again(&mut node, &mut new, 2);
+        old.spend_cert_announcement();
+        new.spend_cert_announcement();
+        (old, new, node)
+    }
+
+    /// `node`'s verdict on `peer`'s OGM `seqno` with only a fingerprint in it.
+    fn hears_fingerprint(
+        node: &mut OgmAuth<4, 4, 2, 2>,
+        peer: &mut OgmAuth,
+        seqno: u32,
+    ) -> OgmVerdict {
+        let (mut buf, len) = bare_ogm(Mac(peer.cert.node_mac), seqno);
+        let len = peer.augment_ogm_lazy(0, &mut buf, len).expect("augment");
+        node.verify_ogm(&buf[..len])
+    }
+
+    /// Anyone can record an OGM and send it again after its sender renewed. It
+    /// must not bring the old certificate back, or the member's own OGMs, which
+    /// name the new one by fingerprint, are refused.
+    #[test]
+    fn a_replayed_ogm_does_not_bring_back_the_certificate_from_before_a_renewal() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut old, mut new, mut node) = renewed(&authority);
+        for seqno in 3..=12 {
+            hear_again(&mut node, &mut old, 1);
+            assert_eq!(
+                hears_fingerprint(&mut node, &mut new, seqno),
+                OgmVerdict::Verified,
+                "OGM {seqno}"
+            );
+        }
+    }
+
+    /// The same without lazy certificates. Over BLE a revocation rides only
+    /// beside a fingerprint, so the revoked radio itself could keep a node from
+    /// hearing of it.
+    #[test]
+    fn a_replayed_ogm_does_not_hold_back_a_revocation_over_ble() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut old, mut new, mut node) = renewed(&authority);
+        hears_neighbor_without_revocations(&mut new, 100, 0);
+        assert!(new.ingest_revocation(&authority.revoke(mac(9), 95, 5000)));
+        for seqno in 3..=12 {
+            hear_again(&mut node, &mut old, 1);
+            let (mut buf, len) = bare_ogm(mac(2), seqno);
+            // What BLE leaves an OGM: 270 B less the link header.
+            let len = new.augment_ogm(0, &mut buf[..256], len).expect("augment");
+            node.verify_ogm(&buf[..len]);
+        }
+        assert!(node.revoked_macs().any(|m| m == mac(9)));
+    }
+
+    /// A `CertReply` is not signed by its sender either. The old certificate in
+    /// one does not count as the answer, so the fetch stays open.
+    #[test]
+    fn a_reply_with_the_certificate_from_before_a_renewal_is_refused() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (old, new, mut node) = renewed(&authority);
+        let mut buf = [0u8; 512];
+        node.build_cert_request(mac(2), [0xAA; 8], mac(2), &mut buf)
+            .expect("the first request is sent");
+        assert!(!node.ingest_cert_reply(old.cert.as_bytes()));
+        assert_eq!(node.in_flight_cert_requests_occupancy().0, 1);
+        assert!(node.ingest_cert_reply(new.cert.as_bytes()));
+    }
+
+    /// A node that did not save its renewed certificate restarts under the one
+    /// before. Nobody uses the newer one any more, so its neighbours take the
+    /// old one back after a while.
+    #[test]
+    fn a_node_that_restarts_under_its_older_certificate_is_heard_again() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut old, _, mut node) = renewed(&authority);
+        for (seqno, t) in (1..).zip((120..=720).step_by(60)) {
+            node.set_time(Duration::from_secs(t), Clocked::At(t));
+            hear_again(&mut node, &mut old, seqno);
+        }
+        assert_eq!(
+            hears_fingerprint(&mut node, &mut old, 20),
+            OgmVerdict::Verified
+        );
+    }
 }
