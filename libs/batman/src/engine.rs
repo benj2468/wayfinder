@@ -6475,6 +6475,47 @@ mod tests {
         );
     }
 
+    /// Neighbour 5 refuses the wormhole, and passes on its copy at TQ 0. That
+    /// reaches this node before the honest copy does. Passed on, it would come
+    /// back to 5 as "the honest way was given up". It waits like the wormhole's
+    /// own copy, and for as many numbers.
+    #[test]
+    fn a_route_given_up_does_not_stand_in_for_a_better_one() {
+        let mut engine = engine_refusing_2_for_3();
+        for seqno in 2..10 {
+            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 3, seqno, 200)),
+                Some((Some(mac(3)), 190))
+            );
+        }
+        for seqno in 10..13 {
+            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
+        }
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_after(4, 5, 13, 0, 2)),
+            Some((Some(mac(3)), 0))
+        );
+    }
+
+    /// Where the only way has been given up, the nodes behind it still need to
+    /// hear of it, so it is passed on at once.
+    #[test]
+    fn a_route_given_up_is_passed_on_at_once_if_it_is_the_only_one() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, now);
+        engine.note_proven(now, mac(5), 0);
+        for (seqno, tq) in [(1, 200), (2, 0), (3, 0)] {
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_after(4, 5, seqno, tq, 2)),
+                Some((Some(mac(5)), tq.saturating_sub(crate::HOP_PENALTY)))
+            );
+        }
+    }
+
     /// A wormhole delivers every advert, so an honest path that lost two is late
     /// beside it. That is no reason to go back to it while the honest neighbour
     /// is there. It is one once that neighbour has fallen silent.

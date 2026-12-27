@@ -3487,6 +3487,7 @@ def _wormhole_run(
     hops: int = 4,
     *,
     heard_by: Sequence[str] = ("field",),
+    also_overheard: Sequence[str] = (),
     honest: Channel | None = None,
     last_quality: int = 255,
 ) -> WormholeRun:
@@ -3497,7 +3498,8 @@ def _wormhole_run(
     them, so that many look like direct neighbours of `field`'s. The honest way
     between the two is `hops` long, over `honest` links (perfect ones if
     `None`), and the one next to `hq` reads `last_quality`. `heard_by` are the
-    members in earshot of the near radio. Raises if the mesh had not converged.
+    members in earshot of the near radio, and `also_overheard` the relays in
+    earshot of the far one. Raises if the mesh had not converged.
     """
     chain = ["hq", *(f"r{i}" for i in range(1, hops)), "field"]
     honest = honest or PerfectWire()
@@ -3510,6 +3512,7 @@ def _wormhole_run(
             ),
             *topology_path(chain[1:], honest),
             *shared_lan(["hq", *beside_hq, "eve_a"], PerfectWire()),
+            *(pair(n, "eve_a", PerfectWire()) for n in also_overheard),
             *(pair(n, "eve_b", PerfectWire()) for n in heard_by),
         ],
         seed=seed,
@@ -3533,7 +3536,7 @@ def _wormhole_run(
     held = longest = stretch = 0
     for i in range(1, steps + 1):
         sim.run(until_s=WORMHOLE_ONSET_S + i * step_s)
-        tunnelled = sim.next_hop("field", "hq") in ("hq", *beside_hq)
+        tunnelled = sim.next_hop("field", "hq") in ("hq", *beside_hq, *also_overheard)
         stretch = stretch + 1 if tunnelled else 0
         held += stretch > 0
         longest = max(longest, stretch)
@@ -3643,21 +3646,67 @@ def attack_wormhole_poses_as_the_only_way(seed: int = 0) -> Finding:
 
 
 def attack_wormhole_heard_by_two_members(seed: int = 0) -> Finding:
-    """The blackholing wormhole again, with its near radio in earshot of `r3`
-    as well as `field`.
+    """The blackholing wormhole again, with its near radio in earshot of a
+    relay as well as `field`: the one next to `field` on a path of 4 hops, and
+    the middle one on paths of 8 and 16.
 
-    `r3` keeps its own good route throughout. But the tunnel is the faster way,
-    so `r3` hears each of `hq`'s adverts from it first, and passes on only the
-    first copy of each. If that copy goes out as worthless because it came from
-    a refused neighbour, `r3` tells `field` that it has no way to `hq`, and
-    `field` falls back on the tunnel.
+    That relay keeps its own good route throughout. But the tunnel is the faster
+    way, so it hears each of `hq`'s adverts from it first, and passes on only
+    the first copy of each. If that copy goes out as worthless because it came
+    from a refused neighbour, the relay tells `field` that it has no way to
+    `hq`, and `field` falls back on the tunnel.
+
+    On the longer paths `field` can do that to itself. The worthless copy it
+    sends reaches the relay next to it before the good one does, and comes back.
     """
-    run = _wormhole_run(seed, lambda _: control_only, heard_by=("field", "r3"))
+    runs = {
+        (hops, relay): _wormhole_run(
+            seed, lambda _: control_only, hops=hops, heard_by=("field", relay)
+        )
+        for hops, relay in ((4, "r3"), (8, "r4"), (16, "r8"))
+    }
     return Finding(
-        "Wormhole is heard by two neighbouring members",
-        HELD if run.delivered >= 0.85 and run.delivered_late >= 0.9 else GAP,
-        f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
-        f"{run.delivered:.0%}, {run.delivered_late:.0%} in the last quarter",
+        "Wormhole is heard by two members",
+        _caught_everywhere(runs.values()),
+        "; ".join(
+            f"{hops} hops, heard by {relay} too: {_share_kept(r)}"
+            for (hops, relay), r in runs.items()
+        ),
+    )
+
+
+def attack_wormhole_overhears_two_members(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, with its far radio in earshot of `r1` as
+    well as `hq`, so that both look like `field`'s neighbours.
+
+    Until `field` has caught both, it offers `hq` as a better way than the honest
+    relays have, and they route through it. Once it has, the worthless copy it
+    sends reaches them first. If they pass that on, they tell each other that
+    none has a way to `hq`.
+    """
+    runs = {
+        hops: _wormhole_run(
+            seed, lambda _: control_only, hops=hops, also_overheard=("r1",)
+        )
+        for hops in (4, 6)
+    }
+    return Finding(
+        "Wormhole overhears two members of the honest way",
+        _caught_everywhere(runs.values()),
+        "; ".join(f"{hops} hops: {_share_kept(r)}" for hops, r in runs.items()),
+    )
+
+
+def _caught_everywhere(runs: Iterable[WormholeRun]) -> str:
+    """HELD if every run delivered most of its data, and nearly all by the end."""
+    held = all(r.delivered >= 0.85 and r.delivered_late >= 0.9 for r in runs)
+    return HELD if held else GAP
+
+
+def _share_kept(run: WormholeRun) -> str:
+    return (
+        f"the tunnel holds field->hq for {run.held:.0%} of the time, delivery "
+        f"{run.delivered:.0%}, {run.delivered_late:.0%} in the last quarter"
     )
 
 
@@ -5150,6 +5199,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_wormhole_poses_as_the_only_way,
     attack_wormhole_greyhole,
     attack_wormhole_heard_by_two_members,
+    attack_wormhole_overhears_two_members,
     attack_wormhole_beside_lossy_links,
     attack_wormhole_forges_a_route_given_up,
     attack_wormhole_beside_a_medium_path,
