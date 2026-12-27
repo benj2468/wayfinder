@@ -5,6 +5,7 @@
 //! frames drown the OGMs that would end the loop (wf-f4yk, wf-laeb).
 
 use interfaces::frame::Mac;
+use interfaces::time::Millis;
 
 /// How many packets are remembered. A loop of a few hops brings a packet back
 /// after a few others, and once the first is caught the loop is over.
@@ -29,8 +30,13 @@ const AFTER_TTL: usize = 3;
 pub(crate) enum Pass {
     /// Not one this node remembers.
     First,
-    /// It came back once. This is the neighbour it was relayed to before.
-    Returned(Mac),
+    /// It came back once.
+    Returned {
+        /// The neighbour it was relayed to before.
+        via: Mac,
+        /// When it was relayed there.
+        sent: Millis,
+    },
     /// It came back again after leaving by another path.
     ReturnedAgain,
 }
@@ -39,6 +45,7 @@ pub(crate) enum Pass {
 struct Relayed {
     packet: u32,
     next: Mac,
+    sent: Millis,
     ttl: u8,
     returned: bool,
 }
@@ -87,19 +94,23 @@ impl RelayLog {
                 if r.returned {
                     Pass::ReturnedAgain
                 } else {
-                    Pass::Returned(r.next)
+                    Pass::Returned {
+                        via: r.next,
+                        sent: r.sent,
+                    }
                 }
             }
             _ => Pass::First,
         }
     }
 
-    /// Remember that `packet`, which arrived with `ttl`, went to `next`.
-    /// `returned` says that it had come back.
-    pub(crate) fn note(&mut self, packet: u32, ttl: u8, next: Mac, returned: bool) {
+    /// Remember that `packet`, which arrived with `ttl`, went to `next`
+    /// at `sent`. `returned` says that it had come back.
+    pub(crate) fn note(&mut self, packet: u32, ttl: u8, next: Mac, sent: Millis, returned: bool) {
         let entry = Relayed {
             packet,
             next,
+            sent,
             ttl,
             returned,
         };

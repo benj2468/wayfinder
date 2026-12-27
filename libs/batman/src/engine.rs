@@ -426,10 +426,19 @@ impl<
     }
 
     /// Note that a packet for `destination` came back after this node sent it
-    /// to `via`, so what `via` last offered is no longer true. The path ranks
-    /// below every other until its next OGM, and is still used if it is all
-    /// there is.
-    fn note_loop(&mut self, now: core::time::Duration, destination: Mac, via: Mac) {
+    /// to `via` at `sent`, so what `via` last offered is no longer true. The
+    /// path ranks below every other until its next OGM, and is still used if it
+    /// is all there is.
+    ///
+    /// `false` if `via` has sent an OGM since: the packet says nothing about
+    /// what that one offers, and the path is left alone.
+    fn note_loop(
+        &mut self,
+        now: core::time::Duration,
+        destination: Mac,
+        via: Mac,
+        sent: Millis,
+    ) -> bool {
         self.loops_met = self.loops_met.saturating_add(1);
         trace!(?destination, ?via, "a relayed packet came back");
         if let Some(path) = self
@@ -437,10 +446,15 @@ impl<
             .get_mut(&destination)
             .and_then(|record| record.paths.iter_mut().find(|p| p.neighbor_ident == via))
         {
+            let now_ms = Millis::from_duration(now);
+            if now_ms.elapsed_since(path.last_heard) < now_ms.elapsed_since(sent) {
+                return false;
+            }
             path.last_tq = 0;
             path.last_ttl = 0;
         }
         self.refresh_selection(now, destination);
+        true
     }
 
     /// Whether selection may use a path through `neighbor` at all: it holds a
@@ -2811,10 +2825,7 @@ impl<
         let packet = RelayLog::name(&frame.payload);
         let came_back_from = match self.relay_log.pass(packet, unicast_hdr.ttl) {
             Pass::First => None,
-            Pass::Returned(via) => {
-                self.note_loop(now, dst, via);
-                Some(via)
-            }
+            Pass::Returned { via, sent } => self.note_loop(now, dst, via, sent).then_some(via),
             Pass::ReturnedAgain => {
                 trace_drop("unicast came round a loop twice");
                 return RoutingAction::Consumed;
@@ -2833,8 +2844,13 @@ impl<
             // it. Remembering the packet would only let a copy of it, repeated
             // or forged, take a direct link out of use.
             if next != dst {
-                self.relay_log
-                    .note(packet, unicast_hdr.ttl, next, came_back_from.is_some());
+                self.relay_log.note(
+                    packet,
+                    unicast_hdr.ttl,
+                    next,
+                    Millis::from_duration(now),
+                    came_back_from.is_some(),
+                );
             }
             // Re-write the mutable scratchpad/response buffer with the updated
             // header and preserve the inner application payload after the header.

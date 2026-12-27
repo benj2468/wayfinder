@@ -172,16 +172,18 @@ the OGMs. In the worst run found, six OGMs in a row were lost and a call was
 silent for 42.5 s.
 
 So a node remembers the last eight unicasts it relayed: a 32-bit hash of the
-length and the first 96 bytes after the TTL, the TTL, and the neighbour the packet
-went to. A packet that arrives again with a TTL at least three lower went round a
+length and the first 96 bytes after the TTL, the TTL, the neighbour the packet
+went to, and when. A packet that arrives again with a TTL at least three lower went round a
 loop, since a relay never hands one back and so no loop has two nodes. Then:
 
 1. The path it was sent along ranks below every other path to that destination,
-   until the next OGM on it. Its last offer has been shown to be wrong.
+   until the next OGM on it. Its last offer has been shown to be wrong. If an OGM
+   has come on it since the packet left, the packet says nothing about that offer:
+   the path is left alone and the packet goes on as if it were new.
 2. The packet goes out by the best other path, once. If it comes back a second
    time, or there is no other path, it is dropped.
 
-Nothing goes on the air for this and nothing is added to a frame. It costs 104 B of
+Nothing goes on the air for this and nothing is added to a frame. It costs 136 B of
 RAM. A path ranked down this way is still used when it is the only one.
 
 **Measured** on the runs that loop without it, 69 of 542: 30 radios that all send to
