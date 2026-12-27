@@ -116,6 +116,7 @@ passed in.
   full-cert OGM is 270 B with nothing attached, so a multicast TVLV alone
   takes it over. Nothing the relay may remove is left in it: the certificate
   and signature are the originator's. §3.6 says what to do instead.
+  *Done since, in §3.7.*
 - **Raising BLE's ceiling** (§8, alternative A).
 - **#235** (`RenewReq` is 283 B). That frame is directed and built once. Its
   fix is to shrink the request (design 24 revision, security lane).
@@ -159,7 +160,8 @@ budget. So with BLE's 256 B payload limit:
   sure that across successive OGMs it is a different record each time. This
   holds up to 9 joined multicast groups. The multicast TVLV takes 4 B plus
   6 B per group, so with 10 the OGM would be 98 + 64 + 96 = 258 B, and a lazy
-  node with 10 to 16 groups sends none of its revocations over BLE (wf-anmm).
+  node with 10 to 16 groups sends none of its revocations over BLE. §3.7 fixes
+  that.
 
 With a 512 B cap (498 B payload), a full-cert OGM carries two records and a
 lazy one all four.
@@ -402,6 +404,49 @@ distribution "the intended shape for a constrained link like this one".
 A warning, not a refusal: a two-node bench pair with no multicast and no
 revocations works, and refusing to start would break it for no gain. The
 boards have no BLE mesh link configured by default and need nothing.
+
+### 3.7 Certificate and groups in turn (added 2026-12-27)
+
+An OGM that is too long for its link with everything in it leaves something out
+there, on the node that sends it and on every relay (`wf-xw0d`, `wf-anmm`):
+
+- **The certificate and the groups do not both fit:** about every second OGM
+  carries the certificate and no groups, and the others the groups and the
+  certificate's fingerprint. Which one goes by a hash of the sequence number, so
+  all relays choose alike and none keeps state. With lazy distribution the few
+  OGMs with a certificate always keep it, since all the others name the groups.
+- **A revocation is owed and does not fit:** every second OGM carries the
+  fingerprint (design 68 §3.4), and leaves its groups out too if it must.
+
+An OGM without a multicast record says "in no group", and receivers drop the
+groups at once. So one that left them out says so, with version 2 in its `OgmSig`
+record header, and receivers keep the groups they know. A record of its own would
+not do: a relayed OGM with a full certificate is 270 B, BLE's whole frame. The mark
+is no more signed than the groups are. An outsider that sets it on a copy keeps old
+groups in place a little longer, where before it could drop them.
+
+**Cost.** A change of groups takes one more OGM on average to cross such a link, and
+a newcomer hears of them and of the certificate that much later. A node in more
+than 25 groups never fits them beside a signature on BLE, so nodes behind that link
+send its multicast traffic as if it had joined none.
+
+**Measured** in the simulator, 300 s, 10% loss, a BLE hop between two halves of a mesh.
+"Routes" is the share of pairs across the hop that have one, over the last 200 s:
+
+| Mesh | Groups each | Certificates | Routes before | Routes now | BLE airtime now, extended adverts |
+| --- | --- | --- | --- | --- | --- |
+| 10 in a row | 0 | full | 99.9% | 99.9% | 0.22% |
+| 10 in a row | 1 | full | 20.0% | 99.6% | 0.18% |
+| 10 in a row | 4 | full | 0% | 99.6% | 0.18% |
+| 10 in a row | 4 | lazy | 22.3% | 98.3% | 0.15% |
+| 2 × 12 in range | 0 | full | 100% | 100% | 0.65% |
+| 2 × 12 in range | 4 | full | 0% | 100% | 0.51% |
+| 2 × 12 in range | 4 | lazy | 43.0% | 100% | 0.42% |
+
+A mesh in no group sends the same bytes as before. One in groups now uses BLE for
+adverts that BLE used to refuse, and still less than one in no group. Only swapping
+the certificate for its fingerprint was tried first: 34% of routes in the second row,
+because the far side has no route yet to ask for the certificate over.
 
 ## 4. Correctness and edge cases
 

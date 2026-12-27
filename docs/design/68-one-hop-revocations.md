@@ -340,8 +340,9 @@ costs a node that lacks the certificate is in §5.
   missed some. #585 had no such run in 6.
 - **One-way links.** A neighbour this node cannot hear gets no row. It cannot
   route through this node either, since a route needs proof both ways.
-- **Multicast groups.** A node with 10 or more groups still has no room for a
-  record over BLE, even with a fingerprint (`wf-anmm`).
+- **Multicast groups.** A node with 10 or more groups has no room for a record
+  over BLE, even with a fingerprint. It leaves the groups out of that OGM (design
+  45 §3.7).
 
 ## 6. Security
 
@@ -417,6 +418,7 @@ fingerprint, because the signature covers the full certificate either way. The
 security review of #587 found this, and the code confirms it. It would save 148 B
 on each relayed copy and fix `wf-xw0d`. A node with a full key cache could then keep
 losing that certificate (#594), so it needs its own simulation first.
+Design 45 §3.7 does it for an OGM that does not fit its link, half of the time.
 
 ## 9. Steps
 
