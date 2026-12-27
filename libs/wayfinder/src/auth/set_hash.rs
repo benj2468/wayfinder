@@ -173,8 +173,10 @@ impl<const N: usize> HashRows<N> {
                 row.offer_at_once();
             }
             row.agrees = heard.agrees;
+            // Likewise, one no newer may say that there is room, not that
+            // there is none.
+            row.full = heard.full && (newer || row.full);
             if newer {
-                row.full = heard.full;
                 row.seqno = heard.seqno;
                 row.expires = expires;
             }
