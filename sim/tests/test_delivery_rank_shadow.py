@@ -16,6 +16,7 @@ from delivery_rank_shadow import (
     ARMS,
     RULES,
     Candidate,
+    Window,
     choose,
     gain_interval,
     run_episode,
@@ -106,6 +107,29 @@ def test_reports_move_the_source_off_a_radio_that_drops_data(episodes, rule):
 def test_only_a_failing_hop_moves_a_flow_under_the_failing_rule(episodes):
     honest = [episodes["honest"]]
     assert summarise(honest, "failing").moved < summarise(honest, "ratio").moved
+
+
+def test_a_radio_that_drops_only_reports_costs_the_flows_nothing_today(episodes):
+    honest, dropper = episodes["honest"], episodes["drops reports"]
+    assert dropper.delivered == pytest.approx(honest.delivered, abs=0.02)
+    # It carries data, so its routes are worth what the channel gives them.
+    row = summarise([dropper], "ratio")
+    assert row.in_use == pytest.approx(row.delivered, abs=0.08)
+
+
+def test_a_partial_dropper_costs_about_its_share_of_what_crosses_it(episodes):
+    for arm, share in (("waits, drops 25%", 0.25), ("waits, drops 3 of 8", 0.375)):
+        episode = episodes[arm]
+        crossing = [d.from_captured for d in episode.decisions]
+        lost = episodes["honest"].delivered - episode.delivered
+        assert lost == pytest.approx(share * sum(crossing) / len(crossing), abs=0.08)
+
+
+def test_a_late_window_measures_only_the_late_packets():
+    window = Window(30.0, 40.0)
+    episode = run_episode(SEED, 1, "honest", window=window)
+    # Twenty packets a flow, and the two ends of the window.
+    assert len(episode.decisions) == pytest.approx(20 * len(episode.flows), abs=16)
 
 
 def test_an_episode_is_the_same_twice(episodes):
