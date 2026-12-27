@@ -38,3 +38,10 @@ Scratch scripts, not for merging. Run from this directory after
   `hq` and `r1`.
 - `withhold-given-up.patch`: a candidate fix, against `1bd5bf59`. Two tests in
   `long_path_tests` fail with it.
+
+## Round 5, against `4347ec45`
+
+- `rnd.py <checkout> <shapes> <processes>`: random paths of 3 to 16 hops, each
+  radio hearing its end and up to three relays.
+- `s32.py <checkout> <seeds> <processes> <frames/s> "[(3,30,900)]" <phase s>`:
+  nodes on one relay at 32 s adverts, down 30 s in 900.
