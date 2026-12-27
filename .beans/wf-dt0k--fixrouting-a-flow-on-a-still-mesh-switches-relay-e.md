@@ -37,7 +37,7 @@ At `d24e56e`, over seeds 0-9 on four schedules (40 runs):
 
 **Reproduced.** 21 changes in 60 s (median of the same 40 runs, range 0 to 29). Over all 132 pairs of the grid the mean is 8.
 
-**Why it switches.** Seed 1, tables read every 20 to 50 ms. The two relays, n12 and n22, tie exactly in 37 of 40 rounds, for example at 158: each re-floods n11's copy of the advert, and each takes 10 off it. (The same holds on seeds 2, 5 and 6; seeds 3 and 4 never tie.) That shared value moves by a few points from round to round. When a new advert comes in by one relay, its new value is compared with the other relay's value from the round before:
+**Why it switches.** Seed 1, tables read every 20 to 50 ms. The two relays, n12 and n22, tie exactly in 37 of 40 rounds, for example at 158: each re-floods n11's copy of the advert, and each takes 10 off it. (The same holds on seeds 2, 5 and 6; seeds 3 and 4 never tie. The ml-engineer's check on #612 found that seed 4 switches all the same: its lead is a few points and changes sides.) That shared value moves by a few points from round to round. When a new advert comes in by one relay, its new value is compared with the other relay's value from the round before:
 
 - the value went up: the relay heard first wins;
 - it went down: the relay not heard yet wins, on its old value.

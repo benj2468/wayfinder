@@ -24,8 +24,9 @@ The team's route alternates between two relays even with everyone honest: its
 first hop changes 21 times in the 60 s after the onset (median of the 40 runs
 below, 0 to 29), so the captured radio is handed only 55% of the packets. What
 a selective forwarder does not swallow went by the other relay, which is that
-switching and not detection. It began with #514 and costs an honest mesh
-nothing measurable; wf-dt0k has the cause and why it is left alone.
+switching and not detection. It began with #514. On this grid it costs an
+honest mesh no delivery, and wf-dt0k has the cause, what was not measured and
+why it is left alone.
 
 Medians over seeds 0-9, each on four OGM schedules (`--mac-offset` 0, 1000,
 5000, 9000), with the lowest and highest of the 40 runs, on `main` at d24e56e:
