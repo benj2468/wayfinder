@@ -2201,7 +2201,7 @@ impl<
             _ => {}
         }
 
-        match self.authenticate_inbound(frame, packet_type) {
+        match self.authenticate_inbound(iface_idx, frame, packet_type) {
             auth::OgmVerdict::Verified => {}
             auth::OgmVerdict::Rejected => return RxOutcome::empty(),
             auth::OgmVerdict::NeedCert { orig, fp } => {
@@ -2277,6 +2277,7 @@ impl<
     #[inline(always)]
     fn authenticate_inbound(
         &mut self,
+        iface_idx: usize,
         frame: &LinkFrame,
         packet_type: Option<BatmanPacketType>,
     ) -> auth::OgmVerdict {
@@ -2307,7 +2308,13 @@ impl<
         // been copied into two tickets and a merge request as though
         // it still were.
         if packet_type == Some(BatmanPacketType::Ogm) {
-            return auth.verify_ogm(&frame.payload);
+            let verdict = auth.verify_ogm(&frame.payload);
+            if verdict == auth::OgmVerdict::Verified {
+                let i_max = i_max_ms(self.batman.ogm_timers.get(iface_idx));
+                let i_max = core::time::Duration::from_millis(i_max.into());
+                auth.note_neighbor_hash(frame.src, iface_idx, i_max, &frame.payload);
+            }
+            return verdict;
         }
         // Opt-in control-plane segregation for keep-alives too: when
         // auth is enabled, a keep-alive whose signature does not
@@ -7622,6 +7629,9 @@ mod ogm_auth_integration {
 
         let record = authority.revoke(revoked, 50, 1_000_000);
         assert!(relay.ingest_revocation(&record, Duration::ZERO));
+        // The relay hears that `node` lacks it.
+        let ogm = poll_ogm_bytes(&mut node);
+        feed(&mut relay, mac(1), &ogm);
         let ogm = poll_ogm_bytes(&mut relay);
         feed(&mut node, mac(2), &ogm);
 
@@ -8687,6 +8697,14 @@ mod self_revocation {
             wayfinder_auth::Clocked::At(700),
         );
         assert!(peer.ingest_revocation(&authority.revoke(mac(2), 500, 100_000)));
+        // Some neighbour lacks it.
+        let (other, len) = auth::testutil::bare_ogm(mac(4), 1);
+        peer.note_neighbor_hash(
+            mac(4),
+            0,
+            core::time::Duration::from_secs(20),
+            &other[..len],
+        );
 
         // The peer's next OGM carries it.
         let ogm = BatmanOgmPacket {

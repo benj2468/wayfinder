@@ -4907,12 +4907,51 @@ mod tests {
         router
     }
 
-    /// Every OGM `router` emits in its first `secs` seconds under `caps`.
+    /// `router` hears OGM number `seqno` of node 3 on every one of `interfaces`.
+    /// Node 3 holds no revocation, so it lacks all of the router's.
+    fn hear_a_neighbor(router: &mut CentralRouter, interfaces: usize, seqno: u32, now: Duration) {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut peer = member_auth(&authority, 3, mac(3));
+        let header = BatmanOgmPacket {
+            packet_type: BatmanPacketType::Ogm.as_u8(),
+            version: wayfinder::batman::wire::BATMAN_VERSION,
+            // Not relayed, so the router sends only its own.
+            ttl: 1,
+            flags: 0,
+            seqno: seqno.to_be(),
+            orig: mac(3),
+            reserved: 0,
+            tq: 255,
+            tvlv_len: 0,
+        };
+        let mut ogm = [0u8; 512];
+        ogm[..core::mem::size_of::<BatmanOgmPacket>()].copy_from_slice(header.as_bytes());
+        let len = peer
+            .augment_ogm(0, &mut ogm, core::mem::size_of::<BatmanOgmPacket>())
+            .expect("augment");
+        let link = frame_bytes(
+            Mac::BROADCAST,
+            mac(3),
+            DEFAULT_BATMAN_ETHER_TYPE,
+            &ogm[..len],
+        );
+        let mut tx = [0u8; 1500];
+        for idx in 0..interfaces {
+            let frame = LinkFrame::ref_from_bytes(&link).unwrap();
+            let _ = router.handle_frame(now, idx, frame, &mut tx, &mut ());
+        }
+    }
+
+    /// Every OGM `router` emits in its first `secs` seconds under `caps`, with
+    /// one neighbour on every interface that never takes a revocation in.
     fn ogms_for(router: &mut CentralRouter, caps: &[Option<FanOut>], secs: u64) -> Vec<Captured> {
         let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
         let mut sink = CaptureSink::default();
         for step in 0..secs * 10 {
             let now = Duration::from_millis(step * 100);
+            if step % 10 == 0 {
+                hear_a_neighbor(router, caps.len(), step as u32 + 1, now);
+            }
             poll_due_ogms(router, now, caps, &mut tx, &mut sink);
         }
         sink.mesh

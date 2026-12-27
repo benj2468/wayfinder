@@ -14,22 +14,34 @@ use super::MAX_REVOKE_PER_OGM;
 
 /// One known revocation plus its remaining re-flood budget.  The signed record
 /// is retained so this node can both *enforce* the revocation (drop the named
-/// node's frames) and *re-advertise* it on its own OGMs until the budget is
-/// spent.
+/// node's frames) and pass it on in its own OGMs.
 #[derive(Debug, Clone, Copy)]
 struct KnownRevocation {
     /// The mesh-root-signed record, verified before it was stored.
     record: RevocationRecord,
     /// The record's [`digest`](RevocationRecord::digest), hashed once.
     digest: u32,
-    /// Remaining OGM emissions that will carry this record; counts down to 0.
+    /// Sends left while this record is new; counts down to 0.
     floods_left: u8,
-    /// The interfaces an OGM has carried this record out of, one bit each.
-    crossed: u8,
 }
 
-// `crossed` has a bit for every interface.
-const _: () = assert!(crate::MAX_INTERFACES <= u8::BITS as usize);
+impl KnownRevocation {
+    /// Whether the record still has more than [`EXPIRY_MARGIN_SECS`] to run by
+    /// `wall`. Without a clock every record does, as nothing is pruned then
+    /// either.
+    fn is_live(&self, wall: Clocked) -> bool {
+        match wall {
+            Clocked::At(now) | Clocked::AtLeast(now) => {
+                now < self
+                    .record
+                    .not_after
+                    .get()
+                    .saturating_sub(EXPIRY_MARGIN_SECS)
+            }
+            Clocked::Unknown => true,
+        }
+    }
+}
 
 /// At most `N` verified revocations, one per MAC.
 ///
@@ -77,20 +89,12 @@ impl<const N: usize> RevocationList<N> {
         self.records().find(|r| r.node_mac == mac.0)
     }
 
-    /// The XOR of the digests of the records that still have more than
+    /// The XOR of the digests of the live records, those with more than
     /// [`EXPIRY_MARGIN_SECS`] to run by `wall`, or `None` if there are none.
-    ///
-    /// Without a clock every record counts, as nothing is pruned then either.
     pub(super) fn live_digests(&self, wall: Clocked) -> Option<u32> {
         self.entries
             .iter()
-            .filter(|k| {
-                let last_counted = k.record.not_after.get().saturating_sub(EXPIRY_MARGIN_SECS);
-                match wall {
-                    Clocked::At(now) | Clocked::AtLeast(now) => now < last_counted,
-                    Clocked::Unknown => true,
-                }
-            })
+            .filter(|k| k.is_live(wall))
             .map(|k| k.digest)
             .reduce(|a, b| a ^ b)
     }
@@ -100,45 +104,69 @@ impl<const N: usize> RevocationList<N> {
         self.entries.is_full()
     }
 
-    /// Offer `attach` the records the next OGM out of `iface_idx` should
-    /// carry, until it answers `false` for want of room or has taken
-    /// [`MAX_REVOKE_PER_OGM`].
-    ///
-    /// A record that has not crossed that interface comes first, whatever is
-    /// left of its budget: the interfaces share one budget, and a link with
-    /// room for one record an OGM would otherwise find it spent by the others
-    /// (design 45 §3.2). So a record is attached at most
-    /// `REVOKE_FLOOD_BUDGET + MAX_INTERFACES` times. The set of records does
-    /// not change, and neither does the count.
-    pub(super) fn attach_to_ogm(
-        &mut self,
-        iface_idx: usize,
-        mut attach: impl FnMut(&RevocationRecord) -> bool,
-    ) {
-        // An index past the mask owes nothing and only spends the budget.
-        let bit = u8::try_from(iface_idx)
-            .ok()
-            .and_then(|idx| 1u8.checked_shl(idx.into()))
-            .unwrap_or(0);
-        let mut taken = HVec::<usize, MAX_REVOKE_PER_OGM>::new();
-        for owed_only in [true, false] {
-            for (at, known) in self.entries.iter_mut().enumerate() {
-                let wanted = if owed_only {
-                    bit & !known.crossed != 0
-                } else {
-                    known.floods_left > 0 && !taken.contains(&at)
-                };
-                if !wanted {
-                    continue;
-                }
-                if taken.is_full() || !attach(&known.record) {
-                    return;
-                }
-                let _ = taken.push(at);
-                known.crossed |= bit;
-                known.floods_left = known.floods_left.saturating_sub(1);
-            }
+    /// How many records are held.
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether any record has sends left.
+    pub(super) fn has_new(&self) -> bool {
+        self.entries.iter().any(|k| k.floods_left > 0)
+    }
+
+    /// Every direct neighbour holds every record, so none is new any more.
+    pub(super) fn settle(&mut self) {
+        for known in &mut self.entries {
+            known.floods_left = 0;
         }
+    }
+
+    /// Offer `attach` the new records, the least sent first, until it answers
+    /// `false` for want of room or has taken [`MAX_REVOKE_PER_OGM`]. Each one it
+    /// takes spends one of that record's sends.
+    pub(super) fn attach_new(&mut self, mut attach: impl FnMut(&RevocationRecord) -> bool) {
+        let mut taken = HVec::<usize, MAX_REVOKE_PER_OGM>::new();
+        while !taken.is_full() {
+            let next = self
+                .entries
+                .iter_mut()
+                .enumerate()
+                .filter(|(at, k)| k.floods_left > 0 && !taken.contains(at))
+                // The first of equals, so a set larger than one OGM goes round.
+                .min_by_key(|(_, k)| core::cmp::Reverse(k.floods_left));
+            let Some((at, known)) = next else {
+                return;
+            };
+            if !attach(&known.record) {
+                return;
+            }
+            known.floods_left -= 1;
+            let _ = taken.push(at);
+        }
+    }
+
+    /// Offer `attach` the live records (see [`live_digests`](Self::live_digests))
+    /// from index `from` on, whatever is left of their sends, with the same two
+    /// limits as [`attach_new`](Self::attach_new).
+    ///
+    /// Returns the index to go on from; [`len`](Self::len) means the end.
+    pub(super) fn attach_from(
+        &self,
+        from: usize,
+        wall: Clocked,
+        mut attach: impl FnMut(&RevocationRecord) -> bool,
+    ) -> usize {
+        let mut taken = 0;
+        for (at, known) in self.entries.iter().enumerate().skip(from) {
+            if !known.is_live(wall) {
+                continue;
+            }
+            if taken == MAX_REVOKE_PER_OGM || !attach(&known.record) {
+                return at;
+            }
+            taken += 1;
+        }
+        self.entries.len()
     }
 
     /// Store `record`, replacing the one held for the same MAC.
@@ -153,7 +181,6 @@ impl<const N: usize> RevocationList<N> {
             digest: record.digest(),
             record,
             floods_left,
-            crossed: 0,
         };
         if let Some(slot) = self
             .entries
@@ -292,20 +319,16 @@ mod tests {
         list.upsert(record(1, 10, 100), 3, 0);
         let held = list.generation();
 
-        list.attach_to_ogm(0, |_| true);
+        list.attach_new(|_| true);
 
         assert_eq!(list.generation(), held);
         assert_eq!(list.entries().map(|(_, left)| left).next(), Some(2));
     }
 
-    /// The records an OGM out of `iface` carries when it has room for `room`.
-    fn carried<const N: usize>(
-        list: &mut RevocationList<N>,
-        iface: usize,
-        room: usize,
-    ) -> std::vec::Vec<u8> {
+    /// The new records an OGM with room for `room` carries.
+    fn new_in<const N: usize>(list: &mut RevocationList<N>, room: usize) -> std::vec::Vec<u8> {
         let mut macs = std::vec::Vec::new();
-        list.attach_to_ogm(iface, |record| {
+        list.attach_new(|record| {
             let fits = macs.len() < room;
             if fits {
                 macs.push(record.node_mac[5]);
@@ -315,46 +338,54 @@ mod tests {
         macs
     }
 
-    /// A record still crosses an interface it has not crossed once its budget
-    /// is spent, and then goes ahead of one that has.
+    /// With room for one, a set takes turns rather than sending the first
+    /// record until its sends run out.
     #[test]
-    fn a_record_owed_to_an_interface_goes_first_and_outlives_the_budget() {
+    fn the_least_sent_new_record_goes_first_until_all_are_spent() {
         let mut list = RevocationList::<2>::new();
-        list.upsert(record(1, 10, 100), 3, 0);
-        list.upsert(record(2, 10, 100), 3, 0);
-        assert_eq!(carried(&mut list, 1, 1), [1]);
-        assert_eq!(carried(&mut list, 0, 4), [1, 2]);
-        assert_eq!(carried(&mut list, 0, 4), [1, 2]);
-        assert_eq!(carried(&mut list, 0, 4), [2]);
-        assert_eq!(carried(&mut list, 1, 1), [2]);
-        assert_eq!(carried(&mut list, 1, 1), []);
+        list.upsert(record(1, 10, 100), 2, 0);
+        list.upsert(record(2, 10, 100), 2, 0);
+        let sent: std::vec::Vec<_> = (0..5).map(|_| new_in(&mut list, 1)).collect();
+        assert_eq!(sent, [vec![1], vec![2], vec![1], vec![2], vec![]]);
+        assert!(!list.has_new());
     }
 
-    /// A newer record for the same node has crossed nothing yet.
+    /// A refused record keeps its sends for an OGM with room.
     #[test]
-    fn replacing_a_record_owes_it_to_every_interface_again() {
+    fn a_new_record_that_does_not_fit_is_still_new() {
         let mut list = RevocationList::<2>::new();
-        list.upsert(record(1, 10, 100), 0, 0);
-        assert_eq!(carried(&mut list, 0, 4), [1]);
-        assert_eq!(carried(&mut list, 0, 4), []);
-        list.upsert(record(1, 20, 100), 0, 0);
-        assert_eq!(carried(&mut list, 0, 4), [1]);
+        list.upsert(record(1, 10, 100), 1, 0);
+        assert_eq!(new_in(&mut list, 0), []);
+        assert_eq!(new_in(&mut list, 1), [1]);
     }
 
-    /// The flood ends: the budget, plus once per interface at most.
     #[test]
-    fn a_record_is_attached_a_bounded_number_of_times() {
+    fn a_settled_list_has_nothing_new() {
         let mut list = RevocationList::<2>::new();
         list.upsert(record(1, 10, 100), 6, 0);
-        let mut attached = 0;
-        for _ in 0..40 {
-            // One interface past the mask, which must not be owed for ever.
-            for iface in 0..=crate::MAX_INTERFACES {
-                attached += carried(&mut list, iface, 4).len();
-            }
+        list.settle();
+        assert!(!list.has_new());
+        assert_eq!(macs(&list), [1], "still held");
+    }
+
+    /// Attaching from an index goes on where the last OGM stopped, whether the
+    /// per-OGM limit or the room stopped it, and skips a record about to expire.
+    #[test]
+    fn a_set_larger_than_one_ogm_is_attached_in_parts() {
+        let mut list = RevocationList::<8>::new();
+        for n in 1..=6 {
+            let not_after = if n == 2 { 350 } else { 1000 };
+            list.upsert(record(n, 10, not_after), 0, 0);
         }
-        assert!(attached >= crate::MAX_INTERFACES);
-        assert!(attached <= 6 + crate::MAX_INTERFACES, "{attached}");
+        let wall = Clocked::At(100);
+        let mut sent = std::vec::Vec::new();
+        let next = list.attach_from(0, wall, |r| {
+            sent.push(r.node_mac[5]);
+            true
+        });
+        assert_eq!((sent.as_slice(), next), ([1, 3, 4, 5].as_slice(), 5));
+        assert_eq!(list.attach_from(next, wall, |_| false), 5, "no room");
+        assert_eq!(list.attach_from(next, wall, |_| true), list.len());
     }
 
     #[test]

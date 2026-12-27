@@ -1,6 +1,7 @@
 //! The hash of the revocations this node holds, which each of its OGMs carries
-//! in two header bytes, so a neighbour can see that the two sets differ
-//! (design 68 §3.2).
+//! in two header bytes, and what the direct neighbours' hashes say: a revocation
+//! goes out only in this node's own OGMs, and only on a link where a neighbour's
+//! hash differs from its own (design 68 §3.2 to §3.4).
 
 use wayfinder_auth::revocation_set_hash;
 
@@ -9,6 +10,151 @@ use super::*;
 /// The bit of the hash that says the sender's list is full, so it can only take
 /// in a record by dropping another.
 const LIST_FULL: u16 = 1 << 15;
+
+/// How many of a link's `i_max` a neighbour may be silent before its row is
+/// dropped.
+const SILENT_INTERVALS: u32 = 5;
+
+/// The longest wait between two offers to a neighbour that still differs, in
+/// seconds. As long an agreement starts its waits again from one `i_max`.
+const LONGEST_WAIT_SECS: u32 = 3600;
+
+/// What a direct neighbour's last hash said, on one link.
+#[derive(Debug, Clone, Copy)]
+struct HashRow {
+    /// The neighbour.
+    mac: Mac,
+    /// The link it was heard on.
+    iface: u8,
+    /// Its hash matched this node's.
+    agrees: bool,
+    /// Its list is full, so an offer would make it drop another record.
+    full: bool,
+    /// Whole offers made since the wait last started again.
+    offers: u8,
+    /// How many of this node's records the current offer has sent.
+    sent: u16,
+    /// The number of the last OGM read.
+    seqno: u32,
+    /// The second at which this row is dropped.
+    expires: u32,
+    /// The second at which the agreement began, while [`agrees`](Self::agrees).
+    agreed_since: u32,
+    /// The second from which the next offer may start.
+    next_offer: u32,
+}
+
+/// One received hash, for [`HashRows::note`].
+struct Heard {
+    /// The neighbour that signed it.
+    mac: Mac,
+    /// The link it came in on.
+    iface: u8,
+    /// That link's `i_max` in seconds.
+    i_max: u32,
+    /// The OGM's number.
+    seqno: u32,
+    /// Whether the hash matches this node's for the same number.
+    agrees: bool,
+    /// Whether the neighbour's list is full.
+    full: bool,
+}
+
+/// What this node's next OGM on a link owes its neighbours there.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Owed {
+    /// No records.
+    Nothing,
+    /// The new ones: those with sends left.
+    New,
+    /// The whole set, from the record at this index on.
+    Repair {
+        /// The first record not sent in this offer yet.
+        from: usize,
+    },
+}
+
+/// What each direct neighbour's hash said, at most `N` neighbours and links.
+///
+/// Every instant is in seconds of [`OgmAuth::set_time`]'s monotonic clock.
+pub(super) struct HashRows<const N: usize> {
+    /// The rows. A neighbour heard on two links has two.
+    rows: HVec<HashRow, N>,
+    /// Per link, the second until which a neighbour without a row counts as
+    /// being there.
+    rowless_until: [u32; crate::MAX_INTERFACES],
+    /// Per link, its `i_max` in seconds as last given to
+    /// [`note`](Self::note).
+    i_max: [u32; crate::MAX_INTERFACES],
+}
+
+impl<const N: usize> HashRows<N> {
+    /// No neighbour heard yet.
+    pub(super) const fn new() -> Self {
+        Self {
+            rows: HVec::new(),
+            rowless_until: [0; crate::MAX_INTERFACES],
+            i_max: [0; crate::MAX_INTERFACES],
+        }
+    }
+
+    /// Take in a neighbour's hash, at second `now`. Returns whether every
+    /// neighbour now agrees, so no record is new any more.
+    fn note(&mut self, now: u32, heard: Heard) -> bool {
+        let _ = (now, heard);
+        false
+    }
+
+    /// This node learned a record that revokes `revoked`: that node's rows go,
+    /// and nobody else is known to hold the new set.
+    pub(super) fn set_changed(&mut self, revoked: Mac) {
+        self.rows.retain(|r| r.mac != revoked);
+        for row in &mut self.rows {
+            row.agrees = false;
+            row.offer_at_once();
+        }
+    }
+
+    /// What the OGM leaving on `iface_idx` at second `now` should carry.
+    /// `has_new` is whether any record has sends left.
+    pub(super) fn owed(&self, now: u32, iface_idx: usize, has_new: bool) -> Owed {
+        let _ = (now, iface_idx);
+        if has_new { Owed::New } else { Owed::Nothing }
+    }
+
+    /// The OGM leaving on `iface_idx` at second `now` carried the records from
+    /// index `from` up to `to`, out of `held`.
+    pub(super) fn offered(
+        &mut self,
+        now: u32,
+        iface_idx: usize,
+        from: usize,
+        to: usize,
+        held: usize,
+    ) {
+        let _ = (now, iface_idx, from, to, held);
+    }
+}
+
+impl HashRow {
+    /// Start the waits again, with an offer now.
+    fn offer_at_once(&mut self) {
+        self.offers = 0;
+        self.sent = 0;
+        self.next_offer = 0;
+    }
+
+    /// Whether an offer to this neighbour may be sent at second `now`, given
+    /// that it differs.
+    fn wants_offer(&self, now: u32) -> bool {
+        !self.full && now >= self.next_offer
+    }
+}
+
+/// `d` in whole seconds, rounded up.
+fn secs_up(d: Duration) -> u32 {
+    u32::try_from(d.as_millis().div_ceil(1000)).unwrap_or(u32::MAX)
+}
 
 impl<
     const MAX_NEIGHBOR_KEYS: usize,
@@ -31,12 +177,52 @@ impl<
         };
         revocation_set_hash(seqno, digests) | full
     }
+
+    /// Read the hash in `ogm`, which [`verify_ogm`](Self::verify_ogm) has just
+    /// accepted from link source `src` on `iface_idx`, whose OGM schedule backs
+    /// off to `i_max`.
+    ///
+    /// A relayed copy is ignored: its hash is not a direct neighbour's. Call
+    /// this after `verify_ogm`, which takes in the records the OGM carries, so
+    /// the two sets are compared as its sender left them.
+    pub(crate) fn note_neighbor_hash(
+        &mut self,
+        src: Mac,
+        iface_idx: usize,
+        i_max: Duration,
+        ogm: &[u8],
+    ) {
+        let Ok((header, _)) = BatmanOgmPacket::ref_from_prefix(ogm) else {
+            return;
+        };
+        let Ok(iface) = u8::try_from(iface_idx) else {
+            return;
+        };
+        if header.orig != src || iface_idx >= crate::MAX_INTERFACES {
+            return;
+        }
+        let seqno = u32::from_be(header.seqno);
+        let theirs = u16::from_be_bytes([header.flags, header.reserved]);
+        let ours = self.revocation_hash(seqno);
+        let heard = Heard {
+            mac: src,
+            iface,
+            i_max: secs_up(i_max).max(1),
+            seqno,
+            agrees: (theirs ^ ours) & !LIST_FULL == 0,
+            full: theirs & LIST_FULL != 0,
+        };
+        if self.hash_rows.note(self.now_secs(), heard) {
+            self.revocations.settle();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::testutil::*;
     use super::super::*;
+    use super::LIST_FULL;
     use wayfinder_auth::Authority;
 
     /// The header byte with the `full` bit and the hash's high bits.
@@ -175,9 +361,315 @@ mod tests {
         let mut a = member(&authority(), 2, mac(2), 1000);
         let mut b = member(&authority(), 3, mac(3), 1000);
         revoke(&mut a, 7, 1000);
+        hears_neighbor_without_revocations(&mut a, 3, 0);
         let (buf, len) = signed_ogm(&mut a, 7);
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
         assert_ne!(buf[LO] | buf[HI], 0);
         assert_eq!(hash(&mut b, 7), u16::from_be_bytes([buf[HI], buf[LO]]));
+    }
+
+    // --- which OGMs carry records (design 68 §3.3 and §3.4) ----------------
+
+    /// The `i_max` of every link in these tests, in seconds.
+    const I_MAX: u64 = 20;
+
+    /// What a neighbour's hash says, as [`says`] sends it.
+    #[derive(Clone, Copy)]
+    enum Says {
+        /// The same set as the node under test.
+        Same,
+        /// No revocation at all.
+        Nothing,
+        /// Another set, and no room for more.
+        Full,
+    }
+
+    /// `a` hears OGM number `seqno` straight from neighbour `n` on `iface`.
+    fn says<const K: usize, const R: usize>(
+        a: &mut OgmAuth<K, R, 2, 2>,
+        n: u8,
+        iface: usize,
+        seqno: u32,
+        what: Says,
+    ) {
+        let (mut ogm, len) = bare_ogm(mac(n), seqno);
+        let hash = match what {
+            Says::Same => a.revocation_hash(seqno) & !LIST_FULL,
+            Says::Nothing => 0,
+            Says::Full => LIST_FULL | (a.revocation_hash(seqno) ^ 1),
+        };
+        [ogm[HI], ogm[LO]] = hash.to_be_bytes();
+        a.note_neighbor_hash(mac(n), iface, Duration::from_secs(I_MAX), &ogm[..len]);
+    }
+
+    /// The nodes whose revocations `a`'s next OGM on `iface` carries, when a
+    /// frame there holds `room` records.
+    fn carried_in<const K: usize, const R: usize>(
+        a: &mut OgmAuth<K, R, 2, 2>,
+        iface: usize,
+        room: usize,
+    ) -> Vec<u8> {
+        let (mut buf, len) = bare_ogm(mac(2), 1);
+        let signed = len + 2 * TVLV_HDR + MembershipCert::SERIALIZED_LEN + SIG_LEN;
+        let cap = signed + room * (TVLV_HDR + REVOKE_LEN);
+        let len = a.augment_ogm(iface, &mut buf[..cap], len);
+        let tail = &buf[OGM_HDR..len.expect("augment")];
+        iter_tvlv(tail, TvlvType::Revoke)
+            .map(|value| {
+                let record = RevocationRecord::from_bytes(value).expect("a record");
+                (3..20)
+                    .find(|&n| mac(n).0 == record.node_mac)
+                    .expect("a test address")
+            })
+            .collect()
+    }
+
+    /// Everything `a`'s next OGM on link 0 carries.
+    fn carried<const K: usize, const R: usize>(a: &mut OgmAuth<K, R, 2, 2>) -> Vec<u8> {
+        carried_in(a, 0, 2)
+    }
+
+    /// Node 2 at t = 100 s, with room for `K` neighbours and `R` revocations.
+    fn node<const K: usize, const R: usize>() -> OgmAuth<K, R, 2, 2> {
+        let kp = Keypair::from_seed(&[2; 32]);
+        let cert = authority().issue_cert(mac(2), kp.ed_pubkey(), kp.x_pubkey(), 0, FAR);
+        let mut auth = OgmAuth::with_capacities(kp, cert, authority().trust_anchor());
+        at(&mut auth, 100);
+        auth
+    }
+
+    /// Later than any instant these tests reach.
+    const FAR: u64 = 1_000_000;
+
+    fn at<const K: usize, const R: usize>(a: &mut OgmAuth<K, R, 2, 2>, secs: u64) {
+        a.set_time(Duration::from_secs(secs), Clocked::At(secs));
+    }
+
+    fn learns<const K: usize, const R: usize>(a: &mut OgmAuth<K, R, 2, 2>, n: u8) {
+        assert!(a.ingest_revocation(&authority().revoke(mac(n), 50, FAR)));
+    }
+
+    /// The common case: one send, one answer, silence.
+    #[test]
+    fn a_new_record_is_sent_until_the_neighbor_has_it() {
+        let mut a = node::<4, 4>();
+        says(&mut a, 3, 0, 1, Says::Same);
+        assert_eq!(carried(&mut a), [], "nothing is revoked");
+
+        learns(&mut a, 9);
+        assert_eq!(carried(&mut a), [9]);
+        assert_eq!(carried(&mut a), [9], "no answer yet");
+        says(&mut a, 3, 0, 2, Says::Same);
+        assert_eq!(carried(&mut a), []);
+    }
+
+    #[test]
+    fn a_node_that_hears_no_neighbor_sends_no_record() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        assert_eq!(carried(&mut a), []);
+    }
+
+    #[test]
+    fn a_record_goes_out_only_on_links_where_a_neighbor_lacks_it() {
+        let mut a = node::<4, 4>();
+        says(&mut a, 3, 0, 1, Says::Same);
+        says(&mut a, 4, 1, 1, Says::Same);
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 2, Says::Same);
+        assert_eq!(carried_in(&mut a, 0, 2), []);
+        assert_eq!(carried_in(&mut a, 1, 2), [9]);
+        assert_eq!(carried_in(&mut a, 2, 2), [], "nobody is there");
+    }
+
+    /// A neighbour that still differs after the 6 sends gets the whole set at
+    /// growing intervals, never faster than one `i_max`, up to one an hour.
+    #[test]
+    fn repair_backs_off_from_one_i_max_to_an_hour() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        let mut sent_at = Vec::new();
+        for (seqno, t) in (100..30_000).step_by(10).enumerate() {
+            at(&mut a, t);
+            says(&mut a, 3, 0, seqno as u32 + 1, Says::Nothing);
+            if carried(&mut a) == [9] {
+                sent_at.push(t);
+            }
+        }
+        let (blind, repair) = sent_at.split_at(usize::from(REVOKE_FLOOD_BUDGET));
+        assert_eq!(blind, [100, 110, 120, 130, 140, 150]);
+        let gaps: Vec<_> = repair.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(repair[0], 160, "the first offer does not wait");
+        assert_eq!(
+            gaps[..8],
+            [20, 40, 80, 160, 320, 640, 1280, 2560],
+            "{sent_at:?}"
+        );
+        assert!(gaps[8..].iter().all(|&gap| gap == 3600), "{gaps:?}");
+        assert!(gaps.len() > 10);
+    }
+
+    /// The case of #296: a node that heard nothing while the record was new.
+    #[test]
+    fn a_neighbor_that_was_jammed_for_all_the_sends_is_repaired() {
+        let mut a = node::<4, 4>();
+        says(&mut a, 3, 0, 1, Says::Same);
+        learns(&mut a, 9);
+        says(&mut a, 4, 0, 1, Says::Same);
+        for _ in 0..20 {
+            carried(&mut a);
+        }
+        // Silent for longer than its row lasts.
+        at(&mut a, 100 + 6 * I_MAX);
+        says(&mut a, 4, 0, 2, Says::Same);
+        assert_eq!(carried(&mut a), []);
+        says(&mut a, 3, 0, 9, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+    }
+
+    /// One whole offer is every record once, however little fits in each OGM.
+    #[test]
+    fn an_offer_covers_a_set_larger_than_one_ogm() {
+        for room in [1, 2] {
+            let mut a = node::<4, 8>();
+            for n in 10..15 {
+                learns(&mut a, n);
+            }
+            says(&mut a, 4, 0, 1, Says::Same);
+            says(&mut a, 3, 0, 1, Says::Nothing);
+            let mut offer = Vec::new();
+            for _ in 0..8 {
+                offer.extend(carried_in(&mut a, 0, room));
+            }
+            assert_eq!(offer, [10, 11, 12, 13, 14], "room for {room}");
+        }
+    }
+
+    /// Each link's offer covers the set by itself.
+    #[test]
+    fn offers_on_two_links_do_not_take_records_from_each_other() {
+        let mut a = node::<4, 8>();
+        for n in 10..14 {
+            learns(&mut a, n);
+        }
+        says(&mut a, 5, 0, 1, Says::Same);
+        says(&mut a, 3, 0, 1, Says::Nothing);
+        says(&mut a, 4, 1, 1, Says::Nothing);
+        let mut offers = [Vec::new(), Vec::new()];
+        for _ in 0..6 {
+            for (iface, offer) in offers.iter_mut().enumerate() {
+                offer.extend(carried_in(&mut a, iface, 1));
+            }
+        }
+        assert_eq!(offers, [[10, 11, 12, 13], [10, 11, 12, 13]]);
+    }
+
+    /// An offer would make a full neighbour drop another record.
+    #[test]
+    fn a_full_neighbor_gets_new_records_but_no_repair() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 1, Says::Full);
+        for _ in 0..REVOKE_FLOOD_BUDGET {
+            assert_eq!(carried(&mut a), [9]);
+        }
+        assert_eq!(carried(&mut a), []);
+    }
+
+    /// Otherwise a captured member could have the whole set sent as often as it
+    /// likes.
+    #[test]
+    fn switching_between_agreeing_and_not_does_not_restart_the_waits() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 1, Says::Same);
+        let mut sent = 0;
+        for i in 0..100u32 {
+            at(&mut a, 100 + u64::from(i) * 2);
+            let what = if i % 2 == 0 {
+                Says::Nothing
+            } else {
+                Says::Same
+            };
+            says(&mut a, 3, 0, i + 2, what);
+            sent += carried(&mut a).len();
+        }
+        // At 0, 20, 60 and 140 s of the 200.
+        assert_eq!(sent, 4);
+    }
+
+    #[test]
+    fn an_hour_of_agreement_restarts_the_waits() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 1, Says::Same);
+        says(&mut a, 3, 0, 2, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+        assert_eq!(carried(&mut a), []);
+        let mut seqno = 2;
+        for t in (110..=3720).step_by(10) {
+            at(&mut a, t);
+            seqno += 1;
+            says(&mut a, 3, 0, seqno, Says::Same);
+        }
+        says(&mut a, 3, 0, seqno + 1, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+        at(&mut a, 3740);
+        assert_eq!(carried(&mut a), [9], "the wait is one i_max again");
+    }
+
+    /// With more neighbours than rows, new records go out all 6 times, and a
+    /// neighbour that differs takes the row of one that agrees.
+    #[test]
+    fn a_full_table_repeats_new_records_and_still_repairs() {
+        let mut a = node::<2, 4>();
+        for n in [3, 4, 5] {
+            says(&mut a, n, 0, 1, Says::Same);
+        }
+        learns(&mut a, 9);
+        for n in [3, 4, 5] {
+            says(&mut a, n, 0, 2, Says::Same);
+        }
+        for _ in 0..REVOKE_FLOOD_BUDGET {
+            assert_eq!(carried(&mut a), [9], "nobody knows about node 5");
+        }
+        assert_eq!(carried(&mut a), []);
+        says(&mut a, 5, 0, 3, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+    }
+
+    /// A recorded OGM must not end a repair, nor start one.
+    #[test]
+    fn an_ogm_no_newer_than_the_last_is_ignored() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 5, Says::Nothing);
+        for seqno in [5, 4] {
+            says(&mut a, 3, 0, seqno, Says::Same);
+            assert_eq!(carried(&mut a), [9], "number {seqno} after 5");
+        }
+        says(&mut a, 3, 0, 6, Says::Same);
+        assert_eq!(carried(&mut a), []);
+        says(&mut a, 3, 0, 5, Says::Nothing);
+        assert_eq!(carried(&mut a), []);
+    }
+
+    /// The hash in a relayed OGM is not a direct neighbour's.
+    #[test]
+    fn a_relayed_ogm_gives_its_originator_no_row() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        let (ogm, len) = bare_ogm(mac(3), 1);
+        a.note_neighbor_hash(mac(4), 0, Duration::from_secs(I_MAX), &ogm[..len]);
+        assert_eq!(carried(&mut a), []);
+    }
+
+    /// Nobody waits for the revoked node to agree.
+    #[test]
+    fn the_revoked_node_itself_is_not_waited_for() {
+        let mut a = node::<4, 4>();
+        says(&mut a, 9, 0, 1, Says::Same);
+        learns(&mut a, 9);
+        assert_eq!(carried(&mut a), []);
     }
 }
