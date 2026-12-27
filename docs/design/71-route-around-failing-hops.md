@@ -29,11 +29,12 @@ It raises an alarm, and keeps using the hop.
 
 - **Goal:** a source moves its traffic off a next hop that its own reports say
   loses most of it.
-- **Goal:** no measurable cost where nobody is captured.
+- **Goal:** no measurable loss of delivery where nobody is captured.
 - **Goal:** no RAM on any node, and no new timer or threshold.
 - **Non-goal:** finding out which relay drops the data. The verdict is about the
   route through a next hop.
-- **Non-goal:** a relay that drops less than half. It never raises the alarm.
+- **Non-goal:** a relay that drops half or less. It never raises the alarm. That
+  is also what lets the attacker of §5 keep a flow it has taken.
 - **Non-goal:** choosing by how much a hop delivers. §7 has why.
 
 ## 3. Design
@@ -48,25 +49,50 @@ the recent frames arrived, over at least 16 judged. It is cleared once the share
 lost is back under 0.3, by new verdicts or by the 60 s half-life while the hop is
 unused.
 
-**In the engine.** `rank` returns one more field, after the two that say whether a
+**The loop rule.** While the hop in use is failing and this node has not yet
+re-flooded the originator's newest number (`advertised_tq` is `None`), a path that
+does not hold that number ranks below every path that does, and below the hop in
+use. Without it, nodes that share a failing relay send their data round in circles
+(§5). It matters only in that moment: after the re-flood, the bound of design 47
+already asks for the newest number.
+
+**In the engine.** `rank` returns two more fields, after the two that say whether a
 path is alive:
 
 ```
-(keep-alives not missed, not late, not failing, effective TQ, TTL at TQ 0)
+(keep-alives not missed, not late, allowed by the loop rule, not failing, effective TQ, TTL at TQ 0)
 ```
 
-- Failing goes *below* those two because a silent path is probably dead, and a
+- Both go *below* the first two because a silent path is probably dead, and a
   failing one may still carry something.
-- It goes *above* TQ, so it also works on long paths, where the TQ is 0 and there
+- They go *above* TQ, so they also work on long paths, where the TQ is 0 and there
   is nothing to scale (design 66).
-- `select_path` is the only caller that passes it. `displace_weakest` passes
-  "not failing" for every path, so slot admission does not change.
-- All filters stay in front of it: age, proof, `not_via`, and the bound of design
-  47. The rule only reorders paths that are allowed today.
-- If #596 has merged, its refusal of a next hop is one more filter, ahead of this.
+- The loop rule goes above "not failing", or a path that is not failing would win
+  with an old number, which is the move it exists to stop.
+- `select_path` is the only caller that passes them. `displace_weakest` passes
+  "true" for every path, so slot admission does not change.
+- All filters stay in front: age, proof, `not_via`, and the bound of design 47.
+  The rule only reorders paths that are allowed today, so it never costs a route.
+
+**With #596.** A refusal there is not a filter. It is a new first field, `tier`, and
+a refused neighbour stays usable as a last resort. Whichever of the two merges
+second, the key is:
+
+```
+(tier, alive, on time, allowed by the loop rule, not failing, effective TQ, TTL)
+```
+
+- **`tier` stays first.** A refusal rests on the neighbour's own signed count and
+  lasts minutes. The alarm here can be caused by a third party and fades. With "not
+  failing" first, a source would go back to a wormhole #596 still refuses as soon as
+  the alarm on it fades.
+- #596 has a loop rule of its own for a *refused* hop in use: older offers are
+  filtered out. Both stay, since each covers its own cause.
+- This key is from reading both changes. The two have not run in one build.
 
 **State.** `OriginatorRecord` gains `failing: u8`, one bit for each slot of
-`paths`. The record stays at 128 bytes, because the byte falls into padding. The
+`paths`. The record stays at 128 bytes, because the byte falls into padding
+(compiled with the field added, for the host and for `thumbv7em-none-eabihf`). The
 three places that drop or replace a path (`purge_stale`, the withdrawal of an
 echoed path, `displace_weakest`) go through one method that keeps the bits in step.
 
@@ -102,17 +128,43 @@ for one captured radio and two for four. 95% intervals over seeds.
 
 | captured | what they do | delivered today | with the rule | change, points |
 |---|---|---|---|---|
-| 1 | nothing | 0.858 | 0.858 | 0.0 [-0.3, +0.3] |
-| 1 | drop data | 0.692 | 0.751 | +5.9 [+2.6, +10.2] |
-| 1 | drop data and reports | 0.691 | 0.735 | +4.4 [+1.8, +7.8] |
-| 1 | drop reports, carry data | 0.862 | 0.858 | -0.4 [-0.7, -0.1] |
+| 1 | nothing | 0.858 | 0.858 | 0.0 [-0.3, +0.4] |
+| 1 | drop data | 0.692 | 0.753 | +6.0 [+2.7, +10.3] |
+| 1 | drop data and reports | 0.691 | 0.738 | +4.6 [+2.0, +8.1] |
+| 1 | drop reports, carry data | 0.862 | 0.858 | -0.4 [-0.8, -0.1] |
+| 1 | the waiting dropper (§5) | 0.814 | 0.812 | -0.3 [-0.8, +0.3] |
 | 4 | nothing | 0.834 | 0.832 | -0.2 [-0.5, 0.0] |
-| 4 | drop data | 0.379 | 0.471 | +9.2 [+5.0, +14.2] |
-| 4 | drop data and reports | 0.382 | 0.445 | +6.4 [+3.4, +9.6] |
-| 4 | drop reports, carry data | 0.832 | 0.833 | +0.1 [-0.4, +0.4] |
+| 4 | drop data | 0.379 | 0.479 | +10.0 [+5.5, +15.5] |
+| 4 | drop data and reports | 0.382 | 0.448 | +6.6 [+3.5, +9.9] |
+| 4 | drop reports, carry data | 0.832 | 0.833 | +0.1 [-0.2, +0.4] |
+| 4 | the waiting dropper (§5) | 0.699 | 0.699 | 0.0 [-0.6, +0.6] |
 
-In the first 64 s after the measurement starts the changes are the same within a
-point and a half.
+From 25 to 89 s the changes are within two points of these. The largest loss there
+is the waiting dropper's, with one captured: -1.1 [-1.9, -0.4].
+
+**Nodes that share one relay.** The random fields do not show what happens here, and
+it decided the loop rule. Three to six senders hear each other, and relay N is their
+only way to D. Each sends 5 packets a second, seeds 0-5, 30 to 425 s. "Reports lost"
+means N carries all data and none of D's reports arrive. "Lossy relay" means N loses
+60% of the data by chance, with no attacker anywhere.
+
+| senders | case | radio sends per packet, today | with the rule | delivered, today and with the rule |
+|---|---|---|---|---|
+| 3 | reports lost | 2.0 | 2.1 | 100%, 100% |
+| 4 | reports lost | 2.0 | 2.2 | 100%, 100% |
+| 5 | reports lost | 2.0 | 2.2 | 100%, 100% |
+| 6 | reports lost | 2.0 | 2.3 | 100%, 100% |
+| 3 | lossy relay | 1.4 | 1.5 | 40%, 40% |
+| 4 | lossy relay | 1.4 | 1.5 | 40%, 40% |
+| 5 | lossy relay | 1.4 | 1.6 | 40%, 40% |
+| 6 | lossy relay | 1.4 | 1.6 | 40%, 40% |
+
+No packet looped in any of these runs. **The rule still costs 6 to 18% more radio
+sends here and gains nothing**, because there is no better way and the senders try
+each other before they learn that. Without the loop rule, five senders made 12.4
+sends per packet with reports lost (18% looped, 82% delivered) and 14.9 with the
+lossy relay (27% looped, 31% delivered). Those four figures are the
+security-engineer's, from the same prototype.
 
 **Most of the loss stays.** The source can only pick its own next hop. In the
 shadow sweep, the best next hop in the source's record was worth 0.61 with four
@@ -123,9 +175,9 @@ reports about other nodes' traffic.
 
 | | today | with the rule |
 |---|---|---|
-| delivered, all radios still (20 fields) | 0.832 | 0.830, change [-0.5, +0.2] points |
-| half the radios at 5 m/s | 0.863 | 0.864, change [-0.2, +0.4] |
-| half the radios at 20 m/s | 0.861 | 0.860, change [-0.6, +0.5] |
+| delivered, all radios still (20 fields) | 0.832 | 0.831, change [-0.4, +0.3] points |
+| half the radios at 5 m/s | 0.863 | 0.863, change [-0.3, +0.4] |
+| half the radios at 20 m/s | 0.861 | 0.862, change [-0.1, +0.5] |
 | delivered after a relay dies, adverts only (39 fields) | 0.724 | 0.723 |
 | the same, keep-alives every 500 ms | 0.770 | 0.768 |
 | median time to recover from it | 2.3 s, 2.7 s | the same |
@@ -133,46 +185,86 @@ reports about other nodes' traffic.
 ## 5. The questions `wf-6u6g` lists
 
 **A relay that drops reports and carries data.** This is the case design 46 §3.6
-puts first. An honest hop N looks bad because the reports about it come back
-through a captured M, so the flow may move to M.
+puts first. An honest hop N looks bad because the reports about it do not come back,
+so the flow may move to M. Anyone who can stop the reports can cause that. A captured
+relay on the way back can. A jammer that picks reports out by their type byte, which
+is sent in clear, might, and nobody has simulated that.
 
-- *Winning traffic.* The dropper in the table is the smart one: it lets a flow's
-  reports through once it carries that flow, so it looks good. It gains nothing
-  overall. The share of packets that cross a captured radio is 0.195 today and
-  0.190 with the rule for one captured, and 0.567 and 0.553 for four. A captured
-  relay also has a simpler way to win traffic today: advertise a better TQ.
-- *Destroying traffic that never crossed it.* This is new, and it is the price of
-  the rule. The worst case I could build has two relays, no report ever coming
-  back, and M dropping every packet it is given:
+- *Winning traffic on the fields.* The dropper in the fourth and ninth rows of §4
+  lets a flow's reports through while it carries that flow, so it looks good. *This*
+  dropper wins nothing: the share of packets that cross a captured radio is 0.195
+  today and 0.197 with the rule for one captured, and 0.567 and 0.554 for four.
+- *Taking a chosen flow.* This is new, and it is the price of the rule. It needs a
+  layout where all of D's reports cross the attacker. There are two relays, N is the
+  better one, and M carries 1 to 2% of the flow today. 730 s, 5 packets a second:
 
-  | 730 s, 5 packets a second, 4 seeds | delivered | sent through M |
-  |---|---|---|
-  | today | 98 to 99% | 1 to 2% |
-  | with the rule | 89 to 91% | 9 to 11% |
+  | what M does | delivered today | with the rule, mean (range) | sent through M |
+  |---|---|---|---|
+  | drops everything, and all reports (4 seeds) | 98 to 99% | 92% (91 to 93) | 8% |
+  | waits, then drops nothing (8 seeds) | 100% | 100% | 84% |
+  | waits, then drops 25% by chance | 99.6% | 82% (79 to 88) | 72% |
+  | waits, then drops 3 of every 8 by number | 99.6% | 77% (75 to 86) | 60% |
+  | waits, then drops 4 of every 8 by number | 99.2% | **75%** (66 to 82) | 51% |
 
-  It is bounded because of what happens when every hop is failing: the order is
-  then today's, by TQ, and the flow is back on N. M is tried again only when its
-  alarm has faded, and loses the flow again after one window of 8 frames plus the
-  report timeout. Against that stand the 4 to 9 points gained where the droppers
-  are on the path.
+  "Waits" means M passes the flow's reports only once it has carried 40 of its
+  frames. By then most of N's frames have timed out as lost, while M's own can still
+  be confirmed. The ml-engineer found this one, and the security-engineer the
+  versions that drop by number.
 
-**Loops.** The worry was that a node leaves a failing hop, in the moment after a
-new sequence number clears the bound of design 47, for a neighbour whose older
-offer was built on its own. A rule that forbids that move was tried: it changes
-delivery by less than a point in every cell. Without it, 0.02 to 0.10% of
-packets loop, against 0.02 to 0.10% today, and no arm has more than 0.12% in
-either window. The rule is left out.
+  **So the price is up to 25 points on that flow, 34 in the worst run.** M's own alarm
+  stays quiet: a window of 4 lost in 8 folds to 127, and the alarm needs 128, so only
+  other losses on top can raise it. The operator sees an alarm that names N, the
+  honest hop. "Every hop is failing, so today's order returns" does not help, because
+  M is not failing.
 
-**Going back to the dropper.** It happens. An unused hop's alarm clears after 45
-to 105 s, and the flow tries it again. That is wanted, since the loss may have been
-a fade. A hold that doubles on every relapse, from 60 s to 16 min, was tried
-(`hold` in §9). On the fields it is within a point and a half of the plain rule
-either way. In the two-relay case above it delivers 92 to 94% instead of 89 to
-91%. That is not worth the state now; §8 says when it would be.
+  What limits it is the layout. On §4's random fields the waiting dropper (16 frames,
+  25%) changes delivery by -0.3 and 0.0 points, and by -1.1 at worst.
+
+**Loops.** Nodes that share a failing relay loop their data without the loop rule.
+Traced in the five-sender layout:
+
+1. All five mark N at about the same time, because N's losses hit them alike.
+2. D's next advert, number 32, reaches all five through N first. That clears the
+   bound of design 47 at each of them.
+3. Each still holds what the others offered for number 31. Those offers were built on
+   N, and are not failing, so each node moves to one. Two that pick each other loop.
+
+In the run traced in full (seed 1), 99 moves left a failing hop in that moment, and
+all 99 went to an offer with the older number. The loop rule forbids that move. An
+offer of the newest number, taken before this node has re-flooded it, cannot have
+been built on this node's own copy.
+
+**The four-slot ledger is not the cause.** It was suspected, because with five next
+hops one verdict is always forgotten (§6). With room for eight, five senders loop as
+much: 8.3 to 11.4 sends per packet, 11 to 17% looped (4 seeds). The slots do matter
+to how long it lasts. When all of a node's hops are marked, today's order returns and
+it uses N again. In one run each, that held 69% of the time with four senders, 13%
+with five, and 58% with five and eight slots.
+
+**What the loop rule does not cover.** It covers the move away from a failing hop,
+whatever the number of nodes or slots. It does not cover two cases design 47 §11
+already leaves open:
+
+- A node *keeps* a next hop that is not failing and holds an older number, while a
+  failing hop brings the newest. Three or more such nodes could close a circle.
+- The hop in use goes silent or late, which drops the bound, as today.
+
+Neither showed in the shared-relay runs. On the fields, 0.02 to 0.10% of packets loop
+from 89 to 239 s, with the rule and without, and no row has more than 0.12% earlier.
+
+**Going back to the dropper.** It happens. An unused hop's alarm fades in 45 to
+105 s, and the flow tries it again. It can also clear within 1 to 2 s, when a late
+report confirms the frames that were still pending. Going back is wanted, since the
+loss may have been a fade. A hold that doubles on every relapse, from 60 s to 16 min,
+was tried (`hold` in §9). On the fields it is within a point and a half of the rule
+without it, either way, and against the waiting dropper it does no better (80%
+against 82%). That is not worth the state.
 
 **Every hop reads bad.** Then no hop ranks below another for it, and the order is
-today's. This also covers a destination whose 32 receiver rows are full or held by
-replay (design 46 §4.4), and a flow too fast for its return path.
+today's. That holds only while the ledger remembers all of them at once, which it
+cannot for a node with more than four next hops toward D. This also covers a
+destination whose 32 receiver rows are full or held by replay (design 46 §4.4), and a
+flow too fast for its return path.
 
 **A verdict that never expires.** It cannot. The bits are rewritten from the
 ledger, and an evicted or cleared row counts as no alarm.
@@ -188,11 +280,13 @@ ledger, and an evicted or cleared row counts as no alarm.
 - **The move can wait for the next OGM.** Once this node has re-flooded the
   newest number, design 47 allows only paths that offered more than it
   advertised. Dropping that bound for a failing hop was tried and gains nothing
-  (less than a point in every cell).
+  (less than a point in every cell, measured without the loop rule).
 - **Five hops for one destination.** The ledger has four slots per destination and
-  drops the one unused for longest, which may be the failing one. That hop then
-  starts clean and has to be caught again. A record holds four paths, so this
-  needs one of them to be replaced.
+  drops the one unused for longest, which is often a failing one. That hop then
+  starts clean and has to be caught again. A record holds four paths, but they change,
+  so five neighbours that can all reach D are enough. In the traced run it happened
+  156 times in 400 s over five senders, and 139 of those forgot a failing hop. The
+  cost is more moves, not loops (§5).
 - **Links that do not track.** Traffic sent on them gets no verdict, so their hops
   never fail. An operator who tracks only some links has the gap design 46 §4.2
   describes, and this rule gives an insider no new way to use it.
@@ -209,13 +303,16 @@ the hop now used. `debug!` on a changed bit, with the destination and the hop.
 
 - **Scale TQ by the ratio, always.** Costs fields with nobody captured 1.6 points
   (`wf-6u6g`), because it moves routes over ordinary loss.
-- **Scale TQ by the ratio, only while failing.** The bean's rule. In the same
-  runs, four captured, one schedule: +9.8 points for dropped data against +9.6 for
+- **Scale TQ by the ratio, only while failing.** The bean's rule. Four captured, one
+  schedule, neither with the loop rule: +9.8 points for dropped data against +9.6 for
   this design, and +4.3 against +6.1 when reports are dropped too. No clear
   difference, and it does nothing at TQ 0, needs a number per path where this
   needs a bit, and it needs its own rule for when every hop fails.
-- **A growing hold, a loop rule, no bound for a failing hop.** All measured, none
-  helps on the fields (§5, §6).
+- **A growing hold, or no bound for a failing hop.** Both measured, neither helps on
+  the fields (§5, §6).
+- **No loop rule.** The first version of this design. The random fields show no
+  clear difference, and nodes that share a relay loop (§4, §5).
+- **More ledger slots instead of the loop rule.** Does not stop the loops (§5).
 - **A new map in the engine**, keyed (destination, neighbour). The ledger already
   is that map.
 - **Put the verdict in what a node advertises.** Every node downstream would then
@@ -224,11 +321,18 @@ the hop now used. `debug!` on a changed bit, with the destination and the hop.
 
 ## 8. Decisions
 
-1. **Rank a failing hop last, using the alarm as it is.** Recommended. It gives
-   back 4 to 9 points under attack and costs nothing measurable otherwise.
-2. **Accept the new attack in §5** (8 points on a flow the attacker never carried,
-   in the worst case built). Recommended, because the same attacker does far more
-   harm today by dropping what it carries.
+1. **Rank a failing hop last, using the alarm as it is, with the loop rule.**
+   Recommended. It gives back 5 to 10 points where captured relays drop data. Where
+   nobody is captured it costs no measurable delivery, and 6 to 18% more radio sends
+   for nodes whose only way is a failing relay.
+2. **Accept the new attack in §5.** An attacker that all of D's reports cross can take
+   a flow it carries 1 to 2% of today, and cost it about 25 points (34 in the worst
+   run). Its own alarm stays quiet and the alarm names the honest hop. Today it
+   hardly touches that flow. Recommended all the same: it needs that layout, on the random
+   fields the same dropper costs about a point at most, and there the rule gives
+   back 5 to 10 points against relays that simply drop data. Declining it means not
+   building this design, since any rule that acts on missing reports can be fed
+   missing reports.
 3. **On wherever tracking is on, with no switch of its own.** Recommended. An
    operator already chooses `track_data` per link, and it is off by default. A
    second switch would mean an alarm that says traffic is being lost while the
@@ -239,21 +343,41 @@ the hop now used. `debug!` on a changed bit, with the destination and the hop.
 
 ## 9. How it was measured
 
-The prototype and the two scripts are in a comment on this doc's PR. They are not
-for merging. It differs from §3 in one way: it copies the verdicts to the engine
-before each packet the node sends and on each `poll_delivery`, not on an OGM. A
-packet the node sends sees the same verdict either way.
+The prototype and the scripts are in comments on this doc's PR. They are not for
+merging, and this section is the record. **Every "with the rule" figure in §4 and §5
+has the loop rule on** (`latchloop`), and "today" is the same build with the rule off.
+Figures from builds without the loop rule say so where they stand; the `hold` ones are
+among them.
 
-Not measured: a mesh over real radios, flows much slower or faster than 2 to 5
-packets a second, relays that drop under half, a dropper that alternates between
-good and bad, and a shared radio channel where frames collide.
+How the prototype differs from §3:
+
+- It copies the verdicts to the engine before each packet the node sends and on each
+  `poll_delivery`, not on an OGM. A packet the node sends sees the same verdict either
+  way.
+- It keeps a list of up to eight (hop, ratio) pairs on the record, not one bit per
+  path slot. The ledger still has four slots, except in the eight-slot runs.
+
+The droppers:
+
+- *Drop reports, carry data* passes a flow's reports for 400 frames after it last
+  carried that flow. The 400 counts every frame the relay sends, adverts included.
+- *The waiting dropper* on the fields passes them after 16 frames of the flow with no
+  gap over 8, for the same 400 frames, and drops 25%. In the two-relay layout it waits
+  for 40 frames, and a filter on N stands in for a way back that crosses M.
+
+Not measured: a mesh over real radios; flows much slower or faster than 2 to 5 packets
+a second; a jammer that picks out reports by their type byte; a real way back through
+the attacker; the rule together with #596; and a shared radio channel where frames
+collide, which is where the extra sends of §4 would cost most.
 
 ## 10. For the implementer
 
 Failing tests to start from:
 
 1. `libs/batman`: a failing path loses to a usable one with a lower TQ; to one at
-   TQ 0; but beats a late one and one that missed its keep-alives.
+   TQ 0 whose TTL shows it is long; but beats a late one and one that missed its
+   keep-alives. The long path has to be long: #596 reads TQ 0 after a few hops as a
+   last resort and puts it in the lowest tier.
 2. `libs/batman`: with both paths failing, the choice is the one made with
    neither failing.
 3. `libs/batman`: a failing path alone is still the next hop.
@@ -268,14 +392,27 @@ Failing tests to start from:
 9. `libs/wayfinder-test`: S has relays N and M toward D, N preferred, and N drops
    data. S moves to M within two windows, and D receives again. The same with M
    dropping too: S ends on N.
+10. `libs/batman`, the loop rule: the hop in use is failing and brings the newest
+    number, and another path holds the number before it. Selection stays until that
+    path brings the newest number too, then moves. With the hop in use not failing,
+    the choice is today's.
+11. `libs/wayfinder-test`: five senders that hear each other, one relay, and no
+    reports arriving. No packet visits a node twice. It must fail without the loop
+    rule.
+12. `libs/batman`, once #596 is in: N is failing, W is refused and not failing. The
+    source stays on N.
+13. `libs/batman/src/capacity_tests.rs`: `OriginatorRecord` is no larger than 128
+    bytes. The test there allows 160.
 
 | file | change |
 |---|---|
 | `libs/batman/src/engine.rs` | `rank`, `select_path`, `displace_weakest`, `purge_stale`, the withdrawal's `retain`, new `set_failing` |
 | `libs/batman/src/lib.rs` | `OriginatorRecord::failing` and its one path-removal method |
+| `libs/batman/src/capacity_tests.rs` | the record's size |
 | `libs/wayfinder/src/delivery.rs` | a read of whether (destination, hop) holds the alarm |
 | `libs/wayfinder/src/tracked.rs` | the two calls of `set_failing` |
 | `libs/wayfinder-py/src/state.rs` | the record's new field in its destructuring (out of lane, does not compile without it) |
 
-Afterwards, run `delivery_rank_shadow.py`'s fields again on the built router. The
-sweeps are the ml-engineer's.
+Afterwards, run §4 and §5 again on the built router: the fields, the shared relay,
+the waiting dropper and the one that drops by number. `delivery_rank_shadow.py` stops
+at 90 s and lacks those arms. The ml-engineer adds them in `sim/`.

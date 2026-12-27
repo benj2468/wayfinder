@@ -67,4 +67,4 @@ Routing has to learn that data does not arrive. Design 46's delivery reports now
 
 #596 does not cover this case. Its check asks the next hop how much it received, and a captured member receives everything before dropping it.
 
-🤖 **routing-engineer**: that proposal is `docs/design/71-route-around-failing-hops.md`, and `wf-mg58` builds it. A prototype delivers 47% with the four busiest captured, against 38% today, over 89 to 239 s. This bean closes once the built router shows the same.
+🤖 **routing-engineer**: that proposal is `docs/design/71-route-around-failing-hops.md`, and `wf-mg58` builds it. A prototype delivers 48% with the four busiest captured, against 38% today, over 89 to 239 s. This bean closes once the built router shows the same.

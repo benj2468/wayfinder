@@ -48,4 +48,4 @@ The prototype kept a factor per next hop on the originator record, applied it to
 
 ## Summary of Changes
 
-`docs/design/71-route-around-failing-hops.md` is the proposal. It ranks a next hop last while its `DataNotDelivered` alarm is up, instead of scaling its TQ, and answers each point above with a measurement. Nothing is built: `wf-mg58` is the implementation, and `wf-an5z` stays open until it is measured.
+`docs/design/71-route-around-failing-hops.md` is the proposal. It ranks a next hop last while its `DataNotDelivered` alarm is up, instead of scaling its TQ, with a rule that keeps nodes sharing a failing relay from looping, and answers each point above with a measurement. Nothing is built: `wf-mg58` is the implementation, and `wf-an5z` stays open until it is measured.
