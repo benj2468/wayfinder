@@ -6372,30 +6372,81 @@ mod tests {
         assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)));
     }
 
-    /// What a refused neighbour's new advert is passed on with is not the TQ of
-    /// a route learned from an older one. Three nodes that all refuse their one
-    /// relay could otherwise hand that TQ round, each time under a new number,
-    /// and send their data round with it.
-    #[test]
-    fn a_refused_neighbours_advert_is_passed_on_at_zero() {
+    /// An engine that uses neighbour 3's route to originator 4, and refuses
+    /// neighbour 2. The number both last brought is 1.
+    fn engine_refusing_2_for_3() -> BatmanEngine<4> {
         let now = core::time::Duration::ZERO;
         let mut engine = proving_engine();
         engine.configure_interface_ogm(0, I_MIN, I_MAX, now);
-        for via in [2, 3] {
+        for via in [2, 3, 5] {
             engine.note_proven(now, mac(via), 0);
         }
-        feed(&mut engine, 0, &ogm_via(4, 3, 1, 200));
         engine.note_refused(now, mac(2), true);
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 200));
+        feed(&mut engine, 0, &ogm_via(4, 2, 1, 255));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)));
+        engine
+    }
 
+    /// A wormhole is faster than the honest way, so its copy of each number
+    /// comes first. Passing that on as worthless would tell the neighbours that
+    /// this node has no way there, and send them back to the wormhole. The
+    /// number goes out once, when the honest copy comes.
+    #[test]
+    fn a_refused_neighbours_copy_does_not_stand_in_for_a_better_one() {
+        let mut engine = engine_refusing_2_for_3();
+        for seqno in 2..10 {
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 2, seqno, 255)),
+                None
+            );
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 3, seqno, 200)),
+                Some((Some(mac(3)), 190))
+            );
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 5, seqno, 200)),
+                None,
+                "each number goes out once"
+            );
+        }
+    }
+
+    /// If the better copy does not come for three numbers, the route in use may
+    /// lead back here. Three nodes that all refuse their one relay could hand
+    /// its TQ round, each time under a new number, and send their data round
+    /// with it. So the next one is passed on, at TQ 0 and not at the TQ of a
+    /// route learned from an older number.
+    #[test]
+    fn a_refused_neighbours_copy_is_passed_on_at_zero_if_no_better_one_comes() {
+        let mut engine = engine_refusing_2_for_3();
+        for seqno in 2..5 {
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 2, seqno, 255)),
+                None
+            );
+        }
         assert_eq!(
-            reflood_claim(&mut engine, 0, &ogm_via(4, 2, 2, 255)),
+            reflood_claim(&mut engine, 0, &ogm_via(4, 2, 5, 255)),
             Some((Some(mac(3)), 0))
         );
-        // Its own copy of the new number is worth what it says.
-        assert_eq!(
-            reflood_claim(&mut engine, 0, &ogm_via(4, 3, 3, 200)),
-            Some((Some(mac(3)), 190))
-        );
+    }
+
+    /// A wormhole delivers every advert, so an honest path that lost two is late
+    /// beside it. That is no reason to go back to it while the honest neighbour
+    /// is there. It is one once that neighbour has fallen silent.
+    #[test]
+    fn a_refused_neighbour_makes_only_a_silent_one_late() {
+        for (alive, expected) in [(true, 3), (false, 2)] {
+            let mut engine = engine_refusing_2_for_3();
+            feed(&mut engine, 10, &ogm_via(4, 2, 2, 255));
+            if alive {
+                feed(&mut engine, 18, &ogm_via(3, 3, 1, 255));
+            }
+            feed(&mut engine, 20, &ogm_via(4, 2, 3, 255));
+            let now = core::time::Duration::from_secs(20);
+            assert_eq!(engine.next_hop(now, mac(4)), Some(mac(expected)));
+        }
     }
 
     /// Four refused neighbours fill the record. They must not keep out one that

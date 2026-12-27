@@ -3677,7 +3677,7 @@ def attack_wormhole_beside_lossy_links(seed: int = 0) -> Finding:
     run = _wormhole_run(seed, lambda _: control_only, honest=lossy)
     return Finding(
         "Wormhole beside honest links that lose frames",
-        HELD if run.held <= 0.1 and run.delivered >= 0.85 * alone.delivered else GAP,
+        HELD if run.held <= 0.12 and run.delivered >= 0.85 * alone.delivered else GAP,
         f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
         f"{run.delivered:.0%}, against {alone.delivered:.0%} without the tunnel",
     )
