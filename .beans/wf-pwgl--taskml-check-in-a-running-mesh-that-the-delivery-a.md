@@ -19,8 +19,8 @@ To do: let the model choose next hops in a running mesh, with the hook on `agent
 
 ## Summary of Changes
 
-- Measured with code that stays on the branch `agent/ml/steering-delivery` (`dbee148e`), not on `main`: it needs a router hook that no node uses. The tables are in `ml/README.md`, "The delivery reports in a running mesh".
+- Measured with code that stays on the branch `agent/ml/steering-delivery` (`40284ec3`), not on `main`: it needs a router hook that no node uses. The tables are in `ml/README.md`, "The delivery reports in a running mesh".
 - The two columns raise live delivery against a selective forwarder by 7.9 and 7.4 points (two pairs of models, 40 fields each), and by 2.6 against a grayhole.
-- The rule that lowers only a failing hop does at least as well against both, without a model. So no learned next-hop model is needed for this, and none is proposed.
+- The rule that lowers only a failing hop gets that gain without a model. The hook steers more rows for the model than for the rule, so both were also run on the same rows against a selective forwarder: the model is behind by 2.1 to 3.6 points, resolved in three of four comparisons. Against a grayhole the two are level, not checked on the same rows. So no learned next-hop model is needed for this, and none is proposed.
 - On honest fields the model gains about 0.6 points, with or without the columns; the rule costs 0.2 to 0.5.
-- Most traffic stays off the insider for the 220 s after it turns: under the model with the columns its share is level at 20 to 21% in one run, and rises from 20 to 24% in the other (the router: about 30%).
+- Most traffic stays off the insider for the 220 s after it turns: under the model with the columns its share is level at 20 to 21% in one run, and rises from 20 to 24% in the other (the router: about 30%). Single flows do go back: 81 to 88% of exits of 5 s or more end in a return, under every policy.
