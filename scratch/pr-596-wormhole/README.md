@@ -51,3 +51,8 @@ Scratch scripts, not for merging. Run from this directory after
 - `lp32.py <checkout> <runs> <processes>`: nodes on one relay, adverts 0.2 to
   32 s apart, two outages at random times, no attacker. Longest stretch of
   looped data.
+
+## Merge with `main`, `bfaf40a5`
+
+- `jam.py <checkout> <seeds> <first seed>`: how long after a reactive jam ends
+  the victim learns a revocation, over many seeds.
