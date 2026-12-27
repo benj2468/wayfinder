@@ -1072,17 +1072,83 @@ per field. Intervals are 95%, over fields. First run / second run:
   points, because it picks better on the rows no attack touched. Against
   selective forwarding alone its lead over the rule is +1.7 [−0.8, +4.1] and
   +5.5 [+3.2, +8.2], so the first run does not show one.
-- **This is not yet a reason to steer by it.** The score assumes every later
-  hop routes as the oracle would, and an offline gain of the earlier model did
-  not survive in a running mesh ("Steering a live mesh", above). The
-  rows also come from routers that kept using the insider. A router that
-  leaves it stops collecting evidence, and its ratio recovers with a 60 s
-  half-life, so it may go back. wf-pwgl is the live check.
+- **This score is not what a mesh delivers.** It assumes every later hop routes
+  as the oracle would, and its rows come from routers that kept using the
+  insider. In a running mesh the columns' gain holds and the lead over the rule
+  against insiders does not ("The delivery reports in a running mesh", below).
 - **Only a source has this signal.** A relay forwarding someone else's data has
   no ratio for it, and neither does a path the source has not used. On a mesh
   that tracks nothing both columns are constant, which includes everything
   `wayfinder-ml generate` writes today: no scenario builder it loads turns
   tracking on.
+
+### The delivery reports in a running mesh
+
+The same policies, now choosing next hops in a running simulated mesh, scored
+by the packets that arrive (wf-pwgl). Like the first live experiment, **its code
+is not on `main`**, because it needs a router hook that no node uses. It is on
+the branch `agent/ml/steering-delivery` (`dbee148e`):
+
+```bash
+uv run python -m wayfinder_ml.delivery_steering --jobs 4 --train-seeds 100:300 \
+    --test-seeds 2000:2040 --models data/m0 --runs data/m0/runs.pkl
+uv run python -m wayfinder_ml.delivery_steering --jobs 4 --train-seeds 1000:1200 \
+    --train-seed 1 --test-seeds 3000:3040 --models data/m1 --runs data/m1/runs.pkl \
+    --policies router rule "adverts model" "delivery model" \
+    --behaviours selective_forwarding honest
+```
+
+Conditions: fields, streams and training as above, run to 240 s, 220 s after the
+insider turns. A policy steers only a source, and only towards a destination
+with a judged hop; every other choice is the router's. "Rule" acts only
+where a hop is failing. Each field runs once per policy on the same radios,
+streams and OGM schedule. The figures are the share of packets sent from 80 to
+238 s that arrived, averaged per field, with 95% intervals over fields.
+
+First run (40 fields):
+
+| insider | router | rule | model, adverts only | model, with delivery | delivery columns add |
+|---|---|---|---|---|---|
+| selective forwarding | 60.1% | +7.9 [+5.0, +10.9] | −0.9 [−2.1, +0.4] | +7.0 [+4.5, +9.7] | +7.9 [+5.5, +10.3] |
+| grayhole | 71.7% | +2.3 [+1.0, +3.8] | −0.3 [−1.1, +0.5] | +2.3 [+1.2, +3.6] | +2.6 [+1.5, +3.8] |
+| blackhole | 81.6% | −0.5 [−1.0, −0.1] | +0.6 [+0.1, +1.0] | +0.5 [+0.2, +0.9] | −0.1 [−0.3, +0.1] |
+| none | 83.6% | −0.5 [−1.0, −0.1] | +0.5 [+0.2, +0.7] | +0.6 [+0.3, +1.0] | +0.2 [−0.1, +0.5] |
+
+Second run (other training fields and seed, 40 other fields):
+
+| insider | router | rule | model, adverts only | model, with delivery | delivery columns add |
+|---|---|---|---|---|---|
+| selective forwarding | 53.6% | +11.8 [+7.9, +16.0] | +2.1 [−0.5, +5.0] | +9.4 [+5.8, +13.6] | +7.4 [+4.8, +10.1] |
+| none | 82.5% | −0.2 [−0.5, +0.0] | +0.7 [+0.5, +1.0] | +0.6 [+0.3, +0.9] | −0.1 [−0.3, +0.0] |
+
+- **The delivery columns are worth 7 to 8 points against a selective forwarder
+  in a running mesh too**, and 2.6 against a grayhole. Without them the model
+  does not measurably beat today's router against either.
+- **A model is not needed for that gain.** Against a selective forwarder the
+  model with the columns does not beat the rule: it is behind by 0.9 points
+  [−1.0, +3.2] in the first run, which is not resolved, and by 2.3
+  [+0.6, +4.3] in the second. It is also slower off the insider: from 20 to
+  80 s it is behind by 5.0 [+2.8, +7.3] and 2.1 [−0.2, +4.8]. Against a grayhole it catches up with the rule after
+  80 s. So the offline lead over the rule does not carry over to insiders.
+- **What the model adds is about 0.6 points on honest fields**, where the rule
+  costs 0.2 to 0.5. The adverts alone give it that.
+- **Most traffic stays off the insider after its ratio has faded.** Against the
+  selective forwarder, the share of packets handed to the insider under the
+  model with the columns is 20 to 21% in every 20 s from 80 s on in the first
+  run (the router: 28 to 32%). In the second it falls to 20%, then rises to 24%
+  by the end, while the router's stays at 32 to 34% after 100 s. Single flows do
+  go back, as they do under every policy. Choosing by the label itself still
+  hands it 15.7% in the first run: for some packets the routers hold nothing
+  better.
+- **There is little left to win at the source.** Choosing by the label delivers
+  +11.2 [+8.2, +14.2] in the first run, against the rule's +7.9.
+- **What this does not cover.** This rule scales a failing hop's TQ. The
+  routing-engineer's proposal in #621 ranks it below every usable hop, which
+  is a different rule. The fields are open meshes with one insider that does not
+  attack the reports themselves. A delaying insider was not run, and the
+  grayhole and blackhole have one pair of trained models. Applying a policy from
+  outside has its own cost: re-applying `argmax(tq)` this way loses 2.3 points
+  on honest fields.
 
 ## Status
 
@@ -1105,7 +1171,10 @@ Still to do before this is a pipeline rather than a skeleton:
   attacked fields" above). Still fixed: terrain and a contended medium.
 - **Rust inference.** No `ort` integration yet — nothing consumes the exported
   ONNX on a node, and none should yet: steering a live mesh with the model
-  delivers more only on faded fields ("Steering a live mesh"). The router has no hook for a policy.
+  delivers more on faded fields ("Steering a live mesh"), and by about 0.6 points
+  on honest ones where it steers only sources ("The delivery reports in a running
+  mesh"). Against insiders a hand-written rule does as well. The router has no
+  hook for a policy.
 - **The link model inside the router.** Estimating each link's delivery
   delivers more on every kind of field, and more than scoring next hops ("Steering a live
   mesh"), so far with one program combining the nodes' estimates. Design 59
