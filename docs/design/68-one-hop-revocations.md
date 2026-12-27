@@ -91,8 +91,9 @@ would be believed.
 
 A node reads the hash only from an OGM that verified and names its link source as
 its originator. One no newer than the last read from that neighbour may say that the
-two differ, but not that they agree: it is either a recording or the first OGM after a restart, which
-counts from 1 again. It compares
+two differ, but not that they agree, and that the neighbour has room, but not that it
+is full: it is either a recording or the first OGM after a restart, which counts from 1
+again. It compares
 the hash with its own set's hash for the same `seqno`, after taking in any records
 that OGM carried. For each neighbour and link it keeps one row: whether they
 **agree**, the neighbour's `full` bit, the last `seqno`, and a retry time. When
@@ -350,8 +351,10 @@ costs a node that lacks the certificate is in §5.
   it, a link spends at most one in 8 of its settled OGMs that way, each with up to 4 records of 100 B:
   one in 160 s, or in 17 min on LoRa. It cannot use up what an honest neighbour needs, because
   that neighbour hears the repairs the replays start. A replayed OGM that agrees
-  cannot hide a neighbour that restarted without its list, because that neighbour's own OGMs still say
-  that it differs. An outsider can
+  or says `full` cannot hide a neighbour that restarted without its list, because that neighbour's
+  own OGMs still say that it differs and has room. A replayed OGM from before a neighbour's list filled
+  up can start a repair that makes it drop a record. That gives an outsider nothing new: it can already
+  attach recorded revocations to a replayed OGM and send them to that neighbour itself. An outsider can
   still cut the unsigned records out by overpowering a frame, as today. The
   neighbour's next hash then shows they are missing, and they are sent again.
 - **A captured member** can claim to differ for ever. That costs each neighbour

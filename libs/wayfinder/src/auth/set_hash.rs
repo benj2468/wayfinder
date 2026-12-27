@@ -177,8 +177,10 @@ impl<const N: usize> HashRows<N> {
                 row.since = now;
             }
             row.agrees = heard.agrees;
+            // Likewise, one no newer may say that there is room, not that
+            // there is none.
+            row.full = heard.full && (newer || row.full);
             if newer {
-                row.full = heard.full;
                 row.seqno = heard.seqno;
                 row.expires = expires;
             }
@@ -939,6 +941,30 @@ mod tests {
         says(&mut a, 3, 0, 1000, Says::Same);
         assert_eq!(carried(&mut a), []);
         says(&mut a, 3, 0, 1, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+    }
+
+    /// The same with an earlier OGM that said its list was full: the restarted
+    /// neighbour's own OGMs say that there is room.
+    #[test]
+    fn a_neighbor_that_restarted_after_a_full_list_is_repaired_at_once() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 1000, Says::Same);
+        says(&mut a, 3, 0, 1001, Says::Full);
+        assert_eq!(carried(&mut a), [], "setup: it has no room");
+        says(&mut a, 3, 0, 1, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+    }
+
+    /// A recorded OGM must not keep a repair from starting either.
+    #[test]
+    fn an_ogm_no_newer_than_the_last_cannot_say_that_the_list_is_full() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 5, Says::Same);
+        says(&mut a, 3, 0, 6, Says::Nothing);
+        says(&mut a, 3, 0, 4, Says::Full);
         assert_eq!(carried(&mut a), [9]);
     }
 
