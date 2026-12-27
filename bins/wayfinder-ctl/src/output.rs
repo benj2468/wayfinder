@@ -526,7 +526,8 @@ pub fn node_metrics(v: &NodeMetrics, fmt: OutputFormat) -> anyhow::Result<String
              seqno_resyncs: {}\nogm_refloods_suppressed: {}\n\
              ogm_echoes_dropped: {}\nogm_tails_malformed: {}\n\
              broadcast_dedup_evictions: {}\nbroadcast_seqno_refusals: {}\n\
-             proofs_swept: {}\nstaging_drops: {}",
+             proofs_swept: {}\nstaging_drops: {}\n\
+             revocation_mismatch_neighbors: {}\nrevocation_repairs: {}",
             v.uptime_secs,
             v.neighbor_count,
             v.unverified_neighbor_count,
@@ -555,6 +556,8 @@ pub fn node_metrics(v: &NodeMetrics, fmt: OutputFormat) -> anyhow::Result<String
             v.broadcast_seqno_refusals,
             v.proofs_swept,
             v.staging_drops,
+            v.revocation_mismatch_neighbors,
+            v.revocation_repairs,
         )
     })
 }

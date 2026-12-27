@@ -2553,6 +2553,24 @@ message NodeMetrics {
   // because one buffer serves every link.  Always zero on a host, whose buffer
   // grows.  Counted since the node started; saturates.
   uint32 staging_drops = 29;
+
+  // Direct neighbours whose set of revocations has differed from this node's
+  // for ten minutes or longer.  One of the two lacks a revocation, so it may
+  // still accept a revoked member; the hash they compare does not say which.
+  // The node's debug log names the neighbour each time it sends it the set.
+  //
+  // Normally zero: a revocation reaches a neighbour in seconds.  It stays
+  // nonzero for a neighbour whose table holds fewer revocations than this
+  // node's, and for a board without a clock that keeps an expired one.  Zero
+  // when authentication is off.
+  uint32 revocation_mismatch_neighbors = 30;
+
+  // How many times this node has sent its whole set of revocations again,
+  // because a neighbour still differed after the first sends.  A few after a
+  // revocation are ordinary repair of lost frames.  Counted since the node
+  // started; saturates.  Not a rate, since repairs are at least seconds and up
+  // to an hour apart, so a smoothed rate would read zero at nearly every poll.
+  uint32 revocation_repairs = 31;
 }
 
 // Marker payload indicating the router would flood a packet out of every
