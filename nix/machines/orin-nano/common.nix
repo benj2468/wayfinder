@@ -4,7 +4,7 @@
 # Two configurations consume this — `installer.nix` (the live USB image) and
 # `system.nix` (what lands on the NVMe). Anything that depends on how the disk
 # is treated belongs in one of those, not here.
-{ ... }: {
+{ lib, ... }: {
   imports = [
     ../../modules/wayfinder.nix
   ];
@@ -71,6 +71,22 @@
     majorVersion = "7";
     firmware.optee.supplicant.enable = false;
   };
+
+  # `local_egress.wireguard` needs the kernel's WireGuard, and nothing that
+  # builds this kernel turns it on: not the arm64 `defconfig`, not nixpkgs'
+  # common config, and not jetpack-nixos, which also sets `autoModules = false`,
+  # so an option nobody names stays off. The kernel loads the module by itself
+  # the first time a WireGuard interface is created.
+  #
+  # Here rather than in `system.nix` so that the installer and the system it
+  # installs keep sharing one kernel build.
+  boot.kernelPatches = [
+    {
+      name = "wireguard";
+      patch = null;
+      structuredExtraConfig.WIREGUARD = lib.kernel.module;
+    }
+  ];
 
   system.stateVersion = "26.05";
   nixpkgs = {
