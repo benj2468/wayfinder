@@ -114,7 +114,14 @@ What changes from design 27:
 ### 3.4 Multicast later: a key per group
 
 Hop by hop, a relay outside the group can read the group's traffic. Closing that takes a key per
-group, with the auth provider deciding who is in it. That is a later design of its own (wf-mc5e).
+group, which is a later design of its own (wf-mc5e).[^group-keys]
+
+[^group-keys]: The likely starting point, agreed with Ben: a node joins by itself, with a signed
+    announcement. Each sender then gives it the sender's group key, encrypted to the key in the
+    node's certificate, so a relay that has not joined cannot read the group. A dishonest member can
+    still join, but only under its own name. For groups that must be private, the auth provider
+    keeps a list of who may join; other groups need no setup there. The cost is one key message from
+    each sender to each member.
 
 ### 3.5 Routing messages stay readable
 

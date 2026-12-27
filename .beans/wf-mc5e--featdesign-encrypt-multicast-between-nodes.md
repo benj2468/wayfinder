@@ -15,4 +15,4 @@ blocked_by:
 
 🤖 Ben, reviewing design 70 (2026-12-27): "I would like to support some form of encrypted multicast." Design 70 encrypts it hop by hop, so relays outside the group can still read it. This bean closes that.
 
-The auth provider decides who is in a group (Ben agreed, 2026-12-27). How the keys work is open, for this bean's own design, with airtime first.
+Start from the footnote in design 70 §3.4 (Ben agreed, 2026-12-27): nodes join themselves, and the auth provider lists members only for groups that must be private. The rest is for this bean's own design, with airtime first.
