@@ -1,0 +1,73 @@
+peers after 4s
+--- a
+4: wf0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1331 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000
+    link/none  promiscuity 0  allmulti 0 minmtu 0 maxmtu 2147483552 
+    wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 65536 tso_max_segs 65535 gro_max_size 65536 
+    alias wayfinder tunnel
+4: wf0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1331 qdisc noqueue state UNKNOWN group default qlen 1000
+    inet6 fd21:a70d:469e:8da0:7155:1a3a:30c9:785e/128 scope global nodad 
+       valid_lft forever preferred_lft forever
+fd21:a70d:469e:8da0:7155:1a3a:30c9:785e proto kernel metric 256 pref medium
+fd21:a70d:469e::/48 proto static metric 1024 pref medium
+fe80::6049:88ff:fea2:a924 dev wayfinder0 lladdr 62:49:88:a2:a9:24 PERMANENT 
+fe80::88dc:11ff:fe47:48bf dev wayfinder0 lladdr 8a:dc:11:47:48:bf PERMANENT 
+interface: wf0
+  public key: Ww2qPeAtj1AYBVCSNSk9A0aNh1tt8rS33DNzUVHBpig=
+  private key: (hidden)
+  listening port: 51820
+
+peer: mLibL/hXMt7sZdC+r9kqM57pGORdC0EfSb4Df7vwlEc=
+  endpoint: [fe80::6049:88ff:fea2:a924%wayfinder0]:51820
+  allowed ips: fd21:a70d:469e:2461:8963:e4d8:ae6a:fa52/128
+
+peer: WeD+IOQVxBKNERTNJgztdg0xtVy0excmcHPhHTnINSc=
+  endpoint: [fe80::88dc:11ff:fe47:48bf%wayfinder0]:51820
+  allowed ips: fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9/128
+--- b
+4: wf0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1331 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000
+    link/none  promiscuity 0  allmulti 0 minmtu 0 maxmtu 2147483552 
+    wireguard addrgenmode none numtxqueues 1 numrxqueues 1 gso_max_size 65536 gso_max_segs 65535 tso_max_size 65536 tso_max_segs 65535 gro_max_size 65536 
+    alias wayfinder tunnel
+4: wf0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1331 qdisc noqueue state UNKNOWN group default qlen 1000
+    inet6 fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9/128 scope global nodad 
+       valid_lft forever preferred_lft forever
+fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9 proto kernel metric 256 pref medium
+fd21:a70d:469e::/48 proto static metric 1024 pref medium
+fe80::890:ff:feef:41e7 dev wayfinder0 lladdr 0a:90:00:ef:41:e7 PERMANENT 
+fe80::6049:88ff:fea2:a924 dev wayfinder0 lladdr 62:49:88:a2:a9:24 PERMANENT 
+interface: wf0
+  public key: WeD+IOQVxBKNERTNJgztdg0xtVy0excmcHPhHTnINSc=
+  private key: (hidden)
+  listening port: 51820
+
+peer: mLibL/hXMt7sZdC+r9kqM57pGORdC0EfSb4Df7vwlEc=
+  endpoint: [fe80::6049:88ff:fea2:a924%wayfinder0]:51820
+  allowed ips: fd21:a70d:469e:2461:8963:e4d8:ae6a:fa52/128
+
+peer: Ww2qPeAtj1AYBVCSNSk9A0aNh1tt8rS33DNzUVHBpig=
+  endpoint: [fe80::890:ff:feef:41e7%wayfinder0]:51820
+  allowed ips: fd21:a70d:469e:8da0:7155:1a3a:30c9:785e/128
+3 packets transmitted, 3 received, 0% packet loss, time 606ms
+rtt min/avg/max/mdev = 46.215/71.254/118.734/33.589 ms
+-- a
+mLibL/hXMt7sZdC+r9kqM57pGORdC0EfSb4Df7vwlEc=	fd21:a70d:469e:2461:8963:e4d8:ae6a:fa52/128
+WeD+IOQVxBKNERTNJgztdg0xtVy0excmcHPhHTnINSc=	fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9/128
+fe80::6049:88ff:fea2:a924 dev wayfinder0 lladdr 62:49:88:a2:a9:24 PERMANENT 
+fe80::88dc:11ff:fe47:48bf dev wayfinder0 lladdr 8a:dc:11:47:48:bf PERMANENT 
+-- b
+mLibL/hXMt7sZdC+r9kqM57pGORdC0EfSb4Df7vwlEc=	fd21:a70d:469e:2461:8963:e4d8:ae6a:fa52/128
+Ww2qPeAtj1AYBVCSNSk9A0aNh1tt8rS33DNzUVHBpig=	fd21:a70d:469e:8da0:7155:1a3a:30c9:785e/128
+fe80::890:ff:feef:41e7 dev wayfinder0 lladdr 0a:90:00:ef:41:e7 PERMANENT 
+fe80::6049:88ff:fea2:a924 dev wayfinder0 lladdr 62:49:88:a2:a9:24 PERMANENT 
+revoked 8a:dc:11:47:48:bf
+B gone from A after 1s
+mLibL/hXMt7sZdC+r9kqM57pGORdC0EfSb4Df7vwlEc=	fd21:a70d:469e:2461:8963:e4d8:ae6a:fa52/128
+PING fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9 (fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9) 56 data bytes
+From fd21:a70d:469e:8da0:7155:1a3a:30c9:785e icmp_seq=1 Destination unreachable: Address unreachable
+ping: sendmsg: Required key not available
+From fd21:a70d:469e:8da0:7155:1a3a:30c9:785e icmp_seq=2 Destination unreachable: Address unreachable
+ping: sendmsg: Required key not available
+
+--- fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9 ping statistics ---
+2 packets transmitted, 0 received, +2 errors, 100% packet loss, time 1036ms
+

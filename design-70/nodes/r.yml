@@ -1,0 +1,8 @@
+local_egress: {type: Tap, device_name: wayfinder0}
+server: {type: Tls, addr: "127.0.0.1:7700"}
+require_time_sync: false
+auth: {seed_path: /mnt/n/r.seed}
+links:
+  - {type: RawL2, interface: era, ethertype: 0xfafa}
+  - {type: RawL2, interface: erb, ethertype: 0xfafa}
+provider: {root_seed_path: /mnt/n/root.seed, mesh_id: 7, cert_ttl_secs: 31536000, state_path: /run/ca.json}

@@ -1,0 +1,45 @@
+peers after 5s
+3 packets transmitted, 3 received, 0% packet loss, time 636ms
+rtt min/avg/max/mdev = 148.693/233.230/342.989/81.301 ms, pipe 2
+3 packets transmitted, 3 received, 0% packet loss, time 606ms
+rtt min/avg/max/mdev = 73.490/86.612/108.937/15.866 ms
+Sat Dec 26 23:10:27 UTC 2026
+t=19 tunnel 0 received plain 0 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     21  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     12  1;
+t=52 tunnel 0 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     23  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     14  1;
+t=81 tunnel 0 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     25  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     15  1;
+t=113 tunnel 0 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     29  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     16  1;
+t=141 tunnel 0 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     32  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     17  1;
+t=168 tunnel 2 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     34  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     18  1;
+t=195 tunnel 2 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     36  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     19  1;
+t=220 tunnel 2 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     38  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     20  1;
+t=242 tunnel 2 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     38  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     21  1;
+t=266 tunnel 2 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     40  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     22  1;
+t=289 tunnel 2 received plain 2 received  a-route-b: 62:49:88:a2:a9:24  62:49:88:a2:a9:24  245     42  1;8a:dc:11:47:48:bf  62:49:88:a2:a9:24  235     23  1;
+interface: wf0
+  public key: Ww2qPeAtj1AYBVCSNSk9A0aNh1tt8rS33DNzUVHBpig=
+  private key: (hidden)
+  listening port: 51820
+
+peer: WeD+IOQVxBKNERTNJgztdg0xtVy0excmcHPhHTnINSc=
+  endpoint: [fe80::88dc:11ff:fe47:48bf%wayfinder0]:51820
+  allowed ips: fd21:a70d:469e:9f07:1466:1eff:2ef9:bee9/128
+  latest handshake: 19 seconds ago
+  transfer: 3.60 KiB received, 3.27 KiB sent
+
+peer: mLibL/hXMt7sZdC+r9kqM57pGORdC0EfSb4Df7vwlEc=
+  endpoint: [fe80::6049:88ff:fea2:a924%wayfinder0]:51820
+  allowed ips: fd21:a70d:469e:2461:8963:e4d8:ae6a:fa52/128
+interface: wf0
+  public key: WeD+IOQVxBKNERTNJgztdg0xtVy0excmcHPhHTnINSc=
+  private key: (hidden)
+  listening port: 51820
+
+peer: Ww2qPeAtj1AYBVCSNSk9A0aNh1tt8rS33DNzUVHBpig=
+  endpoint: [fe80::890:ff:feef:41e7%wayfinder0]:51820
+  allowed ips: fd21:a70d:469e:8da0:7155:1a3a:30c9:785e/128
+  latest handshake: 20 seconds ago
+  transfer: 3.27 KiB received, 7.21 KiB sent
+
+peer: mLibL/hXMt7sZdC+r9kqM57pGORdC0EfSb4Df7vwlEc=
+  endpoint: [fe80::6049:88ff:fea2:a924%wayfinder0]:51820
+  allowed ips: fd21:a70d:469e:2461:8963:e4d8:ae6a:fa52/128

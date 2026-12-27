@@ -1,0 +1,6 @@
+local_egress: {type: Tap, device_name: wayfinder0, wireguard: {}}
+server: {type: Tls, addr: "127.0.0.1:7700"}
+require_time_sync: false
+auth: {seed_path: /mnt/n/b.seed, cert_path: /mnt/n/b.cert, trust_anchor_path: /mnt/n/anchor}
+links:
+  - {type: RawL2, interface: eb, ethertype: 0xfafa}
