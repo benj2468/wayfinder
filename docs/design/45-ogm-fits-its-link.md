@@ -451,12 +451,20 @@ OGM. Update all nodes together.
 | Mesh | Groups each | Certificates | Routes before | Routes now | BLE airtime now, extended adverts |
 | --- | --- | --- | --- | --- | --- |
 | 10 in a row | 0 | full | 99.9% | 99.9% | 0.22% |
-| 10 in a row | 1 | full | 20.0% | 99.6% | 0.18% |
-| 10 in a row | 4 | full | 0% | 99.6% | 0.18% |
-| 10 in a row | 4 | lazy | 22.3% | 98.3% | 0.15% |
+| 10 in a row | 1 | full | 20.0% | 99.2% | 0.19% |
+| 10 in a row | 4 | full | 0% | 99.8% | 0.17% |
+| 10 in a row | 4 | lazy | 22.3% | 97.9% | 0.15% |
 | 2 × 12 in range | 0 | full | 100% | 100% | 0.65% |
-| 2 × 12 in range | 4 | full | 0% | 100% | 0.51% |
-| 2 × 12 in range | 4 | lazy | 43.0% | 100% | 0.42% |
+| 2 × 12 in range | 4 | full | 0% | 100% | 0.53% |
+| 2 × 12 in range | 4 | lazy | 43.0% | 99.7% | 0.43% |
+| 2 × 12 in range, 8 key slots | 0 | full | 66% | 66% | 0.57% |
+| 2 × 12 in range, 8 key slots | 4 | full | 0% | 65% | 0.51% |
+
+The last two rows are the case design 68 §8 left open: relays that swap another node's
+certificate for its fingerprint, among nodes whose key caches are full (#594). There a
+run mostly has all its routes or none, whether or not the nodes are in groups, so what
+limits it is the cache (`wf-22cc`) and not the swap. The last row is 96 runs, the one
+above it 24.
 
 A mesh in no group sends the same bytes as before. One in groups now uses BLE for
 adverts that BLE used to refuse, and still less than one in no group. Only swapping
