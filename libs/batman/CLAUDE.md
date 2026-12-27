@@ -127,10 +127,10 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    is clamped to that path's, and with no next hop nothing is sent. At TQ 0 the
    TTL is clamped the same way (`cap_ttl`), and nothing is sent if that leaves
    none; above 0 it must stay the copy's, or an originator misses its echo. A
-   copy from a refused neighbour does not count as the first while a better route
-   is in use, unless no other came for `SINK_AFTER_OGMS` numbers; it then goes out
-   at TQ 0. Naming the
-   copy's sender looped two nodes across a one-way link (#120,
+   copy from a refused neighbour, or one that says the route was given up (TQ 0
+   after few hops), does not count as the first while a better route is in use,
+   unless no other came for `SINK_AFTER_OGMS` numbers; it then goes out at TQ 0.
+   Naming the copy's sender looped two nodes across a one-way link (#120,
    `docs/design/implemented/29-relay-advertises-its-own-path.md`). The router
    then holds the re-flood for a random time, and `refresh_reflood` rewrites
    those fields as it leaves (design 61).

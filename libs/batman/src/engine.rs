@@ -323,7 +323,7 @@ impl<
         let on_time = !self.path_late(Millis::from_duration(now), path, others, seed_ms);
         let tier = if self.refused(path.neighbor_ident) {
             u8::from(alive)
-        } else if alive && on_time && !Self::offered_as_last_resort(path) {
+        } else if alive && on_time && !Self::offered_as_last_resort(path.last_tq, path.last_ttl) {
             2
         } else {
             0
@@ -333,12 +333,13 @@ impl<
         (tier, alive, on_time, tq, ttl)
     }
 
-    /// Whether some node on `path` offered it as a last resort: at TQ 0, after
-    /// too few hops for the hop penalty to explain that. The node's next hop is
-    /// [unfit](Self::unfit). A poor link under a short path reads the same.
-    fn offered_as_last_resort(path: &NeighborStats) -> bool {
-        let hops = u32::from(crate::EMIT_TTL.saturating_sub(path.last_ttl)) + 1;
-        path.last_tq == 0 && hops * u32::from(crate::HOP_PENALTY) < u32::from(u8::MAX)
+    /// Whether some node on the path that a copy with `tq` and `ttl` describes
+    /// offered it as a last resort: at TQ 0, after too few hops for the hop
+    /// penalty to explain that. The node's next hop is [unfit](Self::unfit). A
+    /// poor link under a short path reads the same.
+    fn offered_as_last_resort(tq: u8, ttl: u8) -> bool {
+        let hops = u32::from(crate::EMIT_TTL.saturating_sub(ttl)) + 1;
+        tq == 0 && hops * u32::from(crate::HOP_PENALTY) < u32::from(u8::MAX)
     }
 
     /// Give `newcomer` the slot of the weakest path in `orig`'s full record, if
@@ -2403,11 +2404,14 @@ impl<
                 };
 
                 // A copy from a refused neighbor says nothing about a better
-                // route in use, and a wormhole's always comes first. So wait
-                // for another neighbor's copy of this number, for as many numbers
-                // as a silent route keeps its place.
+                // route in use, and a wormhole's always comes first. Nor does the
+                // TQ 0 that a node beside the wormhole makes of it: passed on, it
+                // comes back to that node as "the honest way was given up". So
+                // wait for another neighbor's copy of this number, for as many
+                // numbers as a silent route keeps its place.
                 let from_refused = self.refused(frame.src);
-                let withhold = from_refused
+                let given_up = Self::offered_as_last_resort(computed_tq, ogm.ttl) && via_tq > 0;
+                let withhold = (from_refused || given_up)
                     && !self.unfit(now, via)
                     && (owed || u32::from(withheld_before) < crate::SINK_AFTER_OGMS);
                 if let Some(record) = self.originator_table.get_mut(&orig_ident) {
