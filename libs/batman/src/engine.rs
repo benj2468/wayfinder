@@ -123,6 +123,21 @@ fn has_path_through<'a>(
     records.any(|r| r.paths.iter().any(|p| p.neighbor_ident == neighbor))
 }
 
+/// PROTOTYPE (wf-dt0k): 0 is `main`. 1 leaves the next hop for a path with
+/// another number only if that beats it by the hop penalty, 2 the same but only
+/// for a newer number, 3 and 4 as 1 with a margin of 3 and 20. 9 gives a tie to
+/// the last path in the table, not to the next hop in use.
+fn variant() -> u8 {
+    extern crate std;
+    static V: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("WF_HOLD")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
 impl<
     const MAX_ORIGINATORS: usize,
     const MAX_INTERFACES: usize,
@@ -219,7 +234,28 @@ impl<
                 && !Self::path_late(now_ms, p, eligible.clone(), seed_ms)
         };
         let bound = record.advertised_tq.filter(|_| eligible.clone().any(holds));
+        let v = variant();
+        let held = eligible.clone().find(|p| holds(p));
+        let current_for_ties = if v == 9 { None } else { current };
         let allowed = eligible.clone().filter(|p| {
+            if v >= 1
+                && v < 9
+                && let Some(h) = held
+                && h.neighbor_ident != p.neighbor_ident
+                && h.last_seqno != p.last_seqno
+                && (v != 2 || p.last_seqno.wrapping_sub(h.last_seqno).cast_signed() > 0)
+            {
+                let margin = match v {
+                    3 => 3,
+                    4 => 20,
+                    _ => crate::HOP_PENALTY,
+                };
+                let better = p.last_tq > h.last_tq.saturating_add(margin)
+                    || (h.last_tq == 0 && p.last_tq == 0);
+                if !better {
+                    return false;
+                }
+            }
             bound.is_none_or(|advertised| {
                 Some(p.neighbor_ident) == current
                     || (p.last_seqno == record.last_seqno
@@ -233,7 +269,7 @@ impl<
                         })
             })
         });
-        self.best_ranked(now, allowed, current, seed_ms)
+        self.best_ranked(now, allowed, current_for_ties, seed_ms)
     }
 
     /// Note that this node has a packet to send toward `destination`, its own
