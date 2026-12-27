@@ -1,5 +1,5 @@
 import sys,dataclasses,multiprocessing as mp,json
-sys.path.insert(0,'/tmp/k/s1/sim')
+sys.path.insert(0,'/tmp/k/s4/sim')
 from scenarios import red_team as R
 O=R.Simulation
 def go(a):
