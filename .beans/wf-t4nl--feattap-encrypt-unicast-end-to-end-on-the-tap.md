@@ -14,7 +14,7 @@ blocked_by:
     - wf-k9rv
 ---
 
-🤖 Design 70 §3.2 and §3.6. `wayfinder-tap` seals each unicast frame for the member that owns its destination MAC, with `gotatun-noise`, on the interface it already has. A trial worked: the patch is in `design-70/one-interface/` on `claude/project-thread-le752i`.
+🤖 Design 70 §3.2 and §3.6. `wayfinder-tap` seals each unicast frame for the member that owns its destination MAC, with `gotatun-noise`, on the interface it already has. A trial worked: the patch is in `design-70/one-interface/` at commit `9158c006` on `claude/project-thread-le752i`.
 
 From PR #606, reuse the member tracking, the clock rule, the computed address, the router and key accessors and the NixOS test.
 

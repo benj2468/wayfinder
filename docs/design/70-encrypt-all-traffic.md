@@ -118,10 +118,17 @@ What changes from design 27:
 - **The limit, for each interface on a node:** a budget of one request and one answer for each
   certified neighbour, so that a rebooted node gets everyone's key at once. It refills by one of each every 5
   minutes. Neighbours whose key the node does not hold go first. On LoRa (SF7, 125 kHz) an
-  outsider can then cause at most 0.6 s of airtime for each neighbour a node has, once, and 0.2% per node after
-  that, or 1.1% for six nodes (calculated from design 27's largest messages). On UDP and Ethernet it
-  refills by one a second. While an attack lasts, a new neighbour may join late. These are starting
+  outsider can then cause at most 0.8 s of airtime for each neighbour a node has, once, and 0.3% per node after
+  that, or 1.5% for six nodes (calculated from design 27's largest messages: a 194-byte request and a
+  278-byte answer). On UDP and Ethernet it refills by one a second. While an attack lasts, a new neighbour may join late. These are starting
   values: wf-b7rd checks them in the simulator.
+- **A revocation the node had not seen refills that budget.** Every neighbour then changes its key at once,
+  so without this, a second revocation soon after a first would leave a LoRa node with six neighbours
+  waiting up to half an hour for the last key. An outsider cannot use it: only the authority can sign a
+  revocation, and one already held refills nothing.
+- **A key is forgotten when its neighbour's adverts time out,** not after an idle time (27 §9 left that
+  value open). A neighbour that is only quiet keeps its key, so it costs no new exchange.
+- **Design 27 §9's question about 802.15.4 adverts falls away,** since adverts are not covered.
 - **Pre-shared keys are dropped** from the first version.
 - **No ephemeral term in the first version** (27 §9). It would push a key message past BLE's limit.
   The cost is §6's last row.
@@ -168,9 +175,10 @@ the trial a member that claimed the address first received and read the traffic.
    not a first one.
    - **A claim ends** when its member is revoked, when its adverts time out, or after 10 minutes with
      no traffic from that address. So a replaced node's address is free once the old node is off the
-     mesh, and a moved DHCP lease within 10 minutes.
+     mesh, and a moved DHCP lease within 10 minutes. The price: an address silent that long can be taken
+     like one never claimed.
    - **At most 8 addresses for each member.** Further claims are refused with an alarm, so nobody can take a
-     subnet. The table holds 8 for every member the node can track, so one member cannot fill it.
+     subnet. The table holds 8 for every member the node can track (128 on a host, so 1,024), and one member cannot fill it.
 2. **Computed addresses cannot be taken.** Each node also gets an IPv6 address on the same interface,
    in `fd21:a70d:469e::/48`, from a hash of its identity key. `wayfinder-tap` answers the host's
    lookups for it itself, so nothing goes on the air and no other member can answer. An IPv4 one follows
@@ -240,7 +248,7 @@ The patch, scripts and output are in `design-70/one-interface/` at commit `9158c
 | a relay reads broadcast | yes | yes, it is addressed to it |
 | a relay outside a multicast group reads it | yes | yes, until §3.4 |
 | an outsider injects a broadcast | yes | no |
-| a member pretends to be another in unicast | yes | not from a computed address, nor one already claimed |
+| a member pretends to be another in unicast | yes | not from a computed address, nor from one claimed and in use |
 | a member forges a neighbour's broadcast | yes | yes, every neighbour holds the sender's key |
 | a revoked node reads new traffic | yes | no, once its neighbours have heard |
 | a stolen identity opens recorded unicast | not applicable | no |

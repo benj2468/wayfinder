@@ -24,3 +24,4 @@ Done when:
 - a silent mesh sends nothing extra, measured in the simulator, as is the airtime of a crowded LoRa channel in use
 - revoking a neighbour changes the keys it held
 - forged frames on a LoRa channel cause no more airtime than §3.3 says, in the simulator, and honest nodes still join
+- after two revocations a minute apart on LoRa, every remaining neighbour's broadcasts are readable again without waiting for the budget's refill
