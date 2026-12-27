@@ -945,6 +945,48 @@ mod tests {
         assert!(ogms > share / 2, "setup: the replays do start repairs");
     }
 
+    /// As many recordings as the table has rows take all of them, so a neighbour
+    /// on another link gets none. Its link still repairs it, a frame at a time,
+    /// and within the limit.
+    #[test]
+    fn replayed_ogms_that_fill_the_table_do_not_stop_a_repair_on_another_link() {
+        let mut a = node::<2, 4>();
+        learns(&mut a, 9);
+        learns(&mut a, 10);
+        says(&mut a, 5, 1, 1, Says::Same);
+        for n in [3, 4] {
+            says(&mut a, n, 0, 7, Says::Nothing);
+        }
+        let mut sent = Vec::new();
+        for n in 1..=40 {
+            at(&mut a, 100 + u64::from(n));
+            for n in [3, 4] {
+                says(&mut a, n, 0, 7, Says::Nothing);
+            }
+            says(&mut a, 6, 1, n, Says::Nothing);
+            sent.push(carried_in(&mut a, 1, 1));
+        }
+        assert_eq!(sent[..2], [[9], [10]]);
+        let ogms = sent.iter().filter(|records| !records.is_empty()).count();
+        assert!(ogms <= REPAIR_BURST as usize + 2, "{ogms} OGMs");
+    }
+
+    /// A neighbour without a row that has no room is not sent the set either.
+    #[test]
+    fn a_full_neighbor_without_a_row_is_not_repaired() {
+        let mut a = node::<2, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 5, 1, 1, Says::Same);
+        for n in [3, 4] {
+            says(&mut a, n, 0, 7, Says::Nothing);
+        }
+        says(&mut a, 6, 1, 1, Says::Full);
+        for _ in 0..REVOKE_FLOOD_BUDGET {
+            carried_in(&mut a, 1, 2);
+        }
+        assert_eq!(carried_in(&mut a, 1, 2), []);
+    }
+
     /// Records leave the list when they expire, and an offer remembers how far
     /// it got by position.
     #[test]
