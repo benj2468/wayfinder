@@ -1053,6 +1053,20 @@ per field. Intervals are 95%, over fields. First run / second run:
   70.4% and 66.0% without. For a blackhole, whose adverts stop too, and
   for a delaying insider, which drops nothing, they add nothing and cost at
   most 0.1 points.
+- **With the columns, the model is still misled more often than today's
+  router.** On the rows an insider moved, first run / second run:
+
+  | insider | `argmax(tq)` misled | model, with delivery, misled | `argmax(tq)` right | model, with delivery, right |
+  |---|---|---|---|---|
+  | selective forwarding | 33.6 / 29.9% | 37.8 / 33.4% | 32.1 / 21.1% | 37.2 / 38.9% |
+  | grayhole | 30.7 / 17.6% | 59.9 / 48.9% | 31.9 / 44.2% | 25.1 / 28.4% |
+  | blackhole | 34.7 / 50.2% | 56.8 / 71.8% | 20.2 / 25.4% | 33.3 / 17.2% |
+  | all | 32.5 / 25.7% | 47.6 / 41.2% | 31.5 / 30.7% | 32.1 / 33.7% |
+
+  A delaying insider moved no rows. For a grayhole the model is also right
+  less often than `argmax(tq)` in both runs, and for a blackhole in the second.
+  It still scores higher on "delivers" because about 89% of all rows are ones
+  no attack moved, and there it is right on 69.5 / 69.1% against 30.2 / 25.8%.
 - **The model is still misled more often than the rule** (13.6% and 10.6% for a
   selective forwarder). It comes out ahead over all fields, by 2.9 and 4.1
   points, because it picks better on the rows no attack touched. Against
