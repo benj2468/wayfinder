@@ -1089,17 +1089,18 @@ on the ridge, and takes the battery out of the one carrying a call for a minute.
 | --- | --- | --- | --- | --- |
 | one gateway | 0% | 68.0 s | 106.0 s | 40 of 40 |
 | two gateways | 91% | 3.7 s | 21.1 s | 9 of 40 |
-| two gateways, keep-alives | 92% | 3.7 s | 42.5 s | 2 of 40 |
+| two gateways, keep-alives | 93% | 3.7 s | 15.2 s | 1 of 40 |
 | one mesh | 85% | 7.4 s | 25.7 s | 27 of 40 |
-| one mesh, keep-alives | 94% | 2.0 s | 14.6 s | 8 of 40 |
+| one mesh, keep-alives | 95% | 2.0 s | 14.6 s | 7 of 40 |
 
 So a second gateway removes the single point of failure, and most calls are back
 as soon as it takes over. The rest wait for the routing inside a valley, where
 some radios reached the second box through the first. Keep-alives make those
 fewer: a radio notices a dead next hop sooner, and tells the neighbours that
-route through it. The 42.5 s that is left is a loop. Two radios each hold the
-other's old route, and the looping call fills the channel until an advert gets
-through (wf-laeb).
+route through it. On one seed the call used to go round between three radios for
+42.5 s, and its own frames kept the adverts that would have ended the loop off the
+air. A relay that sees its own packet again now leaves that route (design 62
+§3.3).
 
 ### Showcase scenarios and the results page
 

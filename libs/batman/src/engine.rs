@@ -16,6 +16,9 @@ use zerocopy::FromBytes;
 use zerocopy::Immutable;
 use zerocopy::IntoBytes;
 
+use crate::relay_log::Pass;
+use crate::relay_log::RelayLog;
+
 /// Log a field-free drop of a remotely-supplied frame, with `reason` as a
 /// field.
 ///
@@ -215,6 +218,7 @@ impl<
         let current = record.best_next_hop;
         let holds = |p: &NeighborStats| {
             Some(p.neighbor_ident) == current
+                && !Self::looped(p)
                 && !self.keepalive_missed(now, p.neighbor_ident)
                 && !Self::path_late(now_ms, p, eligible.clone(), seed_ms)
         };
@@ -276,7 +280,8 @@ impl<
     }
 
     /// The best of `eligible`, the one ranking every selection shares: a
-    /// neighbor that has not missed its keep-alives, then a path that is not
+    /// neighbor that has not missed its keep-alives, then a path no packet has
+    /// [come back](Self::looped) by, then one that is not
     /// [late](Self::path_late), then the highest
     /// [`effective_tq`](Self::effective_tq), and between paths where that is 0,
     /// the one whose OGM has come the fewest hops (design 66). A tie goes to
@@ -308,10 +313,11 @@ impl<
         path: &NeighborStats,
         others: impl Iterator<Item = &'a NeighborStats>,
         seed_ms: u32,
-    ) -> (bool, bool, u8, u8) {
+    ) -> (bool, bool, bool, u8, u8) {
         let tq = self.effective_tq(now, path);
         (
             !self.keepalive_missed(now, path.neighbor_ident),
+            !Self::looped(path),
             !Self::path_late(Millis::from_duration(now), path, others, seed_ms),
             tq,
             if tq == 0 { path.last_ttl } else { 0 },
@@ -410,6 +416,31 @@ impl<
                     || (ahead >= crate::LATE_SEQNO_LAG
                         && q.last_heard.elapsed_since(path.last_heard) > late_ms)
             })
+    }
+
+    /// Whether a packet this node sent along `path` came back to it since the
+    /// last OGM there ([`note_loop`](Self::note_loop)). No OGM leaves a path
+    /// like this, because a relay sends none with a TTL of 0.
+    fn looped(path: &NeighborStats) -> bool {
+        path.last_tq == 0 && path.last_ttl == 0
+    }
+
+    /// Note that a packet for `destination` came back after this node sent it
+    /// to `via`, so what `via` last offered is no longer true. The path ranks
+    /// below every other until its next OGM, and is still used if it is all
+    /// there is.
+    fn note_loop(&mut self, now: core::time::Duration, destination: Mac, via: Mac) {
+        self.loops_met = self.loops_met.saturating_add(1);
+        trace!(?destination, ?via, "a relayed packet came back");
+        if let Some(path) = self
+            .originator_table
+            .get_mut(&destination)
+            .and_then(|record| record.paths.iter_mut().find(|p| p.neighbor_ident == via))
+        {
+            path.last_tq = 0;
+            path.last_ttl = 0;
+        }
+        self.refresh_selection(now, destination);
     }
 
     /// Whether selection may use a path through `neighbor` at all: it holds a
@@ -2740,6 +2771,9 @@ impl<
     /// exhausted, no live route to the destination is known, or the packet is
     /// shorter than `header_len`, the size of its own type's header.
     ///
+    /// A packet that comes back is sent on by another path once
+    /// ([`RelayLog`]).
+    ///
     /// One body for all of them, because they share the fields a relay reads
     /// ([`BatmanUnicastPacket`]'s, pinned in `wire.rs`) and a copy per type is
     /// flash on every board.
@@ -2772,10 +2806,31 @@ impl<
             return RoutingAction::Consumed; // Drop packet, expired
         }
 
-        // Rule 3: We are an intermediate relay node. Look up the next live hop
+        // Rule 3: A packet we have relayed before went round a loop. Send it by
+        // another path once, and drop it if that brings it back too.
+        let packet = RelayLog::name(&frame.payload);
+        let came_back_from = match self.relay_log.pass(packet, unicast_hdr.ttl) {
+            Pass::First => None,
+            Pass::Returned(via) => {
+                self.note_loop(now, dst, via);
+                Some(via)
+            }
+            Pass::ReturnedAgain => {
+                trace_drop("unicast came round a loop twice");
+                return RoutingAction::Consumed;
+            }
+        };
+
+        // Rule 4: We are an intermediate relay node. Look up the next live hop
         // for the final destination (stale hops are skipped, and so is the
         // neighbour that handed us the packet).
         if let Some(next) = self.relay_next_hop(now, dst, frame.src) {
+            if Some(next) == came_back_from {
+                trace_drop("unicast came round a loop, no other path");
+                return RoutingAction::Consumed;
+            }
+            self.relay_log
+                .note(packet, unicast_hdr.ttl, next, came_back_from.is_some());
             // Re-write the mutable scratchpad/response buffer with the updated
             // header and preserve the inner application payload after the header.
             let mut updated_hdr = unicast_hdr;

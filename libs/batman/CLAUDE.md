@@ -131,6 +131,10 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
 later. The drop waits for `MAX_MISSED_OGMS` learned intervals, or for as long as
 two lost OGMs take while the sender is still backing off, whichever is longer.
 
+**A unicast that comes back ends the loop** (`relay_log.rs`, design 62 §3.3).
+The relay ranks the path it used last until that path's next OGM, by zeroing its
+TQ and TTL together, and sends the packet by another path once.
+
 **Relays never send a packet back** (`relay_next_hop`): unicast, probes,
 credential packets and multicast skip the neighbour that handed the packet over,
 take the next best usable path, and drop the packet when there is none. A new

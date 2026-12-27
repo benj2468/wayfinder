@@ -162,6 +162,55 @@ newer number wins, and an old number is never a reason to move.
 It also keeps the rule honest. If nobody has heard anything newer, the
 destination is silent for everyone and moving gains nothing.
 
+### 3.3 A relay that meets its own packet again
+
+Added later (`wf-laeb`, `wf-f4yk`). §3.2 stops most loops but not those between
+offers that are all young enough. A loop of three or more nodes then lasts until
+the destination's next OGM, and it can hold that OGM off: every packet goes round
+until its TTL of 50 is used up, and on a shared channel those frames collide with
+the OGMs. In the worst run found, six OGMs in a row were lost and a call was
+silent for 42.5 s.
+
+So a node remembers the last eight unicasts it relayed: a 32-bit hash of the
+length and the first 96 bytes after the TTL, the TTL, and the neighbour the packet
+went to. A packet that arrives again with a TTL at least three lower went round a
+loop, since a relay never hands one back and so no loop has two nodes. Then:
+
+1. The path it was sent along ranks below every other path to that destination,
+   until the next OGM on it. Its last offer has been shown to be wrong.
+2. The packet goes out by the best other path, once. If it comes back a second
+   time, or there is no other path, it is dropped.
+
+Nothing goes on the air for this and nothing is added to a frame. It costs 104 B of
+RAM. A path ranked down this way is still used when it is the only one.
+
+**Measured** on the runs that loop without it, 69 of 542: 30 radios that all send to
+one (`wf-22cc/` on `claude/project-thread-2ax8ea`), and `valley_rescue.py`, 80
+runs of each layout.
+
+| | before | with this |
+|---|---|---|
+| crowded mesh, to the common radio, 32 runs, mean / worst | 99.3% / 89.1% | 99.9% / 99.4% |
+| rescue call while the box is down, 36 runs, mean | 75.3% | 77.8% |
+| rescue call after it is back, mean | 90.4% | 95.1% |
+| rescue call, seed 27, longest silence | 42.5 s | 3.7 s |
+
+Bytes sent fall by about 1% in the crowded runs. One of the 36 rescue runs got
+worse by more than 0.3 s (3.6 to 5.8 s of silence), and one delivers less once the
+box is back (100% to 96.5%). At four and five times the load, 50 runs are
+the same or better: two crowded ones still looped, and both improve.
+
+Only dropping the packet was tried too. It frees the channel, but the
+nodes keep pointing at each other: seed 27 is still silent for 18.4 s, and one
+crowded run fell from 99.7% to 84.4%.
+
+**What it does not do.** Multicast lists, echoes and certificate requests are not
+remembered. A node that relays more than eight other packets before the first
+comes back does not notice the loop. An application that sends the same bytes
+over and over, on a route that has just grown by three hops, makes one relay take
+its second-best path until the next OGM. On an authenticated mesh a member could
+do the same on purpose, to relays its own packets pass through.
+
 ## 4. Part B, not built: a heard keep-alive keeps a direct route
 
 Recorded so that it is not proposed again without an answer to §6.4's cost:

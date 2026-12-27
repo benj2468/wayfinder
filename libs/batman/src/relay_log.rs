@@ -8,7 +8,7 @@ use interfaces::frame::Mac;
 
 /// How many packets are remembered. A loop of a few hops brings a packet back
 /// after a few others, and once the first is caught the loop is over.
-pub(crate) const REMEMBERED: usize = 16;
+pub(crate) const REMEMBERED: usize = 8;
 
 /// The fewest hops a loop takes off the TTL. A relay never hands a packet back
 /// to the neighbour it came from, so no loop has two nodes. An application's
@@ -19,6 +19,10 @@ const SHORTEST_LOOP: u8 = 3;
 /// packets of one flow apart (IPv6 and UDP end 68 bytes in), and it keeps the
 /// cost the same for a full-size frame.
 const HASHED: usize = 96;
+
+/// Where a packet's fields after the TTL start, in every type `handle_unicast`
+/// relays: past the type, the version and the TTL.
+const AFTER_TTL: usize = 3;
 
 /// What [`RelayLog::pass`] makes of a packet that is about to be relayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,12 +59,11 @@ impl RelayLog {
     }
 
     /// What names a packet at every hop: a 32-bit FNV-1a hash of its length and
-    /// its first [`HASHED`] bytes. `packet` starts after the TTL, the only
-    /// field a relay changes.
+    /// its first [`HASHED`] bytes after the TTL, the only field a relay changes.
     pub(crate) fn name(packet: &[u8]) -> u32 {
         let len = (packet.len() as u16).to_be_bytes();
         len.iter()
-            .chain(packet.iter().take(HASHED))
+            .chain(packet.iter().skip(AFTER_TTL).take(HASHED))
             .fold(0x811c_9dc5, |hash, byte| {
                 (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
             })

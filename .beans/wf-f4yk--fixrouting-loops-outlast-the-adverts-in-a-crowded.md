@@ -1,13 +1,13 @@
 ---
 # wf-f4yk
 title: 'fix(routing): loops outlast the adverts in a crowded mesh that all sends to one radio'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::routing
 created_at: 2026-12-26T03:29:46Z
-updated_at: 2026-12-26T03:29:46Z
+updated_at: 2026-12-27T18:00:00Z
 ---
 
 🤖 **security-engineer**: found while finishing wf-22cc (#594). Simulation only.
@@ -28,3 +28,7 @@ In the dense run with seed 32, the common radio sent an advert at 80, 88, 93, 10
 **Probably the same bug as wf-laeb** (filed in #586, one looping call in `valley_rescue.py`), and the ideas there apply. Merge the two when both are on `main`.
 
 **To repeat it:** `wf-22cc/` on `claude/project-thread-2ax8ea`: `W=f16 python3 ktx.py dense 44` prints the lost packets, next hops and loops for each second.
+
+## Summary of Changes
+
+A relay remembers the last eight unicasts it sent on. One that comes back went round a loop, so the relay ranks the path it used below its others until the next OGM, and sends the packet by another path once. It drops a packet that comes back twice. Design 62 §3.3 has the rule, its limits and the measurements. On today's `main` the dense layout's worst of 60 seeds is 52, which goes from 89.1% to 100% delivered to the common radio. The worst of the 32 looping runs, dense and grid, is now 99.4%. Same bug as wf-laeb. Simulation only.
