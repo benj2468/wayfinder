@@ -27,3 +27,10 @@ Asked for by the security-engineer in review of PR 585, which was closed in favo
 - `revocation_repairs`: how many times the whole set was sent again (`libs/wayfinder/src/auth/set_hash.rs`, `offered`), with a debug log line that names the neighbour.
 
 Not an alarm: a neighbour with a smaller table, or a board without a clock, can differ for good.
+
+**Where it can be read.** `node_metrics` calls both (`libs/wayfinder-server/src/adapter.rs:1165` and `:1169`) and answers `GetMetrics`, so every node with a management port has the figures: `wayfinder-tap`, the nRF52840 DK and dongle, and the three ESP32 boards (which have no radio link yet, so no neighbours to report).
+
+**Where it cannot.** Two boards have no management port:
+
+- STM32WL55: only the debug log line exists, over the debug probe. A release image logs from `info` up and nothing can change that at run time, so it takes a debug build to see it.
+- STM32F411: it runs without membership, so it holds no revocations and has nothing to report.
