@@ -5107,6 +5107,40 @@ mod tests {
         assert!(router.next_broadcast_after(Duration::from_millis(9_900)) > Duration::ZERO);
     }
 
+    /// A Linux node's profile has room for 64 groups, more than a BLE frame does.
+    /// What counts is how many it has joined.
+    #[test]
+    fn a_host_sized_router_is_heard_on_ble() {
+        type HostRouter = wayfinder::router_for!(wayfinder::host);
+        // A host-sized router does not fit a test thread's stack.
+        std::thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn(|| {
+                let mut router = std::boxed::Box::new(HostRouter::with_capacities(mac(2)));
+                let i_min = Duration::from_secs(1);
+                router.configure_interface_ogm(0, i_min, i_min, Duration::ZERO);
+                let caps = [Some(FanOut::broadcast(BLE_CAP))];
+                let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
+                for (joined, heard) in [(0, true), (39, true), (40, false)] {
+                    let groups: Vec<Mac> =
+                        (0..joined).map(|n| Mac([1, 0, 0x5e, 0, 0, n])).collect();
+                    router.set_local_mcast_groups(Duration::ZERO, &groups);
+                    let mut sink = CaptureSink::default();
+                    for s in 0..5 {
+                        let now = Duration::from_secs(u64::from(joined) + s);
+                        poll_due_ogms(&mut *router, now, &caps, &mut tx, &mut sink);
+                    }
+                    assert_eq!(!sink.mesh.is_empty(), heard, "{joined} groups");
+                    for ogm in &sink.mesh {
+                        assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// No cap, and a cap as large as the buffer, change no byte.
     #[test]
     fn an_uncapped_interface_is_built_as_before() {

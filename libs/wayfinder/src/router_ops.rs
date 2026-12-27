@@ -1029,43 +1029,36 @@ mod tests {
         Some(emitted)
     }
 
-    /// `ogm_floor` is the largest payload `produce_periodic_broadcast` writes
-    /// (design 45 §3.4): the bare OGM plus a multicast TVLV naming every group
-    /// the profile can hold. A driver that hands `poll` a buffer shorter than
-    /// this risks an out-of-bounds write in the engine, so the floor must be
-    /// exactly what the engine writes, at every profile, and not a constant
-    /// that drifts from it.
+    /// `ogm_floor` is the payload `produce_periodic_broadcast` writes next (design
+    /// 45 §3.4): the bare OGM plus a multicast TVLV naming every joined group. A
+    /// driver that hands `poll` a buffer shorter than that has the engine write
+    /// out of bounds, and one that asks for more keeps a node off links it fits.
     #[test]
-    fn ogm_floor_is_the_largest_ogm_the_engine_writes() {
-        // More groups than any profile holds: the engine keeps as many as fit.
+    fn ogm_floor_is_the_ogm_the_engine_writes() {
+        fn check<R: RouterOps>(router: &mut R, joined: usize) {
+            let mut tx = [0u8; 1500];
+            let written = router
+                .poll(Duration::ZERO, 0, &mut tx)
+                .expect("an OGM is produced")
+                .payload
+                .len();
+            assert_eq!(router.ogm_floor(), written);
+            let groups = if joined == 0 { 0 } else { 4 + joined * 6 };
+            assert_eq!(written, 18 + groups, "{joined} groups");
+        }
         let groups: alloc::vec::Vec<Mac> = (0..=u8::MAX)
             .map(|n| Mac([0x01, 0x00, 0x5e, 0, 1, n]))
             .collect();
-        let mut tx = [0u8; 1500];
 
-        let mut default_router: CentralRouter = CentralRouter::new(mac(1));
-        default_router.set_local_mcast_groups(Duration::ZERO, &groups);
-        let written = default_router
-            .poll(Duration::ZERO, 0, &mut tx)
-            .expect("an OGM is produced")
-            .payload
-            .len();
-        assert_eq!(RouterOps::ogm_floor(&default_router), written);
-        assert_eq!(written, 18 + 4 + 16 * 6, "design 45 §3.4 quotes 118 B");
-
+        let mut router: CentralRouter = CentralRouter::new(mac(1));
+        // The engine keeps as many groups as the profile holds.
+        for (named, joined) in [(0, 0), (1, 1), (16, 16), (256, 16)] {
+            router.set_local_mcast_groups(Duration::ZERO, &groups[..named]);
+            check(&mut router, joined);
+        }
         let mut tiny = TinyRouter::with_capacities(mac(1));
         tiny.set_local_mcast_groups(Duration::ZERO, &groups);
-        let written = tiny
-            .poll(Duration::ZERO, 0, &mut tx)
-            .expect("an OGM is produced")
-            .payload
-            .len();
-        assert_eq!(RouterOps::ogm_floor(&tiny), written);
-        assert_eq!(
-            written,
-            18 + 4 + 4 * 6,
-            "a smaller profile lowers the floor"
-        );
+        check(&mut tiny, 4);
     }
 
     /// The contract, stated once: the same generic function drives the default
