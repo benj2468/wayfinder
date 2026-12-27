@@ -86,9 +86,10 @@ dropped.
 |---|---|---|---|---|
 | cap, in frames | none | 32 | 32 | 12 |
 
-- **One first-in, first-out queue, as today.** Nothing is overtaken. That matters twice: a hop's replay check
-  accepts a frame at most 64 behind the newest, and a delivery report (design 46) covers 64 frames, so a frame
-  overtaken by more is judged lost and its next hop blamed.
+- **One first-in, first-out queue, as today.** Nothing is overtaken on a link. That matters twice: a hop's replay
+  check accepts a frame at most 64 behind the newest, and a delivery report (design 46) covers 64 frames, so a
+  frame overtaken by more is judged lost and its next hop blamed. A change of route can still do the second, as it
+  can today (§4).
 - **The caps add up to 76 frames, under the buffer's 92.** Control therefore finds room, and user data no
   longer fills the socket, which today stops the whole node until it drains (`wf-2omz`).
 - **A cap counts datagrams.** A UDP link in hub mode sends a flood once to each peer it has learned, so with P peers
@@ -120,7 +121,8 @@ to the neighbour (design 36), and a tracked one is voided.
 
 **So a link can be given a rate instead**, `tx_rate_kbit`. The driver then computes what is waiting: each frame
 takes its size divided by the rate, one after another. Caps, list and drops stay the same, only `queued()` is not
-asked. The rate must be below what the link really carries. In the simulation, where that was about 2.4 Mbit/s:
+asked. The rate must be below what the link really carries, **on the longest path in use**: relays that share a
+channel share its capacity. In the simulation, where two hops carried about 2.4 Mbit/s:
 
 | rate set, 4 Mbit/s of video | commands from the camera's node | back to the commander | video delivered |
 |---|---|---|---|
@@ -130,6 +132,8 @@ asked. The rate must be below what the link really carries. In the simulation, w
 | 3 Mbit/s | 39%, 366 ms | 23% | 60% |
 
 Set right, commands arrive sooner than with a counted socket, for less video. Set too high, it does nothing.
+2 Mbit/s is right for two hops and too high for three, which the route sometimes takes (§4). At 1.5 nothing was
+overtaken on either.
 That is why it is not the only way: nobody knows the rate of a moving Wi-Fi link in advance.
 
 **Measured before it is built.** `wf-uig8` starts by sending 1,300-byte frames at twice the link's rate for 30 s,
@@ -225,6 +229,29 @@ tc qdisc replace dev wayfinder0 root tbf rate 1mbit burst 16kb latency 50ms
 
 Putting commands first, even strictly, changed these by 0.1 points at most. The column for 0 is what §3.2 gives.
 
+**A change of route lets frames overtake, today as well.** The commander's node hears both the camera and the relay,
+so the camera's route sometimes goes through it, as a third hop. If a queue has formed there when the route changes
+back, new frames pass the old ones. 40 seeds at 4 Mbit/s, with video not marked, so that it is tracked:
+
+| rule | seeds where the camera's route changed | seeds with a video frame 64 or more behind | furthest behind |
+|---|---|---|---|
+| today | 2 | 2 | 224 |
+| caps | 3 | 2 | 233 |
+| rate 2 Mbit/s | 16 | 4 | 410 |
+| rate 1.5 Mbit/s | 12 | 0 | 0 |
+
+With video marked bulk: 2 seeds today, none with caps (at most 44 behind), 2 at 2 Mbit/s, none at 1.5.
+
+- **The cause was traced in one seed**, at 2 Mbit/s: every late frame went through the commander's node, whose queue
+  had grown to about 80, and the frames that passed them went straight to the relay. In every other seed with such
+  frames the route changed too, and that queue reached 41 frames or more.
+- **It costs a burst of false losses.** 24 to 86 frames in each such seed came too late for their delivery report.
+  Whether that raises design 46's alarm was not measured. Replay checks are not affected: they are kept for each
+  neighbour, and each link keeps its order.
+- **The caps do not cure it.** Only the rate low enough for three hops did: the queue there never passed 42 frames,
+  and nothing was overtaken.
+- **Not explained:** why the route changes in more seeds with a rate than without. `wf-ojcq` has to answer that.
+
 **These tables assume what §3.3 has yet to measure.** They model the kernel's buffer as one FIFO of 92 frames that
 drops new arrivals when it is full, and a count that is always right. Where the kernel queues differently, today's
 38% and 366 ms are wrong too, not only the rows with caps.
@@ -309,7 +336,7 @@ Each is recommended, and merging accepts them.
    commands need (§4).
 3. **Caps on one queue, not a scheduler** (§3.3), at 32, 32 and 12 datagrams. **Conditional:** they count the socket
    only if a real one passes §3.3's measurement, and otherwise a rate the operator sets. On the tunnel link it is
-   already known to be the rate.
+   already known to be the rate, set for the longest path in use.
 4. **Bulk is not tracked** (§3.4), so a relay that drops or alters only bulk goes unnoticed.
 5. **A visible priority tag once traffic is encrypted** (§3.5), rather than relays that cannot tell. Only if
    design 70 is accepted.
@@ -321,7 +348,7 @@ Each is recommended, and merging accepts them.
 | 1 | `wf-zhgu` | class, `tx_bulk` gate, untracked bulk, drop counts | the class of each kind of frame in §3.1, cut short at every length; bulk is not sent on a `Slow` link and is sent on it with `tx_bulk`; bulk with `track_data` leaves as plain unicast; a forged broadcast marked EF and a forged `CertReq` are normal at a relay, and a forged one marked CS1 is bulk |
 | 2 | `wf-uig8` | **first the measurement of §3.3**; then `tx_rate_kbit`, `copies()`, the caps, `closed` interfaces in `plan_dispatch`, and `queued()` if it passed | the 13th waiting bulk frame is refused while urgent and control are accepted; a refused frame changes neither ledger; the list empties at zero; with 4 peers a ninth waiting urgent flood is refused; a flood to 40 peers leaves when nothing waits; with a rate set, the socket is not asked |
 | 3 | `wf-lizb` | management API, CLI, dashboards: drops, how the caps count, the most that waited | the `add-metric` smoke test |
-| 4 | `wf-ojcq` | classes in the simulator, and §4 as a scenario | §4's table, and parity between both engines |
+| 4 | `wf-ojcq` | classes in the simulator, and §4 as a scenario | §4's tables, with the rate rows of §3.3 and the most a frame was overtaken, and parity between both engines |
 | 5 | `wf-63u1` | the tag, after design 70's step 2 | a relay reads the class of a sealed frame; the receiver's host sees the frame unchanged; a second tag, or a VLAN ID other than 0, is dropped; a full-size urgent frame fits |
 
 Step 1 is the routing core's, with one small change in `wayfinder-driver-core`. Step 2 is finished only if TCP
