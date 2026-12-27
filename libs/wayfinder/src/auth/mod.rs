@@ -33,6 +33,8 @@
 //!   data and delivery reports (design 46).
 //! - `revocation.rs` — ingesting records, shunning their subjects, and the
 //!   self-revocation held for the router to act on.
+//! - `set_hash.rs` — the hash of the held revocations each OGM carries, and
+//!   which neighbours it shows to lack one (design 68).
 //! - `proof.rs` — next-hop challenge/response (design 09).
 //! - `distribution.rs` — the `CertReq`/`CertReply` fetch (design 01).
 //! - `renewal.rs` — the `RenewReq`/`RenewReply` exchange (design 24).
@@ -60,6 +62,8 @@
 //! so the two halves cannot drift apart.
 
 use self::revocation_list::RevocationList;
+use self::set_hash::HashRows;
+use self::set_hash::Owed;
 use batman::wire::BatmanOgmPacket;
 use batman::wire::BatmanPacketType;
 use batman::wire::BatmanTvlvHdr;
@@ -267,16 +271,14 @@ const RESP_CONTEXT_LEN: usize = CHALLENGE_RESP_DOMAIN.len() + 6;
 /// Length of a [`RevocationRecord`] on the wire.
 const REVOKE_LEN: usize = core::mem::size_of::<RevocationRecord>();
 
-/// How many of this node's own OGM emissions re-advertise a freshly learned
-/// revocation before it goes quiet.  Active flooding is a bounded burst — long
-/// enough to reach the whole mesh through normal OGM propagation — after which
-/// passive cert expiry keeps the node out without perpetual OGM bloat.  The
-/// record stays in the local set (still dropping the node) once the budget is
-/// spent; only its re-advertisement stops.
+/// How many of this node's own OGM emissions carry a freshly learned revocation
+/// before it stops being new.  Fewer, once every direct neighbour's hash shows it
+/// holds the record.
 ///
-/// The interfaces share the budget, and one that has not carried the record
-/// yet still does so once after it is spent, so a record goes out at most this
-/// many times plus one per interface (`RevocationList::attach_to_ogm`).
+/// Each interface has its own budget.  A neighbour that still lacks the record when
+/// it is spent is offered this node's whole set instead, at growing intervals
+/// (`HashRows`, design 68 §3.4).  The record stays in the local set (still
+/// dropping the node) either way.
 const REVOKE_FLOOD_BUDGET: u8 = 6;
 
 /// Maximum revocation records attached to a single OGM, bounding how much one
@@ -921,6 +923,8 @@ pub struct OgmAuth<
     /// the cert has not yet expired, and each is re-advertised on this node's
     /// own OGMs while its flood budget lasts.
     revocations: RevocationList<MAX_REVOKED>,
+    /// What each direct neighbour's OGMs say about the revocations it holds.
+    hash_rows: HashRows<MAX_NEIGHBOR_KEYS>,
     /// Keys of neighbors whose OGMs have verified, for pairwise-key derivation
     /// and security observability.
     neighbors: HVec<NeighborKeys, MAX_NEIGHBOR_KEYS>,
@@ -1297,6 +1301,7 @@ impl<
             wall: Clocked::Unknown,
             now: Duration::ZERO,
             revocations: RevocationList::new(),
+            hash_rows: HashRows::new(),
             neighbors: HVec::new(),
             sign_scratch: [0u8; SIGN_SCRATCH_LEN],
             send_counter: 0,
@@ -1435,7 +1440,9 @@ impl<
         if !self.wall.judges_windows() {
             return;
         }
-        self.revocations.prune_expired(self.wall.unix_or_zero());
+        if self.revocations.prune_expired(self.wall.unix_or_zero()) {
+            self.hash_rows.restart_offers();
+        }
     }
 
     /// This node's own membership certificate.

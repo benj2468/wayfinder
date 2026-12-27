@@ -98,8 +98,8 @@ impl<
     /// Take back a record this node stored before a restart. It is verified
     /// exactly as [`ingest_revocation`](Self::ingest_revocation) does, but it
     /// is not a new purge: a small flood budget, no Trickle reset and no
-    /// announcement in the log. It is still owed one send on every interface,
-    /// even past that budget.
+    /// announcement in the log. A neighbour that lacks it is still offered it
+    /// past that budget.
     ///
     /// Reached through
     /// [`CentralRouter::restore_revocations`](crate::CentralRouter::restore_revocations),
@@ -238,9 +238,11 @@ impl<
                 tracing::info!(?record, "auth: ingested new revocation");
             }
         }
+        let links = self.hash_rows.links_in_use(self.now_secs());
         self.revocations
-            .upsert(*record, floods_left, self.wall.unix_or_zero());
+            .upsert(*record, floods_left, self.wall.unix_or_zero(), &links);
         self.evict_neighbor(mac);
+        self.hash_rows.set_changed(mac);
         // A new purge: ask the router to accelerate OGM emission so it floods
         // promptly (set last, so only a genuinely new record triggers it).
         self.trickle_reset_hint = true;
@@ -259,12 +261,12 @@ impl<
     ///
     /// A carried record is not a new purge. It keeps what was left of its flood
     /// budget, asks for no Trickle reset and is not announced in the log again.
-    /// Which interfaces it has crossed is not kept, so it goes out once more on
-    /// each, even with its budget spent.
+    /// What the neighbours hold is not carried: their next OGMs say it again.
     pub(crate) fn adopt_revocations(&mut self, prev: &Self) {
         // A purge `prev` had not yet been drained of is still owed its reset.
         self.trickle_reset_hint |= prev.trickle_reset_hint;
-        for (record, floods_left) in prev.revocations.entries() {
+        let links = prev.hash_rows.links_in_use(prev.now_secs());
+        for (record, floods_left) in prev.revocations.entries(&links) {
             self.ingest_quietly(record, floods_left);
         }
         if let Some(record) = prev.self_revocation.as_ref() {
@@ -820,6 +822,7 @@ mod tests {
 
         let record = authority.revoke(mac(9), 50, 1000);
         assert!(a.ingest_revocation(&record));
+        hears_neighbor_without_revocations(&mut a, 3, 0);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
         let len = a.augment_ogm(0, &mut buf, len).unwrap();
@@ -828,14 +831,19 @@ mod tests {
         assert!(b.revoked_macs().any(|m| m == mac(9)));
     }
 
-    /// The re-flood budget is finite: after `REVOKE_FLOOD_BUDGET` OGM emissions
-    /// the record stops being attached, but the node stays revoked locally.
+    /// The re-flood budget is finite: a neighbour that says it is full gets
+    /// `REVOKE_FLOOD_BUDGET` sends and no repair, but the node stays revoked
+    /// locally.
     #[test]
     fn revoke_flood_budget_is_finite() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = member(&authority, 2, mac(2), 1000);
         let record = authority.revoke(mac(9), 50, 1000);
         assert!(a.ingest_revocation(&record));
+
+        let (mut full, len) = bare_ogm(mac(3), 1);
+        full[REVOCATION_HASH_HI_OFF] = 0x80;
+        a.note_neighbor_hash(mac(3), 0, Duration::from_secs(20), &full[..len]);
 
         // Drain the budget; each emission should carry the revoke TVLV.
         for seqno in 0..REVOKE_FLOOD_BUDGET as u32 {
@@ -1187,11 +1195,20 @@ mod carried_across_set_auth {
     use crate::CentralRouter;
     use wayfinder_auth::Authority;
 
+    /// `auth` hears a neighbour that lacks its records, and whose list is full,
+    /// so it is sent new records and no repair.
+    fn full_neighbor_differs(auth: &mut OgmAuth, seqno: u32) {
+        let (mut ogm, len) = bare_ogm(mac(3), seqno + 1);
+        ogm[REVOCATION_HASH_HI_OFF] = 0x80;
+        auth.note_neighbor_hash(mac(3), 0, Duration::from_secs(20), &ogm[..len]);
+    }
+
     /// Whether the router's next OGM still carries a revocation record.
     fn next_ogm_floods_a_revocation(router: &mut CentralRouter, seqno: u32) -> bool {
         let own = mac(2);
         let (mut buf, len) = bare_ogm(own, seqno);
         let auth = router.auth_mut().expect("auth is installed");
+        full_neighbor_differs(auth, seqno);
         let len = auth.augment_ogm(0, &mut buf, len).expect("augment");
         find_tvlv(&buf[OGM_HDR..len], TvlvType::Revoke).is_some()
     }
@@ -1395,9 +1412,13 @@ mod durability {
         auth.verify_ogm(&buf[..len]) == OgmVerdict::Rejected
     }
 
-    /// How many of the next OGMs this router signs carry a revocation.
+    /// How many of the next OGMs this router signs carry a new revocation, with
+    /// a neighbour in range that lacks it and is too full for a repair.
     fn floods(router: &mut CentralRouter) -> u32 {
         let auth = router.auth_mut().expect("auth is installed");
+        let (mut full, len) = bare_ogm(mac(5), 1);
+        full[REVOCATION_HASH_HI_OFF] = 0x80;
+        auth.note_neighbor_hash(mac(5), 0, Duration::from_secs(20), &full[..len]);
         let mut count = 0;
         for seqno in 0..u32::from(REVOKE_FLOOD_BUDGET) * 2 {
             let (mut buf, len) = bare_ogm(mac(2), seqno);
@@ -1484,8 +1505,9 @@ mod durability {
         let authority = authority();
         let mut list = RevocationList::<1>::new();
         let raised = crate::load::alarms(|| {
-            list.upsert(authority.revoke(mac(3), 50, 1000), 0, 1000);
-            list.upsert(authority.revoke(mac(4), 50, 2000), 0, 1000);
+            let all = [true; crate::MAX_INTERFACES];
+            list.upsert(authority.revoke(mac(3), 50, 1000), 0, 1000, &all);
+            list.upsert(authority.revoke(mac(4), 50, 2000), 0, 1000, &all);
         });
         assert!(raised.is_empty(), "{raised:?}");
     }

@@ -56,8 +56,8 @@ impl<
     /// instead — see that method for details; the two are otherwise
     /// identical (same signed message, same revocation attachment).
     ///
-    /// `iface_idx` is the interface the OGM is built for: a pending revocation
-    /// that has not crossed it yet is attached first (design 45 §3.2).
+    /// `iface_idx` is the interface the OGM is built for: it carries
+    /// revocations only if a neighbour there lacks one (design 68 §3.4).
     pub fn augment_ogm(&mut self, iface_idx: usize, buf: &mut [u8], len: usize) -> Option<usize> {
         self.augment_ogm_with_cert_record(iface_idx, buf, len, false)
     }
@@ -209,13 +209,14 @@ impl<
         off = Self::write_tvlv(buf, off, cert_record_type, cert_record_value);
         off = Self::write_tvlv(buf, off, TvlvType::OgmSig, &signature);
 
-        // Attach pending revocations (budgeted) so an emergency purge floods
-        // with this node's normal OGM traffic.  Bounded by the list's own
-        // `MAX_REVOKE_PER_OGM` and here by the remaining buffer / `tvlv_len`
-        // headroom so an OGM cannot grow without limit; a record that does not
-        // fit this OGM keeps its budget for the next one.
+        // Attach the revocations a neighbour on this link lacks, so an
+        // emergency purge spreads with this node's normal OGM traffic.  Bounded
+        // by the list's own `MAX_REVOKE_PER_OGM` and here by the remaining
+        // buffer / `tvlv_len` headroom so an OGM cannot grow without limit; a
+        // record that does not fit this OGM stays owed for the next one.
         let revoke_record = TVLV_HDR + REVOKE_LEN;
-        self.revocations.attach_to_ogm(iface_idx, |record| {
+        let now = self.now_secs();
+        let attach = |record: &RevocationRecord| {
             if off + revoke_record > buf.len() {
                 return false;
             }
@@ -228,7 +229,19 @@ impl<
             off = Self::write_tvlv(buf, off, TvlvType::Revoke, record.as_bytes());
             tvlv_len = next_tvlv_len;
             true
-        });
+        };
+        match self
+            .hash_rows
+            .owed(now, iface_idx, self.revocations.has_new(iface_idx))
+        {
+            Owed::Nothing => {}
+            Owed::New => self.revocations.attach_new(iface_idx, attach),
+            Owed::Repair { from } => {
+                let to = self.revocations.attach_from(from, self.wall, attach);
+                self.hash_rows
+                    .offered(now, iface_idx, from, to, self.revocations.len());
+            }
+        }
 
         // Grow the header's tvlv_len to cover every record appended above.
         buf[TVLV_LEN_OFF..TVLV_LEN_OFF + 2].copy_from_slice(&tvlv_len.to_be_bytes());
@@ -983,6 +996,7 @@ mod tests {
         let mut a = member(&authority, 2, mac(2), 1000);
         let record = authority.revoke(mac(9), 50, 1000);
         assert!(a.ingest_revocation(&record));
+        hears_neighbor_without_revocations(&mut a, 3, 0);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
         let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();

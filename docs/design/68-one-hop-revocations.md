@@ -1,6 +1,6 @@
 # 68 — Send a revocation one hop, and only to a neighbour that lacks it
 
-**Status:** Accepted (#598), and step 2 of §9 is built. Ben's idea
+**Status:** Accepted (#598), and steps 2 and 3 of §9 are built. Ben's idea
 (2026-12-26): strip every revocation from an advert a relay passes on, let each
 node send them only in its own adverts, use a hash to see which neighbours still
 need them, and do not add airtime.
@@ -89,8 +89,11 @@ would be believed.
 
 ### 3.3 Who counts as needing a record
 
-A node reads the hash only from an OGM that verified, came straight from its
-originator, and is newer than the last one read from that neighbour. It compares
+A node reads the hash only from an OGM that verified and names its link source as
+its originator. One no newer than the last read from that neighbour may say that the
+two differ, but not that they agree, and that the neighbour has room, but not that it
+is full: it is either a recording or the first OGM after a restart, which counts from 1
+again. It compares
 the hash with its own set's hash for the same `seqno`, after taking in any records
 that OGM carried. For each neighbour and link it keeps one row: whether they
 **agree**, the neighbour's `full` bit, the last `seqno`, and a retry time. When
@@ -99,46 +102,57 @@ silent for `5 × i_max` is forgotten.
 
 **Size of the table.** It has as many rows as the profile's `neighbor_keys`, since
 a node reads hashes only from neighbours whose OGMs it can verify. A neighbour heard
-on two links takes two rows. A row is 24 B: MAC (6), link (1), two flags and the
-back-off step (1), and 4 each for `seqno`, retry time, last heard, and when
-agreement began.
+on two links takes two rows. A row is 28 B: MAC (6), link, two flags and the
+back-off step (1 each), whether the offer now going out is for it (1), and 4 each for
+`seqno`, retry time, when it is forgotten, and when agreement began. Each of the 8
+interface slots takes 17 B more, and each held record 4 B more, for a send count per slot.
 
-| profile | rows | RAM |
-|---|---|---|
-| STM32F411, WL55 | 8 | 192 B |
-| nRF52840, ESP32 family | 16 | 384 B |
-| `default` | 64 | 1.5 KB |
-| `host` | 1,024 | 24 KB |
+| profile | rows | records | RAM in all |
+|---|---|---|---|
+| STM32F411, WL55 | 8 | 4 | 384 B |
+| nRF52840, ESP32 family | 16 | 8 | 624 B |
+| `default` | 64 | 32 | 2.0 KB |
+| `host` | 1,024 | 1,024 | 32 KB |
 
 **When it is full,** a neighbour that differs takes the row of one that agrees.
 If no row agrees, or the newcomer itself agrees, the newcomer gets none. While
 a link has a neighbour with no row, that link sends new records all 6 times. So a
 board in a neighbourhood larger than its table pays what blind repeats cost
-(§4). It can still repair as many neighbours at once as it has rows.
+(§4). A neighbour with no row that differs and has room is still repaired. There is no
+row to keep its waits in, so only the link's limit (§3.4) spaces the offers.
 
 ### 3.4 Which OGMs carry records
 
 An own OGM on a link carries records only if some neighbour on that link does
 not agree:
 
-1. **New records**: those this node has sent fewer than 6 times. The least sent
-   go first, up to 4 in one OGM. Once every neighbour agrees, they stop being new,
-   whatever is left of the 6.
+1. **New records**: those this node has sent fewer than 6 times on that link. The least sent
+   go first, up to 4 in one OGM. Once every neighbour on the link agrees, they stop
+   being new there, whatever is left of the 6. Links that shared the 6 used up each
+   other's, and a neighbour then waited for a repair.
 2. **Repair**: with no new records left, offer the whole set once, spread over as
    many OGMs as it needs. Then wait one `i_max` before the next offer (20 s, or
    128 s on LoRa), doubling to one hour. Skip a neighbour that says it is full.
    The wait starts again when this node's own list changes, or after an hour of
    agreement. If any agreement reset it, a neighbour could switch between
    agreeing and not, and be sent the whole set each time.
+3. **A limit for each link**, whoever asks. One offer serves every neighbour there that differs,
+   and over time at most one in 8 of a link's settled OGMs (one per `i_max`) carries
+   records for a repair, after a first 16. §6 says what this is for. An offer already
+   begun is finished.
 
 A new record still resets the Trickle timer, as today. That is what makes each
 hop quick: the neighbour's own next OGM both passes the record on and
 acknowledges it.
 
+**The revoked node is told too.** It should stop sending, and it only knows to if it
+hears its own revocation. Its answer cannot be read, since its OGMs are now refused, so
+a link where it was a neighbour gets the new record all 6 times.
+
 **The hash can only remove repeats of a new record.** If it is missing, wrong
 or lost, a new record goes out 6 times, as today, and repair then takes over.
 A neighbour with no row, because the table is full, counts as not agreeing for
-new records and gets no repair of its own.
+new records.
 
 **Beside a full certificate that leaves no room**, the OGM carries the
 certificate's fingerprint for that one send, if the record then fits. The
@@ -245,6 +259,27 @@ nothing, in all 80 runs.
 The harness, the build's patch and the results are in `one-hop-revocations/` at
 commit `5d2103e0`.
 
+### 4.1 The same runs on the code as built
+
+Steps 1 to 3 together, against `main` at `bc12be15`, which relays records. 10 seeds
+a case: 90 runs a row on 802.15.4, 40 on LoRa. Every node learned every revocation in all
+of them.
+
+| radio, certificates | revoked | airtime, `main` | airtime, built | median spread, `main` | built |
+|---|---|---|---|---|---|
+| 802.15.4, fingerprint | 1 | 1.76% | **1.33%** | 1 s | 6 s |
+| 802.15.4, fingerprint | 4 | 3.29% | **1.40%** | 1 s | 6 s |
+| 802.15.4, full | 1 | 2.68% | **2.19%** | 1 s | 6 s |
+| 802.15.4, full | 4 | 4.14% | **2.24%** | 1 s | 6 s |
+| LoRa SF7, fingerprint | 1 | 4.2% | **3.9%** | 11 s | 31 s |
+| LoRa SF7, fingerprint | 4 | 6.0% | **4.3%** | 20 s | 33 s |
+| LoRa SF7, full | 1 | 5.3% | **5.0%** | 12 s | 30 s |
+| LoRa SF7, full | 4 | 6.5% | **5.3%** | 20 s | 42 s |
+
+A node jammed for 150 s at the end of a line of 8 hops with 20% loss learned the
+revocation in all 100 runs, but in 4 of them only after 10 minutes: each offer that is
+lost doubles the wait. On `main` it never learned it, in all of the 20 runs that finished.
+
 ## 5. Correctness and edge cases
 
 - **It ends.** Agreement stops all sending. Without agreement, a new record goes
@@ -271,15 +306,27 @@ commit `5d2103e0`.
 
 ## 6. Security
 
-- **An outsider** cannot forge or change a hash, since it is signed. An old OGM is
-  not newer than the last one read, so replaying it does nothing. An outsider can
+- **An outsider** cannot forge or change a hash, since it is signed. It can replay a
+  recorded OGM with its signer's address as the link source. One recorded before the last
+  revocation says that its signer differs, so it starts a repair, also from a node that is not
+  there. Without the limit of §3.4, five recorded members put records in every OGM a node sent. With
+  it, a link spends at most one in 8 of its settled OGMs that way, each with up to 4 records of 100 B:
+  one in 160 s, or in 17 min on LoRa. It cannot use up what an honest neighbour needs, because
+  that neighbour hears the repairs the replays start. Recordings from as many members as the
+  table has rows (8 on the smallest boards) take every row, but a neighbour on another link still
+  gets its repair, without a row (§3.3). A replayed OGM that agrees
+  or says `full` cannot hide a neighbour that restarted without its list, because that neighbour's
+  own OGMs still say that it differs and has room. A replayed OGM from before a neighbour's list filled
+  up can start a repair that makes it drop a record. That gives an outsider nothing new: it can already
+  attach recorded revocations to a replayed OGM and send them to that neighbour itself. An outsider can
   still cut the unsigned records out by overpowering a frame, as today. The
   neighbour's next hash then shows they are missing, and they are sent again.
 - **A captured member** can claim to differ for ever. That costs each neighbour
-  the 6 sends of a new record and then the backed-off offers, and switching
-  between the two claims gains it nothing (§3.4). Enough captured members can fill
+  the 6 sends of a new record and then the backed-off offers. Switching
+  between the two claims gains it nothing, and going silent until its row is dropped gains it
+  no more than the limit for each link (§3.4). Enough captured members can fill
   a table with rows that differ. An honest neighbour then gets new records 6 times
-  but no repair from that node, which is what every node gets today. A member can claim to
+  and repairs without a row, at the link's limit. A member can claim to
   agree, which harms only itself. A captured relay that holds a record back can already do
   that today by dropping it.
 - **A jammer** can no longer make a node miss a revocation for good by jamming for
@@ -306,11 +353,11 @@ nothing needs reserving before a stable v1, so this is the time to do it.
   missed the revocation in this many runs (60 seeds each, less
   those where the four never formed a mesh):
 
-  | coding rate | records relayed, as today | strip, 6 blind | strip, hash |
+  | coding rate | records relayed, as today | strip, 6 blind | strip, hash, as built |
   |---|---|---|---|
-  | 4/5 | 4 of 60 | 25 of 60 | 0 of 60 |
-  | 4/7 | 14 of 60 | 35 of 60 | 5 of 60 |
-  | 4/8 | 9 of 56 | 31 of 56 | 0 of 56 |
+  | 4/5 | 4 of 60 | 25 of 60 | **0 of 60** |
+  | 4/7 | 14 of 60 | 35 of 60 | **3 of 60** |
+  | 4/8 | 9 of 56 | 31 of 56 | **0 of 56** |
 
   So stripping must not land before the hash and the sending rule.
 - **A fixed first repair wait of 60 s.** One `i_max` did better or as well in every
@@ -350,11 +397,10 @@ updated.
 3. **security-engineer.** The sending rule of §3.4, with the table of §3.3. Test a new
    record, a lost acknowledgement, a jammed node, a full neighbour, a full table, a
    neighbour that switches between agreeing and not, a set larger than one OGM, and a
-   link with room for one record. Check the WL55's stack with `just stack-budget`, and every
+   link with room for one record. **Built.** The red-team cases
+   `attack_*jammed*revocation_flood*` move from `GAP` to `HELD` here, not in step 4. Check the WL55's stack with `just stack-budget`, and every
    board's RAM in the `footprint` report.
-4. **security-engineer.** The fingerprint beside a record that would not fit. The
-   red-team case `attack_jammed_through_the_revocation_flood` moves from `GAP` to
-   defended. The rate of repair offers becomes a metric, as in design 48 §7, whose
+4. **security-engineer.** The fingerprint beside a record that would not fit. The rate of repair offers becomes a metric, as in design 48 §7, whose
    API half lists its out-of-lane files. `wf-5yr6` adds a neighbour that still differs.
 
 Until step 1 lands, a relayed OGM that is too long for BLE because of a revocation

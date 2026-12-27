@@ -1,7 +1,7 @@
 # 48 — A member that missed the revocation flood learns it from its neighbours
 
-**Status:** Proposed. Fixes #296. Awaiting Ben's decisions in §9 before any
-code.
+**Status:** Superseded by design 68 (#598), which fixes #296 with a hash in two
+unused header bytes. Not built.
 
 **Superseded by design 68:** the 14 B digest becomes a 15-bit hash in two unused
 header bytes, and it also decides the first sends of a new record, not only the
