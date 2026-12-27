@@ -1747,6 +1747,61 @@ mod tests {
         assert_eq!(full, [true, true, true, false], "all three still owed");
     }
 
+    /// Every node sees a shared choice through the stride at which it meets the
+    /// numbers: one in eight on a link of an eight-link node, and one in
+    /// sixteen while a revocation takes every second OGM there. None of them
+    /// may leave a link long without the certificate, or without the groups.
+    #[test]
+    fn both_kinds_come_by_soon_at_every_stride() {
+        for stride in 1..=2 * crate::MAX_INTERFACES as u32 {
+            for start in 0..19 {
+                let kinds: Vec<bool> = (0..19 * 4)
+                    .map(|n| keeps_certificate(start + n * stride))
+                    .collect();
+                assert!(
+                    kinds
+                        .windows(5)
+                        .all(|w| w.contains(&true) && w.contains(&false)),
+                    "stride {stride} from {start}: {kinds:?}"
+                );
+            }
+        }
+    }
+
+    /// A full key cache asks for the certificate on every OGM (wf-22cc). On a
+    /// link with no room for it beside the groups, that left no OGM to name the
+    /// groups.
+    #[test]
+    fn a_node_whose_key_cache_is_full_still_names_its_groups_on_a_short_link() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 1, mac(1), 1000);
+        for n in 2..=crate::auth::MAX_NEIGHBOR_KEYS as u8 + 1 {
+            let mut peer = member(&authority, n, mac(n), 1000);
+            let (mut buf, len) = bare_ogm(mac(n), 1);
+            let len = peer.augment_ogm(0, &mut buf, len).unwrap();
+            assert_eq!(a.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+        }
+        assert!(a.neighbors.is_full());
+        a.spend_cert_announcement();
+
+        let (mut certificates, mut groups) = (0, 0);
+        for seqno in 1..=38 {
+            let (mut buf, len) = bare_ogm(mac(1), seqno);
+            let len = <OgmAuth>::write_tvlv(&mut buf, len, TvlvType::Mcast, &[1; 12]);
+            buf[TVLV_LEN_OFF + 1] = (len - OGM_HDR) as u8;
+            // What BLE leaves an OGM: 270 B less the link header.
+            let len = a.augment_ogm_lazy(0, &mut buf[..256], len).unwrap();
+            let tail = &buf[OGM_HDR..len];
+            certificates += usize::from(find_tvlv(tail, TvlvType::Cert).is_some());
+            groups += usize::from(find_tvlv(tail, TvlvType::Mcast).is_some());
+        }
+        assert_eq!(certificates + groups, 38);
+        assert!(
+            (14..=24).contains(&groups),
+            "{groups} of 38 name the groups"
+        );
+    }
+
     /// Design 39 test 7. A renewal changes the certificate in force, so the
     /// next three OGMs announce the *new* one in full.
     #[test]

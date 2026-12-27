@@ -5448,14 +5448,15 @@ mod tests {
         }
     }
 
-    /// A relay that runs lazy certificates always keeps one that comes by.
+    /// What the relay itself does with its certificate says nothing about how
+    /// often the origin sends one, so it takes turns all the same.
     #[test]
-    fn a_lazy_relay_keeps_the_certificate_on_a_capped_link() {
+    fn a_lazy_relay_passes_on_the_groups_too() {
         let origin = origin_in(1);
-        for nth in 1..=12 {
-            let (sent, _) = relayed(&origin, nth, true);
-            assert_eq!(carries(on(&sent, 1).next().unwrap()), ONLY_CERTIFICATE);
-        }
+        let kinds: Vec<_> = (1..=12)
+            .map(|nth| carries(on(&relayed(&origin, nth, true).0, 1).next().unwrap()))
+            .collect();
+        assert!(kinds.contains(&ONLY_CERTIFICATE) && kinds.contains(&ONLY_GROUPS));
     }
 
     /// The copy that goes out on every link at once skips one it does not fit,
