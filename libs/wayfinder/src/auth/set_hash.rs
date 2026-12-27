@@ -19,6 +19,19 @@ const SILENT_INTERVALS: u32 = 5;
 /// seconds. As long an agreement starts its waits again from one `i_max`.
 const LONGEST_WAIT_SECS: u32 = 3600;
 
+/// Over time, at most one in this many of a link's settled OGMs, one per
+/// `i_max`, carries records for a repair.
+///
+/// An old OGM replayed from a member that is not there starts a repair, as does
+/// a member that goes silent and comes back. This bounds what either can make
+/// this node send. A repair is for the whole link, so a neighbour that really
+/// lacks a record hears the ones they start.
+const REPAIR_SHARE: u32 = 8;
+
+/// How many OGMs with records for a repair a link may send ahead of
+/// [`REPAIR_SHARE`]. An honest neighbour's own waits rarely reach this.
+const REPAIR_BURST: u32 = 16;
+
 /// What a direct neighbour's last hash said, on one link.
 #[derive(Debug, Clone, Copy)]
 struct HashRow {
@@ -32,8 +45,8 @@ struct HashRow {
     full: bool,
     /// Whole offers made since the wait last started again.
     offers: u8,
-    /// How many of this node's records the current offer has sent.
-    sent: u16,
+    /// It differed when the offer now going out on its link began.
+    in_offer: bool,
     /// The number of the last OGM read.
     seqno: u32,
     /// The second at which this row is dropped.
@@ -74,18 +87,48 @@ pub(super) enum Owed {
     },
 }
 
+/// What a link owes its neighbours as a whole.
+///
+/// Every instant is in seconds of [`OgmAuth::set_time`]'s monotonic clock.
+#[derive(Debug, Clone, Copy)]
+struct HashLink {
+    /// Until when a neighbour without a row counts as being there.
+    rowless_until: u32,
+    /// Its `i_max` in seconds, as last given to [`HashRows::note`].
+    i_max: u32,
+    /// Until when [`REPAIR_SHARE`] has paid for the repair OGMs sent.
+    paid_until: u32,
+    /// How many of this node's records the offer now going out has sent, or
+    /// `None` between offers.
+    sent: Option<u16>,
+}
+
+impl HashLink {
+    /// Nobody heard yet.
+    const NEW: Self = Self {
+        rowless_until: 0,
+        i_max: 0,
+        paid_until: 0,
+        sent: None,
+    };
+
+    /// What one repair OGM costs, in seconds of [`paid_until`](Self::paid_until).
+    fn cost(&self) -> u32 {
+        self.i_max.saturating_mul(REPAIR_SHARE)
+    }
+}
+
+/// Which interfaces a neighbour is on.
+pub(super) type Links = [bool; crate::MAX_INTERFACES];
+
 /// What each direct neighbour's hash said, at most `N` neighbours and links.
 ///
 /// Every instant is in seconds of [`OgmAuth::set_time`]'s monotonic clock.
 pub(super) struct HashRows<const N: usize> {
     /// The rows. A neighbour heard on two links has two.
     rows: HVec<HashRow, N>,
-    /// Per link, the second until which a neighbour without a row counts as
-    /// being there.
-    rowless_until: [u32; crate::MAX_INTERFACES],
-    /// Per link, its `i_max` in seconds as last given to
-    /// [`note`](Self::note).
-    i_max: [u32; crate::MAX_INTERFACES],
+    /// Per interface, what the rows on it share.
+    links: [HashLink; crate::MAX_INTERFACES],
 }
 
 impl<const N: usize> HashRows<N> {
@@ -93,8 +136,7 @@ impl<const N: usize> HashRows<N> {
     pub(super) const fn new() -> Self {
         Self {
             rows: HVec::new(),
-            rowless_until: [0; crate::MAX_INTERFACES],
-            i_max: [0; crate::MAX_INTERFACES],
+            links: [HashLink::NEW; crate::MAX_INTERFACES],
         }
     }
 
@@ -104,14 +146,18 @@ impl<const N: usize> HashRows<N> {
         let link = usize::from(heard.iface);
         let expires = now.saturating_add(heard.i_max.saturating_mul(SILENT_INTERVALS));
         self.rows.retain(|r| r.expires > now);
-        self.i_max[link] = heard.i_max;
+        self.links[link].i_max = heard.i_max;
         if let Some(row) = self
             .rows
             .iter_mut()
             .find(|r| r.mac == heard.mac && r.iface == heard.iface)
         {
-            // An OGM recorded earlier and replayed says nothing about now.
-            if heard.seqno.wrapping_sub(row.seqno).cast_signed() <= 0 {
+            // An OGM no newer than the last is one recorded earlier, or from a
+            // neighbour that restarted and counts from 1 again. Believed only
+            // if it differs: at worst that starts a repair nobody needs, where
+            // ignoring it could leave a neighbour without a revocation.
+            let newer = heard.seqno.wrapping_sub(row.seqno).cast_signed() > 0;
+            if !newer && heard.agrees {
                 return false;
             }
             if heard.agrees && !row.agrees {
@@ -127,9 +173,11 @@ impl<const N: usize> HashRows<N> {
                 row.offer_at_once();
             }
             row.agrees = heard.agrees;
-            row.full = heard.full;
-            row.seqno = heard.seqno;
-            row.expires = expires;
+            if newer {
+                row.full = heard.full;
+                row.seqno = heard.seqno;
+                row.expires = expires;
+            }
         } else {
             let row = HashRow {
                 mac: heard.mac,
@@ -137,7 +185,7 @@ impl<const N: usize> HashRows<N> {
                 agrees: heard.agrees,
                 full: heard.full,
                 offers: 0,
-                sent: 0,
+                in_offer: false,
                 seqno: heard.seqno,
                 expires,
                 agreed_since: now,
@@ -154,7 +202,8 @@ impl<const N: usize> HashRows<N> {
                     }
                     None => (link, expires),
                 };
-                self.rowless_until[link] = self.rowless_until[link].max(until);
+                let rowless = &mut self.links[link].rowless_until;
+                *rowless = (*rowless).max(until);
             }
         }
         let link = usize::from(heard.iface);
@@ -162,7 +211,7 @@ impl<const N: usize> HashRows<N> {
             .iter()
             .filter(|r| r.iface == heard.iface)
             .all(|r| r.agrees)
-            && self.rowless_until[link] <= now
+            && self.links[link].rowless_until <= now
     }
 
     /// This node learned a record that revokes `revoked`: nobody else is known to
@@ -172,7 +221,7 @@ impl<const N: usize> HashRows<N> {
     /// revoked, so that it stops sending, and its answer cannot be read.
     pub(super) fn set_changed(&mut self, revoked: Mac) {
         for row in self.rows.iter().filter(|r| r.mac == revoked) {
-            let until = &mut self.rowless_until[usize::from(row.iface)];
+            let until = &mut self.links[usize::from(row.iface)].rowless_until;
             *until = (*until).max(row.expires);
         }
         self.rows.retain(|r| r.mac != revoked);
@@ -180,31 +229,74 @@ impl<const N: usize> HashRows<N> {
             row.agrees = false;
             row.offer_at_once();
         }
+        self.restart_offers();
+    }
+
+    /// The list of records was reordered, and [`HashLink::sent`] counts by
+    /// position: every offer under way starts again from the first record.
+    pub(super) fn restart_offers(&mut self) {
+        for link in &mut self.links {
+            link.sent = link.sent.map(|_| 0);
+        }
+    }
+
+    /// The interfaces with a neighbour at second `now`, or all of them if there
+    /// is none anywhere.
+    pub(super) fn links_in_use(&self, now: u32) -> Links {
+        let mut links = self.links.map(|link| link.rowless_until > now);
+        for row in self.rows.iter().filter(|r| r.expires > now) {
+            links[usize::from(row.iface)] = true;
+        }
+        if links.contains(&true) {
+            links
+        } else {
+            [true; crate::MAX_INTERFACES]
+        }
     }
 
     /// What the OGM leaving on `iface_idx` at second `now` should carry.
     /// `has_new` is whether any record has sends left there.
-    pub(super) fn owed(&self, now: u32, iface_idx: usize, has_new: bool) -> Owed {
-        let differing = self
+    ///
+    /// Begins an offer if one is due and [`REPAIR_SHARE`] allows it.
+    pub(super) fn owed(&mut self, now: u32, iface_idx: usize, has_new: bool) -> Owed {
+        let Some(link) = self.links.get_mut(iface_idx) else {
+            return Owed::Nothing;
+        };
+        let mut differing = self
             .rows
-            .iter()
+            .iter_mut()
             .filter(|r| usize::from(r.iface) == iface_idx && !r.agrees && r.expires > now);
         if has_new {
-            let rowless = self
-                .rowless_until
-                .get(iface_idx)
-                .is_some_and(|&until| until > now);
-            return if rowless || differing.count() > 0 {
+            return if link.rowless_until > now || differing.next().is_some() {
                 Owed::New
             } else {
                 Owed::Nothing
             };
         }
-        differing
-            .filter(|r| r.wants_offer(now))
-            .map(|r| usize::from(r.sent))
-            .min()
-            .map_or(Owed::Nothing, |from| Owed::Repair { from })
+        if let Some(sent) = link.sent {
+            if differing.any(|r| r.in_offer) {
+                return Owed::Repair { from: sent.into() };
+            }
+            // Whoever it was for agrees by now, or is gone.
+            link.sent = None;
+        }
+        if link.paid_until.saturating_sub(now) >= link.cost().saturating_mul(REPAIR_BURST) {
+            return Owed::Nothing;
+        }
+        let mut due = false;
+        for row in self
+            .rows
+            .iter_mut()
+            .filter(|r| usize::from(r.iface) == iface_idx)
+        {
+            row.in_offer = !row.agrees && row.expires > now && row.wants_offer(now);
+            due |= row.in_offer;
+        }
+        if !due {
+            return Owed::Nothing;
+        }
+        link.sent = Some(0);
+        Owed::Repair { from: 0 }
     }
 
     /// The OGM leaving on `iface_idx` at second `now` carried the records from
@@ -217,23 +309,26 @@ impl<const N: usize> HashRows<N> {
         to: usize,
         held: usize,
     ) {
-        let Some(&i_max) = self.i_max.get(iface_idx) else {
+        let Some(link) = self.links.get_mut(iface_idx) else {
             return;
         };
-        for row in self.rows.iter_mut().filter(|r| {
-            usize::from(r.iface) == iface_idx
-                && !r.agrees
-                && r.wants_offer(now)
-                && (from..to).contains(&usize::from(r.sent))
-        }) {
-            if to < held {
-                row.sent = u16::try_from(to).unwrap_or(u16::MAX);
-                continue;
-            }
-            let wait = i_max
+        if to > from {
+            link.paid_until = link.paid_until.max(now).saturating_add(link.cost());
+        }
+        if to < held {
+            link.sent = Some(u16::try_from(to).unwrap_or(u16::MAX));
+            return;
+        }
+        link.sent = None;
+        for row in self
+            .rows
+            .iter_mut()
+            .filter(|r| usize::from(r.iface) == iface_idx && r.in_offer && !r.agrees)
+        {
+            let wait = link
+                .i_max
                 .checked_shl(row.offers.into())
                 .map_or(LONGEST_WAIT_SECS, |w| w.min(LONGEST_WAIT_SECS));
-            row.sent = 0;
             row.next_offer = now.saturating_add(wait);
             // Past this many doublings every wait is the longest one.
             row.offers = (row.offers + 1).min(12);
@@ -245,7 +340,6 @@ impl HashRow {
     /// Start the waits again, with an offer now.
     fn offer_at_once(&mut self) {
         self.offers = 0;
-        self.sent = 0;
         self.next_offer = 0;
     }
 
@@ -331,6 +425,8 @@ mod tests {
     use super::Heard;
     use super::LIST_FULL;
     use super::Owed;
+    use super::REPAIR_BURST;
+    use super::REPAIR_SHARE;
     use wayfinder_auth::Authority;
 
     /// The header byte with the `full` bit and the hash's high bits.
@@ -768,9 +864,9 @@ mod tests {
         assert_eq!(carried(&mut a), [9]);
     }
 
-    /// A recorded OGM must not end a repair, nor start one.
+    /// A recorded OGM must not end a repair.
     #[test]
-    fn an_ogm_no_newer_than_the_last_is_ignored() {
+    fn an_ogm_no_newer_than_the_last_cannot_say_that_it_agrees() {
         let mut a = node::<4, 4>();
         learns(&mut a, 9);
         says(&mut a, 3, 0, 5, Says::Nothing);
@@ -780,8 +876,92 @@ mod tests {
         }
         says(&mut a, 3, 0, 6, Says::Same);
         assert_eq!(carried(&mut a), []);
-        says(&mut a, 3, 0, 5, Says::Nothing);
+    }
+
+    /// A restarted neighbour counts from 1 again. Someone who replays one of
+    /// its earlier OGMs, with a high number and a hash that agrees, must not
+    /// make this node deaf to the real ones.
+    #[test]
+    fn a_neighbor_that_restarted_without_its_list_is_repaired_at_once() {
+        let mut a = node::<4, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 3, 0, 1000, Says::Same);
         assert_eq!(carried(&mut a), []);
+        says(&mut a, 3, 0, 1, Says::Nothing);
+        assert_eq!(carried(&mut a), [9]);
+    }
+
+    /// An outsider can replay an OGM recorded before the revocation, with its
+    /// signer's address as the link source. That gives the signer a row that
+    /// differs, and a new one each time the last runs out.
+    #[test]
+    fn replayed_ogms_cannot_make_a_node_repeat_its_list_without_end() {
+        const SECS: u64 = 1800;
+        let mut a = node::<8, 8>();
+        for n in 10..14 {
+            learns(&mut a, n);
+        }
+        says(&mut a, 3, 0, 1, Says::Same);
+        assert_eq!(carried(&mut a), [], "nothing is new");
+        let recorded: Vec<_> = (4..9).map(|n| (mac(n), bare_ogm(mac(n), 7))).collect();
+        let mut ogms = 0u64;
+        for (i, t) in (100..100 + SECS).step_by(10).enumerate() {
+            at(&mut a, t);
+            let (src, (ogm, len)) = &recorded[i % recorded.len()];
+            a.note_neighbor_hash(*src, 0, Duration::from_secs(I_MAX), &ogm[..*len]);
+            if i % 2 == 0 {
+                ogms += u64::from(!carried(&mut a).is_empty());
+            }
+        }
+        // Without a limit, all 90 it sends here.
+        let share = SECS / I_MAX / u64::from(REPAIR_SHARE);
+        assert!(ogms <= u64::from(REPAIR_BURST) + share + 1, "{ogms} OGMs");
+        assert!(ogms > share / 2, "setup: the replays do start repairs");
+    }
+
+    /// Records leave the list when they expire, and an offer remembers how far
+    /// it got by position.
+    #[test]
+    fn an_offer_goes_on_when_the_list_shrinks_under_it() {
+        let mut a = node::<4, 8>();
+        for n in 10..14 {
+            assert!(a.ingest_revocation(&authority().revoke(mac(n), 50, 450)));
+        }
+        for n in [14, 15] {
+            learns(&mut a, n);
+        }
+        says(&mut a, 4, 0, 1, Says::Same);
+        says(&mut a, 3, 0, 1, Says::Nothing);
+        let sent: Vec<_> = (0..4).flat_map(|_| carried_in(&mut a, 0, 1)).collect();
+        assert_eq!(sent, [10, 11, 12, 13]);
+
+        at(&mut a, 190);
+        says(&mut a, 3, 0, 2, Says::Nothing);
+        at(&mut a, 280);
+        says(&mut a, 3, 0, 3, Says::Nothing);
+        at(&mut a, 370);
+        says(&mut a, 3, 0, 4, Says::Nothing);
+        at(&mut a, 450);
+        says(&mut a, 3, 0, 5, Says::Nothing);
+        let sent: Vec<_> = (0..4).flat_map(|_| carried_in(&mut a, 0, 1)).collect();
+        assert_eq!(sent, [14, 15]);
+    }
+
+    /// The links nobody is on never send a record, so its sends there say
+    /// nothing about whether it has spread.
+    #[test]
+    fn a_full_list_forgets_a_record_that_has_spread_before_a_new_one() {
+        let mut a = node::<4, 2>();
+        learns(&mut a, 9);
+        learns(&mut a, 10);
+        says(&mut a, 3, 0, 1, Says::Same);
+        learns(&mut a, 11);
+        learns(&mut a, 12);
+        let mut held: Vec<_> = a.revocations().map(|r| r.node_mac).collect();
+        held.sort_unstable();
+        let mut fresh = [mac(11).0, mac(12).0];
+        fresh.sort_unstable();
+        assert_eq!(held, fresh);
     }
 
     /// The hash in a relayed OGM is not a direct neighbour's.

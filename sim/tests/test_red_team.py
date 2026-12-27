@@ -488,3 +488,26 @@ def test_a_skipped_seed_lost_its_quiet_minute_to_lockstep(seed):
         red_team._outsider_run(1500.0, 5.0, seed=seed)
     assert lost.value.lost > 0
     assert lost.value.overlapped == lost.value.lost, str(lost.value)
+
+
+def test_a_correctly_certified_signed_ogm_is_admitted():
+    """The control for every attack built on ``signed_ogm``: they expect a
+    refusal, and an OGM whose signature no longer matches the router's format
+    is refused whatever the certificate says.
+    """
+    m = red_team.mesh()
+    sim = red_team.Simulation(
+        [
+            red_team.Node("victim", credential=red_team.Credential()),
+            red_team.Node("eve"),
+        ],
+        [red_team.pair("victim", "eve", red_team.PerfectWire())],
+        mesh=m,
+    )
+    own = red_team.wf.PyKeypair.from_seed(red_team.EVE_SEED).derived_mac
+    keypair, cert = red_team._mint(m, own)
+    ogm = red_team.signed_ogm(keypair, cert, own, 1)
+    frame = red_team.forge.link_frame(red_team.wf.PyMac.BROADCAST, own, ogm)
+    sim.inject("eve", frame, at_s=0.5)
+    sim.run(until_s=1.0)
+    assert own in sim.driver("victim").neighbor_macs()
