@@ -757,11 +757,12 @@ mod tests {
     }
 
     /// A neighbour that still differs once nothing is new gets the whole set at
-    /// growing intervals, never faster than one `i_max`, up to one an hour.
+    /// intervals of one `i_max` first, since an offer may be lost, then growing
+    /// ones, up to one an hour.
     ///
     /// On the rows alone, since signing an OGM for each step is slow.
     #[test]
-    fn repair_backs_off_from_one_i_max_to_an_hour() {
+    fn repair_repeats_every_i_max_then_backs_off_to_an_hour() {
         let mut rows = HashRows::<4>::new();
         let mut offers = Vec::new();
         for (seqno, now) in (100..30_000).step_by(10).enumerate() {
@@ -783,9 +784,10 @@ mod tests {
         }
         assert_eq!(offers[0], 100, "the first offer does not wait");
         let gaps: Vec<_> = offers.windows(2).map(|w| w[1] - w[0]).collect();
-        assert_eq!(gaps[..8], [20, 40, 80, 160, 320, 640, 1280, 2560]);
-        assert!(gaps[8..].iter().all(|&gap| gap == 3600), "{gaps:?}");
-        assert!(gaps.len() > 10);
+        assert_eq!(gaps[..6], [20; 6]);
+        assert_eq!(gaps[6..13], [40, 80, 160, 320, 640, 1280, 2560]);
+        assert!(gaps[13..].iter().all(|&gap| gap == 3600), "{gaps:?}");
+        assert!(gaps.len() > 15);
     }
 
     /// The case of #296: a node that heard nothing while the record was new.
