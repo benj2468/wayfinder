@@ -2970,9 +2970,10 @@ mod tests {
             assert_eq!(m.revocation_mismatch_neighbors, u32::from(t == 700));
         }
         let m = RouterAdapter::new(&mut router, Duration::from_secs(700)).node_metrics();
-        // Six first sends from 140 s on, then repairs at 380, 420, 460, 540 and
-        // 700 s: the wait doubles from the link's 20 s.
-        assert_eq!(m.revocation_repairs, 5);
+        // Six first sends from 140 s on, then a repair in every OGM from 380 to
+        // 660 s: six waits are the link's 20 s, the seventh 40 s, and the eighth
+        // 80 s.
+        assert_eq!(m.revocation_repairs, 8);
     }
 
     /// An alarm raised anywhere in the process is readable through the provider
