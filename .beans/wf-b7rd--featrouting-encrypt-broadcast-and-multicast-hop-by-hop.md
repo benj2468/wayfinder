@@ -9,7 +9,7 @@ tags:
     - area::driver
     - effort::L
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-27T01:30:00Z
+updated_at: 2026-12-27T06:20:00Z
 parent: wf-w1rg
 blocked_by:
     - wf-l5cy
@@ -23,3 +23,4 @@ Done when:
 - an outsider's or another mesh's broadcast is refused at the first hop. This completes wf-bc5t
 - a silent mesh sends nothing extra, measured in the simulator, as is the airtime of a crowded LoRa channel in use
 - revoking a neighbour changes the keys it held
+- forged frames on a LoRa channel cause no more airtime than §3.3 says, in the simulator, and honest nodes still join

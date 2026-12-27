@@ -1,11 +1,9 @@
 # 27 — Link-layer encryption (MACsec-shaped, per link)
 
-**Status:** Used by design 70 for broadcast, multicast and other user data not already sealed end to
-end. Design 70 §3.3 lists what it changes here: these frames only and not adverts, one setting for the
-node, no pre-shared keys at first. Where the two differ, design 70 wins. Was: Proposed (revision 3). Buildable from this doc once the §10 gate
-passes. Revision 3 makes **certificate-keyed exchange the primary keying** and
-demotes a pre-shared key to a fallback for meshes with no trust anchor; it
-replaces revision 2's two-phase plan.
+**Status:** Proposed (revision 3), as amended by design 70 §3.3. Design 70 uses this layer for
+broadcast, multicast and other user data not already sealed end to end, and wins where the two
+differ. Revision 3 makes **certificate-keyed exchange the primary keying** and demotes a pre-shared
+key to a fallback for meshes with no trust anchor; it replaces revision 2's two-phase plan.
 
 **Scope:** a new `no_std` crate `libs/wayfinder-linksec` (the sans-I/O SecY:
 framing, AEAD, replay state, and the key-exchange messages); a `LinkSec` table

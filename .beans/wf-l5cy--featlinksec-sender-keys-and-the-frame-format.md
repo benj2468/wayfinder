@@ -8,10 +8,10 @@ tags:
     - area::auth
     - effort::L
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-27T01:30:00Z
+updated_at: 2026-12-27T06:20:00Z
 parent: wf-w1rg
 ---
 
-🤖 Design 27 §4.2 to §4.7 as changed by design 70 §3.3. The new `no_std` crate `libs/wayfinder-linksec`: seal and open a frame, the replay window, and the one-hop key exchange. No pre-shared keys. A certified neighbour's key is requested on the first unknown frame.
+🤖 Design 27 §4.2 to §4.7 as changed by design 70 §3.3. The new `no_std` crate `libs/wayfinder-linksec`: seal and open a frame, the replay window, and the one-hop key exchange. No pre-shared keys. A certified neighbour's key is requested on the first unknown frame, within the budget in §3.3.
 
-Done when design 27 §11's tests for the crate pass, the real exchange sizes are pinned by a test and fit BLE's 270 bytes, and both parsers have fuzz targets.
+Done when design 27 §11's tests for the crate pass, as design 70 §3.3 changes them, the real exchange sizes are pinned by a test and fit BLE's 270 bytes, and both parsers have fuzz targets.
