@@ -308,6 +308,32 @@ hop, over 60 seeds of 160 s, without and with the change: none at 0% loss, 3.2% 
 20% loss (2.3% and 2.0% with four revoked), 45% and 45% at 40% loss (41% and 40%). What it
 costs a node that lacks the certificate is in §5.
 
+### 4.2 Six short waits before the waits grow (`wf-rwt8`)
+
+An offer that was lost looks the same as one that did not help. As first built, every wait
+was twice the last, so on a busy LoRa channel, where about half the offers are lost, four
+losses in a row put the next one more than five minutes away. A node in range of its
+neighbour then went on accepting a revoked member for 10 to 20 minutes after a jam.
+
+The red-team LoRa case, 30 s of jamming, 1,000 runs for each jammer. Runs in which the
+jammed node still lacks the record, counted from the end of the jam:
+
+| Jammer | after 125 s, before | now | after 600 s, before | now |
+| --- | --- | --- | --- | --- |
+| reactive | 77 | 4 | 21 | 0 |
+| pulsed | 78 | 4 | 19 | 0 |
+| spread | 77 | 4 | 21 | 0 |
+
+**Cost.** None in 344 ordinary runs (LoRa and 802.15.4, 0 to 40% loss, 1 and 4 revoked): the
+airtime is the same to within 1%, because a neighbour that got the offer ends the waits. A neighbour
+that never agrees gets 5 more offers, once. The limit for each link (§3.4) is unchanged,
+so an attacker can't make a node send more than before. The BLE restart case of §5 gives
+the same times.
+
+Three, four and eight short waits were tried as well: 45, 36 and 12 of 3,000 reactive runs over 125 s,
+against 13 with six and 240 before. Starting the next offer as soon as the neighbour is heard to
+differ again gave 9, but sends offers closer than one `i_max` apart.
+
 ## 5. Correctness and edge cases
 
 - **It ends.** Agreement stops all sending. Without agreement, a new record goes

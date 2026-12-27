@@ -1,14 +1,14 @@
 ---
 # wf-rwt8
 title: 'fix(auth): a node jammed through a revocation can lack it for 10 to 20 minutes on lora'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - area::auth
     - type::security
 created_at: 2026-12-27T15:50:00Z
-updated_at: 2026-12-27T15:50:00Z
+updated_at: 2026-12-27T19:00:00Z
 ---
 
 On LoRa, about 8% of nodes that were jammed while a revocation spread still accept the revoked member two minutes after the jam ends, and 2% after ten minutes. All learn it in the end.
@@ -28,3 +28,7 @@ The median is 16 s. The 21 reactive runs over 600 s learned it after 636 to 1,30
 **What a fix has to weigh.** The growing waits are what keeps a neighbour that never agrees from costing airtime for good. Two ideas, neither tried: send each late try in two adverts, or start the waits again when a neighbour is heard after a silence. The second gives an outsider with recorded adverts a way to restart them, which the limit per link would have to bound.
 
 The six red-team cases judge seed 0 alone, so they pass or fail with that draw.
+
+## Summary of Changes
+
+The first six waits between two offers are one `i_max` each, and only then does each wait double (design 68 §4.2). Of 1,000 reactively jammed runs, 4 lack the revocation 125 s after the jam (77 before) and none after 600 s (21 before). Airtime in ordinary runs does not change. Simulation only.
