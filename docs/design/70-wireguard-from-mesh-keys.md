@@ -36,9 +36,11 @@ addressing, names, neighbour-lookup answering or joining of meshes.
 
 - Boards as tunnel ends (they have no IP stack). They relay encrypted traffic as they do any other.
 - Machines behind a node: a bridged TAP or `RawL2Egress`.
-- Multicast through the tunnel. mDNS and default ROS 2 discovery keep using the plain TAP.
-- LoRa, BLE and 802.15.4 paths. The tunnel's IPv6 needs 1,280-byte packets, and those links
-  reassemble at most 512 bytes (BLE 270). Small packets would cross, larger ones would vanish.
+- Encrypted multicast, for now. Ben wants it, and WireGuard cannot do it (§10), so it gets its own
+  design (wf-mc5e). Until then mDNS and default ROS 2 discovery keep using the plain TAP.
+- Paths over a link that cannot carry the tunnel's packets. IPv6 needs 1,280 bytes inside the
+  tunnel, about 1,421 in a mesh frame (1,373 with short headers). This goes by size, not by radio:
+  any link that carries that much works.
 
 ## 3. Design
 
@@ -60,11 +62,15 @@ This design reuses the certificate's key:
 | certificate change, boards updated | none | yes, unless fetched separately |
 | one secret in two protocols | yes | no |
 
-**Why reuse is acceptable.** The two uses turn the shared secret into keys differently. Ours is
-`BLAKE2s("wayfinder-pairwise-v1" ‖ dh)`. WireGuard feeds it to HKDF over HMAC-BLAKE2s. Neither
-outputs the raw secret, and ours only runs against keys the mesh root has signed. This is an
-argument, not a proof: WireGuard's published proofs assume its key is used nowhere else. **The
-security review should check this point first.** What it costs in practice: the kernel now
+**Reuse goes against the usual advice.** WireGuard is built on Noise, whose specification says a
+static key "should not be used outside of Noise", because reuse "would require extremely careful
+analysis" ([§14](https://noiseprotocol.org/noise.html)). **Nobody independent has done that analysis.**
+The case for it here: the two uses turn the shared secret into keys differently. Ours is one hash
+of 53 bytes, `BLAKE2s("wayfinder-pairwise-v1" ‖ dh)`. WireGuard feeds it to HKDF over
+HMAC-BLAKE2s, whose hash inputs all start with a 64-byte key block, so the two never hash the same
+input. Neither outputs the raw secret, and ours only runs against keys the mesh root has signed.
+**The security review should check this point first.** If it fails, the way out is a separate key
+in the certificate (the right-hand column). What reuse costs in practice: the kernel now
 holds the key too, and a process with `CAP_NET_ADMIN` can read it with `wg show`. Whoever has it
 can forge that node's per-hop tags as well as open its tunnels. It cannot sign adverts, which
 use the Ed25519 key. Root could already read the seed file.
@@ -90,6 +96,13 @@ use the Ed25519 key. Root could already read the seed file.
 **Applications have to use the tunnel address.** Traffic to a node's existing TAP address, such
 as `10.0.0.7`, still goes out unencrypted. The setting's documentation and the CLI must say so.
 
+**IPv4 comes in a later PR** (§8). Programs that only speak IPv4 cannot use the tunnel until then. An
+IPv4 address has room for about 22 bits of the key's hash, so two nodes can get the same one:
+about 1 mesh in 8,500 at 32 nodes, and 1 in 9 at 1,000. The authority already sees every member,
+so it refuses to enrol a node whose address is taken, and that node makes a new key. The
+certificate does not change, and nothing is added on the air. The range has to be a setting,
+because any private IPv4 range may already be in use at a site, and Tailscale uses `100.64.0.0/10`.
+
 The `/48` is routed to the tunnel interface only. If a node has no peer for an address, the
 kernel returns an error. It never falls back to the plain TAP (tested, §5).
 
@@ -114,7 +127,8 @@ X25519 key, and answer in that node's place.
 Adding a peer sends nothing. WireGuard starts a handshake when the first packet is sent, and
 `PersistentKeepalive` stays off.
 
-At most 1,024 peers are kept, the host profile's key capacity.
+The code stops at 1,024 peers, the host profile's key capacity. That is a safety limit, not a target:
+one mesh is meant for about 32 nodes (design 65). Boards hold no peers.
 
 ### 3.4 Nodes whose clock is wrong
 
@@ -210,9 +224,21 @@ many peers, and a lossy mesh.
 local_egress:
   type: Tap
   device_name: tap0
-  wireguard: {}            # absent = off. Optional: device_name (wfe0), port (51820)
+  wireguard: {}            # absent = off
+    # device_name: wfe0    # the encrypted interface ("Wayfinder encrypted")
+    # port: 51820          # the UDP port WireGuard uses on the TAP, the same on every node
+    # mtu: 1331            # largest packet in the tunnel, 1280 to the TAP's MTU minus 80
 ```
 
+- **`wfe0` is a second interface beside the TAP.** The kernel's WireGuard makes it, and it
+  carries IP only, like a TUN. Programs reach it through the tunnel address. The TAP stays as it is,
+  and WireGuard's own packets travel over it.
+- **There is no cipher to choose.** WireGuard has one fixed set (ChaCha20-Poly1305, Curve25519,
+  BLAKE2s). Changing it means changing the protocol.
+- **Linux 5.6 or newer**, where WireGuard became part of the kernel, built with `CONFIG_WIREGUARD`. The
+  stock NVIDIA Jetson kernel is reported to
+  [leave it out](https://forums.developer.nvidia.com/t/feature-request-enable-wireguard-in-jetson-linux-kernels/335507).
+  Our own Orin image has not been checked. Tested on 6.8 and 6.18.
 - **Startup fails with a clear message** if the kernel has no WireGuard, IPv6 is off, or the TAP
   MTU is under 1,360. The tunnel's MTU is the TAP's minus 80. A container needs the host's kernel
   module and `net.ipv6.conf.all.disable_ipv6=0`.
@@ -229,6 +255,7 @@ local_egress:
 | 1 | addresses, peer comparison, kernel set-up, the setting, the clock rule | fixed address examples. Each row of §3.3. A certificate without an advert adds no peer. NixOS test: two nodes enrol and ping through the tunnel, and a relay's capture holds no plain text. Revoke one and it stops |
 | 2 | short headers | round trip for every message type. A frame that differs in any field is left alone. Fuzz target. The same NixOS test with captured frame sizes |
 | 3 | `GetWireGuardStatus`, CLI, dashboard, container files, the website's encryption text | request table and CLI tests |
+| 4 | IPv4 tunnel addresses (§3.2) | the authority refuses a taken address. NixOS test over IPv4 |
 
 The kernel is reached through a small trait, so PR 1's logic is tested without root.
 
@@ -236,12 +263,13 @@ The kernel is reached through a small trait, so PR 1's logic is tested without r
 
 Merging accepts these:
 
-1. **Reuse the certificate's key** (§3.1) rather than provision a second one.
-2. **IPv6 tunnel addresses only.** An IPv4 address of 22 or so free bits clashes too easily to be
-   computed from a key, so it would need someone to hand them out.
+1. **Reuse the certificate's key** (§3.1) rather than provision a second one, if the security review
+   agrees.
+2. **IPv6 tunnel addresses first, IPv4 in PR 4**, computed from the key and checked by the authority.
 3. **Plain traffic is still allowed** on the TAP while this is on. A setting that blocks it can follow.
 4. **Park design 27** (encrypting each radio link). It would still be the way to protect boards,
-   LoRa and the mesh's own adverts, which this does not. Its status line changes in this PR.
+   LoRa and the mesh's own adverts, which this does not. Its status line changes in this PR. Under
+   the tunnel it would only add hiding who talks to whom, at the cost of more bytes on every hop.
 
 ## 10. Alternatives
 
@@ -250,8 +278,20 @@ Merging accepts these:
 - **WireGuard inside our process** (`boringtun`, BSD-3). It would send short frames without §3.5
   and work on macOS. It moves encryption out of the kernel and makes us track its fixes. Worth
   another look if macOS nodes matter.
-- **Tailscale or Headscale** (design 08). Already used between sites, but needs the coordination
-  server, and so internet for a cloud one.
+- **Tailscale with our Headscale** (design 08), run over the TAP. It would encrypt, and stays the way
+  to join sites. If the coordination server goes down, nodes that are already connected
+  [keep working](https://tailscale.com/docs/reference/coordination-server-down) until their keys
+  expire, but no node can be added or have its keys revoked. A node that restarts meanwhile needs a
+  saved copy of the network map, which is
+  [new in client 1.104 and off by default](https://tailscale.com/docs/reference/client-side-netmap-caching).
+  Whether that works with Headscale is unknown. Here each node already holds its certificate and hears
+  the others' over the mesh, so an offline group works from a cold start and still learns revocations.
+- **WireGuard for multicast.** It has none: an address belongs to one peer, so a group address can
+  reach only one. The standard is a key shared by the group: IPsec multicast with
+  [G-IKEv2](https://www.rfc-editor.org/rfc/rfc9838.html) (RFC 9838, 2025, replacing GDOI), or MACsec on
+  a LAN. One transmission then serves everyone, but every revocation needs a new key at every
+  remaining member. Sending each member its own copy over WireGuard is far simpler and costs one
+  transmission each. Which to use on a shared radio is the question for wf-mc5e.
 - **Yggdrasil** (design 69 §7). It knows nothing of our certificates or revocations.
 - **A guide for doing it by hand.** Leaves the key copying and the revoking to the operator.
 

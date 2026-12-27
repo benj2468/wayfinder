@@ -40,9 +40,9 @@ use tokio::task::AbortHandle;
 
 use crate::HandshakeStamp;
 use crate::Kernel;
+use crate::MtuError;
 use crate::OwnIdentity;
 use crate::Peer;
-use crate::MtuError;
 use crate::addr;
 use crate::tunnel_mtu;
 
