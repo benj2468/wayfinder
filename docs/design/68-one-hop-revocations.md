@@ -312,23 +312,49 @@ costs a node that lacks the certificate is in §5.
 
 An offer that was lost looks the same as one that did not help. As first built, every wait
 was twice the last, so on a busy LoRa channel, where about half the offers are lost, four
-losses in a row put the next one more than five minutes away. A node in range of its
-neighbour then went on accepting a revoked member for 10 to 20 minutes after a jam.
+losses in a row put the next one 32 `i_max` away. A node in range of its neighbour then
+went on accepting a revoked member for up to 131 `i_max` after a jam.
 
-The red-team LoRa case, 30 s of jamming, 1,000 runs for each jammer. Runs in which the
-jammed node still lacks the record, counted from the end of the jam:
+The red-team LoRa case, one record, 1,000 runs for each jammer. Its links have an `i_max`
+of 10 s, so the 30 s of jamming are 3 `i_max`. Runs in which the jammed node still lacks
+the record, counted from the end of the jam:
 
-| Jammer | after 125 s, before | now | after 600 s, before | now |
+| Jammer | after 12.5 `i_max` (125 s), before | now | after 60 `i_max` (600 s), before | now |
 | --- | --- | --- | --- | --- |
 | reactive | 77 | 4 | 21 | 0 |
 | pulsed | 78 | 4 | 19 | 0 |
 | spread | 77 | 4 | 21 | 0 |
 
+**On a board these times are about 13 times longer.** The LoRa boards run an `i_max` of
+128 s, so by scaling, not by measurement, the columns are 27 minutes and 2 hours after the
+jam, the six short waits last 13 minutes, and the slowest run before this change is 4.7
+hours. A quieter channel also loses fewer offers, which these runs do not show.
+
+**The gain is for a small set.** An offer carries up to 4 records an OGM, fewer over
+BLE. Seven offers of 3 OGMs reach the limit for each link (§3.4), and the later ones wait
+for its share. The security review modelled this (not the simulator: half of all OGMs lost,
+20,000 draws a row). Share of nodes still lacking the record:
+
+| OGMs an offer takes | after 12.5 `i_max`, before | now | after 60 `i_max`, before | now |
+| --- | --- | --- | --- | --- |
+| 1 | 19% | 1% | 4.7% | 0.2% |
+| 3 | 20% | 10% | 2.7% | 0.7% |
+| 8 (32 records) | 40% | 40% | 15% | 16% |
+
+Raising the limit is not the answer, because it is what bounds a replay.
+
 **Cost.** None in 344 ordinary runs (LoRa and 802.15.4, 0 to 40% loss, 1 and 4 revoked): the
 airtime is the same to within 1%, because a neighbour that got the offer ends the waits. A neighbour
-that never agrees gets 5 more offers, once. The limit for each link (§3.4) is unchanged,
-so an attacker can't make a node send more than before. The BLE restart case of §5 gives
-the same times.
+that never agrees gets 5 more offers, once for each change of the set. The BLE restart case
+of §5 gives the same times.
+
+**Under attack.** The limit for each link is unchanged, so in the long run an attacker can't
+make a node send more than before, but it can use up the 16 OGMs sent ahead of it sooner:
+in about 18 `i_max` instead of 34 with one absent member replayed (the same model). An
+outsider that replays and jams for longer than that leaves its victim one repair OGM in 8
+`i_max` when the jam ends. After a jam of 30 `i_max`, 30% then still lack one record 12.5
+`i_max` later, against 4% before, and 0.4% after 60. Accepted: a jam of 60 `i_max` did the same to the old
+schedule, and without the replay the new one is far better.
 
 Three, four and eight short waits were tried as well: 45, 36 and 12 of 3,000 reactive runs over 125 s,
 against 13 with six and 240 before. Starting the next offer as soon as the neighbour is heard to
@@ -390,7 +416,8 @@ differ again gave 9, but sends offers closer than one `i_max` apart.
   still cut the unsigned records out by overpowering a frame, as today. The
   neighbour's next hash then shows they are missing, and they are sent again.
 - **A captured member** can claim to differ for ever. That costs each neighbour
-  the 6 sends of a new record and then the backed-off offers. Switching
+  the 6 sends of a new record, 7 offers one `i_max` apart (§4.2), and then the backed-off
+  ones. Switching
   between the two claims gains it nothing, and going silent until its row is dropped gains it
   no more than the limit for each link (§3.4). Enough captured members can fill
   a table with rows that differ. An honest neighbour then gets new records 6 times

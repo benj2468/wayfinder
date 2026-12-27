@@ -41,7 +41,8 @@ const REPORT_AFTER_SECS: u32 = 600;
 const REPAIR_SHARE: u32 = 8;
 
 /// How many OGMs with records for a repair a link may send ahead of
-/// [`REPAIR_SHARE`]. An honest neighbour's own waits rarely reach this.
+/// [`REPAIR_SHARE`]. An honest neighbour's own waits reach this only where one
+/// offer takes three OGMs or more, and then its later offers wait for the share.
 const REPAIR_BURST: u32 = 16;
 
 /// What a direct neighbour's last hash said, on one link.

@@ -32,3 +32,5 @@ The six red-team cases judge seed 0 alone, so they pass or fail with that draw.
 ## Summary of Changes
 
 The first six waits between two offers are one `i_max` each, and only then does each wait double (design 68 §4.2). Of 1,000 reactively jammed runs, 4 lack the revocation 125 s after the jam (77 before) and none after 600 s (21 before). Airtime in ordinary runs does not change. Simulation only.
+
+These runs, like the times in the title and above, have an `i_max` of 10 s and one record. The LoRa boards run 128 s, so there 125 s is about 27 minutes and 600 s about 2 hours (scaled, not measured). The gain shrinks as the set grows, to nothing at about 32 records, where the limit for each link decides.
