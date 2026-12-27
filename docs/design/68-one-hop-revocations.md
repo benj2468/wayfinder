@@ -105,12 +105,12 @@ a node reads hashes only from neighbours whose OGMs it can verify. A neighbour h
 on two links takes two rows. A row is 28 B: MAC (6), link, two flags and the
 back-off step (1 each), whether the offer now going out is for it (1), and 4 each for
 `seqno`, retry time, when it is forgotten, and when agreement began. Each of the 8
-interface slots takes 16 B more, and each held record 4 B more, for a send count per slot.
+interface slots takes 17 B more, and each held record 4 B more, for a send count per slot.
 
 | profile | rows | records | RAM in all |
 |---|---|---|---|
-| STM32F411, WL55 | 8 | 4 | 376 B |
-| nRF52840, ESP32 family | 16 | 8 | 616 B |
+| STM32F411, WL55 | 8 | 4 | 384 B |
+| nRF52840, ESP32 family | 16 | 8 | 624 B |
 | `default` | 64 | 32 | 2.0 KB |
 | `host` | 1,024 | 1,024 | 32 KB |
 
@@ -118,7 +118,8 @@ interface slots takes 16 B more, and each held record 4 B more, for a send count
 If no row agrees, or the newcomer itself agrees, the newcomer gets none. While
 a link has a neighbour with no row, that link sends new records all 6 times. So a
 board in a neighbourhood larger than its table pays what blind repeats cost
-(§4). It can still repair as many neighbours at once as it has rows.
+(§4). A neighbour with no row that differs and has room is still repaired. There is no
+row to keep its waits in, so only the link's limit (§3.4) spaces the offers.
 
 ### 3.4 Which OGMs carry records
 
@@ -151,7 +152,7 @@ a link where it was a neighbour gets the new record all 6 times.
 **The hash can only remove repeats of a new record.** If it is missing, wrong
 or lost, a new record goes out 6 times, as today, and repair then takes over.
 A neighbour with no row, because the table is full, counts as not agreeing for
-new records and gets no repair of its own.
+new records.
 
 **Beside a full certificate that leaves no room**, every second OGM carries the
 certificate's fingerprint instead, for as long as a record is owed on that link. The
@@ -350,7 +351,9 @@ costs a node that lacks the certificate is in §5.
   there. Without the limit of §3.4, five recorded members put records in every OGM a node sent. With
   it, a link spends at most one in 8 of its settled OGMs that way, each with up to 4 records of 100 B:
   one in 160 s, or in 17 min on LoRa. It cannot use up what an honest neighbour needs, because
-  that neighbour hears the repairs the replays start. A replayed OGM that agrees
+  that neighbour hears the repairs the replays start. Recordings from as many members as the
+  table has rows (8 on the smallest boards) take every row, but a neighbour on another link still
+  gets its repair, without a row (§3.3). A replayed OGM that agrees
   or says `full` cannot hide a neighbour that restarted without its list, because that neighbour's
   own OGMs still say that it differs and has room. A replayed OGM from before a neighbour's list filled
   up can start a repair that makes it drop a record. That gives an outsider nothing new: it can already
@@ -362,7 +365,7 @@ costs a node that lacks the certificate is in §5.
   between the two claims gains it nothing, and going silent until its row is dropped gains it
   no more than the limit for each link (§3.4). Enough captured members can fill
   a table with rows that differ. An honest neighbour then gets new records 6 times
-  but no repair from that node, which is what every node gets today. A member can claim to
+  and repairs without a row, at the link's limit. A member can claim to
   agree, which harms only itself. A captured relay that holds a record back can already do
   that today by dropping it.
 - **A jammer** can no longer make a node miss a revocation for good by jamming for

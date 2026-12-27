@@ -129,6 +129,10 @@ pub(super) struct HashRows<const N: usize> {
     rows: HVec<HashRow, N>,
     /// Per interface, what the rows on it share.
     links: [HashLink; crate::MAX_INTERFACES],
+    /// The interfaces on which a neighbour without a row differed and had room
+    /// since the last offer there. It has no waits of its own, so only
+    /// [`REPAIR_SHARE`] spaces its offers.
+    rowless_lacks: Links,
 }
 
 impl<const N: usize> HashRows<N> {
@@ -137,6 +141,7 @@ impl<const N: usize> HashRows<N> {
         Self {
             rows: HVec::new(),
             links: [HashLink::NEW; crate::MAX_INTERFACES],
+            rowless_lacks: [false; crate::MAX_INTERFACES],
         }
     }
 
@@ -202,7 +207,10 @@ impl<const N: usize> HashRows<N> {
                         let old = core::mem::replace(slot, row);
                         (usize::from(old.iface), old.expires)
                     }
-                    None => (link, expires),
+                    None => {
+                        self.rowless_lacks[link] |= !heard.agrees && !heard.full;
+                        (link, expires)
+                    }
                 };
                 let rowless = &mut self.links[link].rowless_until;
                 *rowless = (*rowless).max(until);
@@ -275,8 +283,9 @@ impl<const N: usize> HashRows<N> {
                 Owed::Nothing
             };
         }
+        let rowless_lacks = self.rowless_lacks[iface_idx];
         if let Some(sent) = link.sent {
-            if differing.any(|r| r.in_offer) {
+            if rowless_lacks || differing.any(|r| r.in_offer) {
                 return Owed::Repair { from: sent.into() };
             }
             // Whoever it was for agrees by now, or is gone.
@@ -285,7 +294,7 @@ impl<const N: usize> HashRows<N> {
         if link.paid_until.saturating_sub(now) >= link.cost().saturating_mul(REPAIR_BURST) {
             return Owed::Nothing;
         }
-        let mut due = false;
+        let mut due = rowless_lacks;
         for row in self
             .rows
             .iter_mut()
@@ -322,6 +331,7 @@ impl<const N: usize> HashRows<N> {
             return;
         }
         link.sent = None;
+        self.rowless_lacks[iface_idx] = false;
         for row in self
             .rows
             .iter_mut()
@@ -943,6 +953,48 @@ mod tests {
         let share = SECS / I_MAX / u64::from(REPAIR_SHARE);
         assert!(ogms <= u64::from(REPAIR_BURST) + share + 1, "{ogms} OGMs");
         assert!(ogms > share / 2, "setup: the replays do start repairs");
+    }
+
+    /// As many recordings as the table has rows take all of them, so a neighbour
+    /// on another link gets none. Its link still repairs it, a frame at a time,
+    /// and within the limit.
+    #[test]
+    fn replayed_ogms_that_fill_the_table_do_not_stop_a_repair_on_another_link() {
+        let mut a = node::<2, 4>();
+        learns(&mut a, 9);
+        learns(&mut a, 10);
+        says(&mut a, 5, 1, 1, Says::Same);
+        for n in [3, 4] {
+            says(&mut a, n, 0, 7, Says::Nothing);
+        }
+        let mut sent = Vec::new();
+        for n in 1..=40 {
+            at(&mut a, 100 + u64::from(n));
+            for n in [3, 4] {
+                says(&mut a, n, 0, 7, Says::Nothing);
+            }
+            says(&mut a, 6, 1, n, Says::Nothing);
+            sent.push(carried_in(&mut a, 1, 1));
+        }
+        assert_eq!(sent[..2], [[9], [10]]);
+        let ogms = sent.iter().filter(|records| !records.is_empty()).count();
+        assert!(ogms <= REPAIR_BURST as usize + 2, "{ogms} OGMs");
+    }
+
+    /// A neighbour without a row that has no room is not sent the set either.
+    #[test]
+    fn a_full_neighbor_without_a_row_is_not_repaired() {
+        let mut a = node::<2, 4>();
+        learns(&mut a, 9);
+        says(&mut a, 5, 1, 1, Says::Same);
+        for n in [3, 4] {
+            says(&mut a, n, 0, 7, Says::Nothing);
+        }
+        says(&mut a, 6, 1, 1, Says::Full);
+        for _ in 0..REVOKE_FLOOD_BUDGET {
+            carried_in(&mut a, 1, 2);
+        }
+        assert_eq!(carried_in(&mut a, 1, 2), []);
     }
 
     /// Records leave the list when they expire, and an offer remembers how far
