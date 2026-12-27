@@ -3,6 +3,8 @@ packets go."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -42,3 +44,17 @@ def test_exits_and_returns() -> None:
     assert ds.exits_and_returns([(0.0, False), (9.0, False)]) == (0, 0)
     # A gap shorter than CLEAR_S is not an exit.
     assert ds.exits_and_returns([(0.0, True), (3.0, False), (4.0, True)]) == (0, 0)
+
+
+def test_where_failing_leaves_other_rows_to_the_router() -> None:
+    cand = np.zeros((2, ds.MAX_PATHS, len(ds.CANDIDATE_FEATURES)), dtype=np.float32)
+    mask = np.zeros((2, ds.MAX_PATHS), dtype=bool)
+    mask[:, :2] = True
+    cand[..., ds.CANDIDATE_FEATURES.index("delivery")] = 1.0
+    cand[..., ds.CANDIDATE_FEATURES.index("delivery_judged")] = (
+        np.log1p(ds.FAILING_MIN_JUDGED) / ds.LOG_SCALE
+    )
+    cand[0, 1, ds.CANDIDATE_FEATURES.index("delivery")] = 0.0
+    batch = SimpleNamespace(candidates=cand, mask=mask)
+    picks = ds.where_failing(lambda _, b: np.zeros(2, dtype=int))(None, batch)
+    assert list(picks) == [0, ds.NO_LABEL]

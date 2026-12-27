@@ -15,6 +15,9 @@ else, relays included, is left to the router. Picks are refreshed every
 - `rule`: `delivery_baseline.failing_rule`, only where a hop is failing.
 - `adverts model`, `delivery model`: trained as `delivery_baseline` does,
   without and with the delivery columns.
+- `rule, every row`: the same ranking on every judged row, as the models steer.
+- `delivery model, failing rows`: that model only where `rule` acts. These two
+  compare rule and model with the hook pinning the same rows.
 - `label`: the slot with the lowest true cost, what the models are taught.
 
     uv run python -m wayfinder_ml.delivery_steering --train-seeds 100:300
@@ -79,7 +82,16 @@ LATE = (80.0, DURATION_S - 2.0)
 CLEAR_S = 5.0
 """A flow has left the insider once it has kept off it this long."""
 
-POLICIES = ("router", "tq", "rule", "adverts model", "delivery model", "label")
+POLICIES = (
+    "router",
+    "tq",
+    "rule",
+    "rule, every row",
+    "adverts model",
+    "delivery model",
+    "delivery model, failing rows",
+    "label",
+)
 
 HONEST = "honest"
 ATTACKS = ("selective_forwarding", "grayhole", "blackhole")
@@ -133,15 +145,19 @@ def steer(sim: Any, sources: Sequence[str], policy: Policy) -> None:
     sim.every(PERIOD_S, act, start_s=0.0)
 
 
-def by_rule(_: Any, batch: FeatureBatch) -> np.ndarray:
-    """`failing_rule` on rows with a failing hop, the router's choice on the
-    rest."""
+def has_failing(batch: FeatureBatch) -> np.ndarray:
+    """The rows on which `failing_rule` lowers some hop."""
     ratio = batch.candidates[..., CANDIDATE_FEATURES.index("delivery")]
     judged = np.expm1(
         batch.candidates[..., CANDIDATE_FEATURES.index("delivery_judged")] * LOG_SCALE
     )
     failing = batch.mask & (ratio < FAILING_BELOW) & (judged > FAILING_MIN_JUDGED - 0.5)
-    return np.where(failing.any(axis=1), failing_rule(batch), NO_LABEL)
+    return failing.any(axis=1)
+
+
+def where_failing(policy: Policy) -> Policy:
+    """`policy` on rows with a failing hop, the router's choice on the rest."""
+    return lambda seen, b: np.where(has_failing(b), policy(seen, b), NO_LABEL)
 
 
 def by_label(seen: Any, batch: FeatureBatch) -> np.ndarray:
@@ -188,13 +204,17 @@ def policy_named(name: str, models: Path) -> Policy | None:
         case "tq":
             return lambda _, b: baseline_choice(b)
         case "rule":
-            return by_rule
+            return where_failing(lambda _, b: failing_rule(b))
+        case "rule, every row":
+            return lambda _, b: failing_rule(b)
         case "label":
             return by_label
         case "adverts model":
             return by_model(models / "adverts.pt", blind=True)
         case "delivery model":
             return by_model(models / "delivery.pt", blind=False)
+        case "delivery model, failing rows":
+            return where_failing(by_model(models / "delivery.pt", blind=False))
     raise ValueError(name)
 
 
@@ -344,7 +364,13 @@ def report(runs: Sequence[Run]) -> None:
                 f"| {policy} | {' | '.join(cells)} | {via} | {100 * looped:.2f}% "
                 f"| {sum(r.exits for r in mine)} | {sum(r.returns for r in mine)} |"
             )
-        for a, b in (("delivery model", "adverts model"), ("delivery model", "rule")):
+        for a, b in (
+            ("delivery model", "adverts model"),
+            ("delivery model", "rule"),
+            ("delivery model", "rule, every row"),
+            ("delivery model, failing rows", "rule"),
+            ("label", "rule"),
+        ):
             if a in by and b in by:
                 for span in ("early", "late"):
                     x, y = ([by[p][s].delivery(span) for s in seeds] for p in (a, b))
