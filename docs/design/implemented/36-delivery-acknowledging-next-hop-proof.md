@@ -825,8 +825,10 @@ seeds a row. "Sent" is how many times each packet went on
 the air, over all hops, which is what shows a loop. Errors are standard errors
 of the mean, for each side.
 
-**Outages on the only way out cost no delivery**, and up to a fifth more traffic
-where three nodes share it. The links are perfect when up.
+**Outages on the only way out cost little delivery on average**, and up to a
+fifth more traffic where three nodes share it at 2 s adverts. At 32 s adverts,
+**all data loops for up to a minute after some outages** (below). The links are
+perfect when up.
 "Before" is this change at
 `32bdcfa7`. The two rows with random loss and the one with three nodes have 40
 seeds, and `main` in every table but the overload one is `e0a7a7b3`.
@@ -851,6 +853,47 @@ worst of the same 40 runs at 70% sent 15.3.
 
 With two nodes and 32 s adverts, the longest time without a route was 275 s
 before, and is 0 now.
+
+**After some outages, three nodes that share a relay loop all their data**
+(wf-lnfr). They refuse the relay together when it comes back. Each still holds
+what the others offered while they used it, takes that, and the data goes round
+until its TTL runs out. It lasts until the next adverts. `main` never does this.
+The mean in the 32 s row above hides it, and the row depends on where in the
+advert schedule the outage starts. Three nodes, 5 frames/s each, adverts
+up to 32 s apart, down 30 s in 900:
+
+| fastest advert | outage starts at | loops | longest stretch |
+|---|---|---|---|
+| 0.2 s | 315 s and 1,215 s | 10 runs of 10, after the second | 54 s |
+| 0.2 s | 12 starts, 65 s apart (by the routing-engineer) | 4 starts | 52 s |
+| 1 s | the same 12 | none | |
+
+**One rule ends the loop, and a wormhole gains a little by it.** The rule is the
+routing-engineer's: leave a refused next hop that still brings the newest number
+only for an offer of that number that beats what this node advertised. Built and
+measured in `2d9c3452`, then taken out (`ff80c426`) for Ben to decide. Both
+sides on the same seeds:
+
+| case | `main` | as built | with the rule |
+|---|---|---|---|
+| three nodes, outages at 315 s and 1,215 s, 10 seeds: longest loop | - | 54 s | **0** |
+| three nodes, 0.2 to 32 s adverts, 2,700 s, two phases (6 seeds each): sent | 1.97, 1.98 | 3.37, 3.07 | 1.97, 1.98 |
+| the same: delivered | 96.6, 97.8% | 93.8, 95.5% | 96.6, 97.8% |
+| five nodes, the same: sent | 1.97, 1.98 | 2.94, 2.67 | 2.14, 2.20 |
+| two, three, four, five, six nodes, down 5 s in 60 (8 seeds): sent | 1.90, 2.16, 2.13, 2.29, 2.47 | 1.91, 2.45, 2.21, 2.76, 2.65 | 1.91, 2.21, 2.21, 2.63, 2.61 |
+| only way out, 60% and 70% loss (20 seeds): delivered | 18.0, 6.9% | 18.9, 7.1% | 18.9, 7.1% |
+| dense mesh, the four rows below (8 seeds): delivered | 42.8, 43.0, 48.0, 49.4% | 42.4, 42.5, 48.2, 49.6% | 43.2, 42.4, 48.0, 49.6% |
+| wormhole, 32 s adverts, 6 members, an hour (4 seeds): longest capture | - | 228 s | 58 s |
+| the same, two and three listeners: delivered | - | 94.2, 91.0% | 94.8, 92.8% |
+| **wormhole beside links that lose 20%** (60 seeds): held | - | 6.4% | **7.2%** (+0.8 ± 0.4) |
+| the same: delivered | - | 37.7% | 37.4% (-0.3 ± 0.2) |
+| **the same, heard by two members**: delivered | - | 32.9% | **32.0%** (-0.9 ± 0.3) |
+
+The battery's case for lossy links passes on seeds 0 to 9 as built. With the
+rule it fails on two of them, and on 6 seeds of 60, where it was 1. No other
+wormhole case changes verdict on seeds 0 to 9. **Recommendation: take the
+rule.** Honest nodes lose all their data for up to a minute without it, and the
+attacker gains less than a point with it.
 
 **Making a given-up copy wait costs little.** Without it, on the same seeds, the
 mean "sent" is 1.24 at 60% loss, 0.89 at 70%, 2.50 for three nodes that share a

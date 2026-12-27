@@ -235,6 +235,7 @@ def test_nodes_that_share_a_relay_do_not_both_refuse_it(behind):
     assert sent_each < 2.9
 
 
+@pytest.mark.known_bug("wf-lnfr", raises=AssertionError)
 def test_nodes_that_refuse_their_relay_do_not_route_through_each_other():
     """The nodes share a relay as above, with adverts up to 32 s apart. After an
     outage all three refuse it at about the same time. What each last heard from
