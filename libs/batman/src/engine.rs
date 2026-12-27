@@ -3522,7 +3522,6 @@ credential_control_header!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beans_rs::known_bug;
 
     fn mac(n: u8) -> Mac {
         Mac([0, 0, 0, 0, 0, n])
