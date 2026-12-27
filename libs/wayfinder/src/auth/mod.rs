@@ -1042,6 +1042,9 @@ pub struct OgmAuth<
     /// **Not** carried across a re-auth: a new `OgmAuth` holds a certificate
     /// its neighbours may not, so it announces it.
     cert_announcements: [CertAnnouncement; crate::MAX_INTERFACES],
+    /// Per interface, whether its last OGM carried the certificate's
+    /// fingerprint to make room for a revocation (design 68 §3.4).
+    cert_gave_way: [bool; crate::MAX_INTERFACES],
     /// The mesh address of the certificate authority this node renews against,
     /// or `None` when its credential was installed without one.
     ///
@@ -1317,6 +1320,7 @@ impl<
             cert_req_budget: CertReqBudget::full(),
             cert_req_budget_denied_rate: crate::RateEstimator::default(),
             cert_announcements: [CertAnnouncement::armed(); crate::MAX_INTERFACES],
+            cert_gave_way: [false; crate::MAX_INTERFACES],
             renewal_authority: None,
             outstanding_renewal: None,
             renew_req_rate: HVec::new(),

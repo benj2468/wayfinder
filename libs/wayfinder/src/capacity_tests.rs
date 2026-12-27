@@ -366,12 +366,14 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// Plus 312 for what each direct neighbour's hash said: a 28 B row per
 /// neighbour-key slot (8 on this profile), two words per interface slot and the
 /// table's length, and a send count per interface in each revocation.
+/// Plus 8 for a byte per interface slot: whether its last OGM gave up the
+/// certificate to make room for a revocation.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 16_584,
-        "a board-sized router is {size} B, up from 16,584 B; if that growth is \
+        size <= 16_592,
+        "a board-sized router is {size} B, up from 16,592 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

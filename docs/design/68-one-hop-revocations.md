@@ -146,10 +146,12 @@ or lost, a new record goes out 6 times, as today, and repair then takes over.
 A neighbour with no row, because the table is full, counts as not agreeing for
 new records and gets no repair of its own.
 
-**Beside a full certificate that leaves no room**, the OGM carries the
-certificate's fingerprint for that one send, if the record then fits. The
+**Beside a full certificate that leaves no room**, every second OGM carries the
+certificate's fingerprint instead, for as long as a record is owed on that link. The
 signature covers the full certificate either way, and a direct neighbour normally
-has it already. This is what gets a revocation over BLE with full certificates.
+has it already. The OGMs between still carry the certificate, because a node that
+does not hold it cannot use the others or pass them on. This is what gets a
+revocation over BLE with full certificates.
 
 ## 4. What was measured
 

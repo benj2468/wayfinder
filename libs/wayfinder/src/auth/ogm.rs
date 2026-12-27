@@ -57,9 +57,12 @@ impl<
     /// identical (same signed message, same revocation attachment).
     ///
     /// `iface_idx` is the interface the OGM is built for: it carries
-    /// revocations only if a neighbour there lacks one (design 68 §3.4).
+    /// revocations only if a neighbour there lacks one (design 68 §3.4). If one
+    /// is owed and does not fit beside the certificate, which over BLE is
+    /// always, every second OGM carries the fingerprint in its place.
     pub fn augment_ogm(&mut self, iface_idx: usize, buf: &mut [u8], len: usize) -> Option<usize> {
         self.augment_ogm_with_cert_record(iface_idx, buf, len, false)
+            .map(|(len, _)| len)
     }
 
     /// The lazy-cert-distribution counterpart to
@@ -90,19 +93,25 @@ impl<
         // drops the fingerprint OGMs instead of passing them on: whole parts
         // of the mesh lose their route here for tens of seconds (wf-22cc).
         let Some(slot) = self.cert_announcements.get(iface_idx).copied() else {
-            return self.augment_ogm_with_cert_record(iface_idx, buf, len, false);
+            return self
+                .augment_ogm_with_cert_record(iface_idx, buf, len, false)
+                .map(|(len, _)| len);
         };
         if slot.due() || self.neighbors.is_full() {
             // The full record is checked for room before anything is
             // written, so a `None` here leaves `buf` as it was. A link with
             // room for the fingerprint but not the certificate still carries
             // the OGM, and the announcement stays owed.
-            if let Some(out) = self.augment_ogm_with_cert_record(iface_idx, buf, len, false) {
-                self.cert_announcements[iface_idx].note(true);
+            // So does one that gave way to a revocation.
+            if let Some((out, full)) = self.augment_ogm_with_cert_record(iface_idx, buf, len, false)
+            {
+                if full {
+                    self.cert_announcements[iface_idx].note(true);
+                }
                 return Some(out);
             }
         }
-        let out = self.augment_ogm_with_cert_record(iface_idx, buf, len, true)?;
+        let (out, _) = self.augment_ogm_with_cert_record(iface_idx, buf, len, true)?;
         if !slot.due() {
             self.cert_announcements[iface_idx].note(false);
         }
@@ -147,16 +156,35 @@ impl<
     /// deliberately, since this function only ever writes one of these two
     /// specific records — a `TvlvType` parameter would let a caller pass any
     /// other variant and silently fall through to "full cert."
+    ///
+    /// Without `lazy`, the fingerprint still takes the certificate's place if a
+    /// revocation is owed on this link and does not fit beside it (design 68
+    /// §3.4). Never twice in a row on a link: a node that does not hold the
+    /// certificate cannot use such an OGM, nor pass it on.
+    ///
+    /// Returns the new length, and whether the OGM carries the certificate.
     fn augment_ogm_with_cert_record(
         &mut self,
         iface_idx: usize,
         buf: &mut [u8],
         len: usize,
         lazy: bool,
-    ) -> Option<usize> {
+    ) -> Option<(usize, bool)> {
         if len < OGM_HDR {
             return None;
         }
+        let now = self.now_secs();
+        let owed = self
+            .hash_rows
+            .owed(now, iface_idx, self.revocations.has_new(iface_idx));
+        let full_len = len.checked_add(2 * TVLV_HDR + MembershipCert::SERIALIZED_LEN + SIG_LEN)?;
+        // The swap saves more than a record needs, so one then fits.
+        const { assert!(MembershipCert::SERIALIZED_LEN - 8 > TVLV_HDR + REVOKE_LEN) };
+        let crowded_out = !lazy
+            && owed != Owed::Nothing
+            && full_len <= buf.len()
+            && buf.len() - full_len < TVLV_HDR + REVOKE_LEN;
+        let lazy = lazy || self.takes_fingerprint_turn(iface_idx, crowded_out);
         // Copy of our cert so its bytes don't hold a borrow of `self` while the
         // reused `sign_scratch` field is borrowed below (MembershipCert is Copy).
         let cert = self.cert;
@@ -215,7 +243,6 @@ impl<
         // buffer / `tvlv_len` headroom so an OGM cannot grow without limit; a
         // record that does not fit this OGM stays owed for the next one.
         let revoke_record = TVLV_HDR + REVOKE_LEN;
-        let now = self.now_secs();
         let attach = |record: &RevocationRecord| {
             if off + revoke_record > buf.len() {
                 return false;
@@ -230,10 +257,7 @@ impl<
             tvlv_len = next_tvlv_len;
             true
         };
-        match self
-            .hash_rows
-            .owed(now, iface_idx, self.revocations.has_new(iface_idx))
-        {
+        match owed {
             Owed::Nothing => {}
             Owed::New => self.revocations.attach_new(iface_idx, attach),
             Owed::Repair { from } => {
@@ -246,7 +270,17 @@ impl<
         // Grow the header's tvlv_len to cover every record appended above.
         buf[TVLV_LEN_OFF..TVLV_LEN_OFF + 2].copy_from_slice(&tvlv_len.to_be_bytes());
 
-        Some(off)
+        Some((off, !lazy))
+    }
+
+    /// Whether this OGM on `iface_idx` gives up its certificate for a revocation
+    /// that it `crowded_out`: every second such OGM does, the first included.
+    fn takes_fingerprint_turn(&mut self, iface_idx: usize, crowded_out: bool) -> bool {
+        let Some(gave_way) = self.cert_gave_way.get_mut(iface_idx) else {
+            return false;
+        };
+        *gave_way = crowded_out && !*gave_way;
+        *gave_way
     }
 
     /// Write one TVLV record (header + value) at `off`, returning the next

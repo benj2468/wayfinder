@@ -4973,8 +4973,9 @@ mod tests {
             .filter(move |ogm| ogm.egress == Egress::Iface(idx))
     }
 
-    /// Full certificates: a capped link gets every OGM, without the record it
-    /// has no room for, and an uncapped one carries the record (wf-233).
+    /// Full certificates leave no room for the record on a capped link, so every
+    /// second OGM there gives up its certificate for one. An uncapped link
+    /// carries both (wf-233).
     #[test]
     fn an_ogm_with_a_pending_revocation_fits_a_capped_link() {
         let mut router = signed_router(2, 1, false);
@@ -4983,13 +4984,17 @@ mod tests {
         assert!(on(&ogms, 1).count() >= 5);
         for ogm in on(&ogms, 1) {
             assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
-            assert_eq!(revocations_in(ogm), []);
         }
+        let first: Vec<_> = on(&ogms, 1)
+            .take(4)
+            .map(|o| revocations_in(o).len())
+            .collect();
+        assert_eq!(first, [1, 0, 1, 0]);
         assert_eq!(revocations_in(on(&ogms, 0).next().unwrap()), [mac(20)]);
     }
 
-    /// Lazy certificates leave room for one record, so successive OGMs carry
-    /// one each.
+    /// The certificate's fingerprint leaves room for one record, so the OGMs
+    /// that have one carry one each, in turn.
     #[test]
     fn a_lazy_ogm_on_a_capped_link_carries_what_fits() {
         let mut router = signed_router(1, 2, true);
@@ -4999,9 +5004,9 @@ mod tests {
             assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
         }
         let carried: Vec<_> = ogms.iter().map(revocations_in).collect();
-        let first = carried.iter().position(|macs| !macs.is_empty()).unwrap();
-        assert_eq!(carried[first], [mac(20)]);
-        assert_eq!(carried[first + 1], [mac(21)]);
+        let mut with_records = carried.iter().filter(|macs| !macs.is_empty());
+        assert_eq!(with_records.next().unwrap(), &[mac(20)]);
+        assert_eq!(with_records.next().unwrap(), &[mac(21)]);
     }
 
     /// Faster links share the flood budget, and must not spend it before a
