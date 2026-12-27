@@ -519,6 +519,7 @@ impl<
             raw_cert: *cert,
             last_ogm: Some((seqno, revocation_hash, signature)),
             held_until: 0,
+            cert_heard: 0,
         });
 
         // Fold in any revocation records this OGM carries — each independently

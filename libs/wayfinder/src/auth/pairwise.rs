@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// How long after a member's certificate last came in an older one of the
+/// member's is still refused, in seconds. Some certificate comes with most OGMs,
+/// and those are at most 128 s apart on the slowest link.
+///
+/// Not until the newer one expires: a member that restarts without its renewed
+/// certificate goes back to the one before.
+const NEWER_CERT_KEPT_SECS: u32 = 600;
+
 impl<
     const MAX_NEIGHBOR_KEYS: usize,
     const MAX_REVOKED: usize,
@@ -671,6 +679,13 @@ impl<
     /// take every slot that comes free and shut newcomers out until it stops.
     /// It cannot take a slot from a neighbor in use.
     ///
+    /// # When the member has a newer certificate
+    ///
+    /// Refused while the newer one came in within [`NEWER_CERT_KEPT_SECS`]. A
+    /// certificate stays valid for days after a renewal replaced it, and anyone
+    /// can send an OGM from that time again. Taking the old one back would cost
+    /// this node every OGM that names the new one by fingerprint.
+    ///
     /// # When the address is taken
     ///
     /// One address, one identity, for as long as that identity's certificate
@@ -760,7 +775,7 @@ impl<
     ///   boundary. It can no longer obtain one, so what remains is the ordering
     ///   between two genuine colliding members — and the alarm is what makes
     ///   the collision visible either way.
-    pub(super) fn cache_neighbor(&mut self, keys: NeighborKeys) -> Cached {
+    pub(super) fn cache_neighbor(&mut self, mut keys: NeighborKeys) -> Cached {
         if self.identity_conflict(keys.cert.mac, &keys.cert.ed_pubkey) {
             Self::report_identity_conflict(keys.cert.mac, &keys.cert.ed_pubkey);
             return Cached::RefusedLiveIdentity;
@@ -773,21 +788,25 @@ impl<
             self.unjudged_admissions = self.unjudged_admissions.saturating_add(1);
         }
 
+        let now = self.now_secs();
+        keys.cert_heard = now;
         if let Some(slot) = self
             .neighbors
             .iter_mut()
             .find(|n| n.cert.mac == keys.cert.mac)
         {
-            // The hold was earned by an identity, not by an address.
-            let held_until = if slot.cert.ed_pubkey == keys.cert.ed_pubkey {
-                slot.held_until
-            } else {
-                0
-            };
+            // The hold was earned by an identity, not by an address, and only
+            // one identity's certificates replace each other in order.
+            if slot.cert.ed_pubkey == keys.cert.ed_pubkey {
+                if keys.raw_cert.not_before.get() < slot.raw_cert.not_before.get()
+                    && now.saturating_sub(slot.cert_heard) < NEWER_CERT_KEPT_SECS
+                {
+                    return Cached::RefusedOlder;
+                }
+                keys.held_until = slot.held_until;
+            }
             *slot = keys;
-            slot.held_until = held_until;
         } else if self.neighbors.push(keys).is_err() {
-            let now = self.now_secs();
             let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now) else {
                 crate::load::report_full_table(Severity::Warning, "neighbor_keys");
                 return Cached::RefusedFull;
@@ -2586,7 +2605,7 @@ mod tests {
             let (mut buf, len) = bare_ogm(mac(2), seqno);
             // What BLE leaves an OGM: 270 B less the link header.
             let len = new.augment_ogm(0, &mut buf[..256], len).expect("augment");
-            node.verify_ogm(&buf[..len]);
+            let _ = node.verify_ogm(&buf[..len]);
         }
         assert!(node.revoked_macs().any(|m| m == mac(9)));
     }
