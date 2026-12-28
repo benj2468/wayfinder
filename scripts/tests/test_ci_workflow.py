@@ -108,3 +108,13 @@ def test_the_required_check_sees_every_job_its_jobs_wait_for():
         need for job in required for need in job_needs(job) if need not in required
     }
     assert not unseen
+
+
+def test_ci_runs_every_benchmark_once():
+    """Some fixtures are checked only by the benchmark that uses them, so
+    without this a fixture that stops converging times the drop path."""
+    assert re.search(
+        r"cargo bench -p wayfinder-bench --profile dev -- --test$",
+        WORKFLOW,
+        re.MULTILINE,
+    )
