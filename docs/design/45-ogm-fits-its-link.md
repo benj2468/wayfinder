@@ -334,19 +334,22 @@ declares.
 
   `size_of::<BatmanOgmPacket>()` (18 B)
   + `size_of::<BatmanTvlvHdr>()` (4 B)
-  + `LOCAL_MCAST × 6 B`
+  + 6 B per joined group, and no TVLV header with none
 
-That is 118 B of payload, or a 132 B frame cap, at the default profile of 16
-groups. A profile that shrinks `LOCAL_MCAST` lowers it. `RouterOps` gains
-`ogm_floor()`, computed from the router's own profile constants, so the
-floor always matches the engine it guards.
+That is 118 B of payload, or a 132 B frame cap, for the 16 groups a node of the
+default profile can join. `RouterOps` gains `ogm_floor()`, computed from the
+groups joined now, so the floor always matches what the engine writes.
+
+*Corrected 2026-12-27 (wf-ogmf).* The floor first counted every group the profile
+has room for. The `host` profile holds 64, so every `wayfinder-tap` had a floor of
+406 B, sent no OGM over BLE at all, and said so in a `warn!`.
 
 **Who enforces it:** `poll_due_ogms`, which is in this design's scope. The
 engine is not touched. When `limit < router.ogm_floor()`, it does not call
 `poll` for that interface. It still calls `on_interface_emitted`, so the
 Trickle timer advances and the due-set shrinks, exactly as for a `tx_ogm`-off
-link today. No medium in the tree declares a cap under 132 B, so this is a
-configuration error and not a run-time state. A bounds check inside the
+link today. No medium in the tree declares a cap under 132 B, so only a Linux
+node in many groups gets there: 40 of them over BLE. A bounds check inside the
 engine would be the belt-and-braces version. It is the routing engineer's
 change to make, and this design does not need it.
 
@@ -354,7 +357,7 @@ change to make, and this design does not need it.
 OGM interval:
 - **Below the floor:** `poll_due_ogms` logs each skip at `trace!` as
   `"drop: link cap below ogm floor"`. The host shell also logs one `warn!` at
-  startup for an interface whose cap is below `ogm_floor()`
+  startup, and when the joined groups change, for an interface whose cap is below `ogm_floor()`
   (`warn_undersized_links`). The other two shells do not:
   - embedded: a board's caps are constants well above the floor, and the check
     costs 370 B of flash;
