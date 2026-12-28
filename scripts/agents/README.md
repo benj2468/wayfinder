@@ -7,7 +7,7 @@ permission deny list. The team itself (roles, lanes, models, budgets, labels,
 limits) is declared in [`.crew/crew.yaml`](../../.crew/crew.yaml), and crew's
 own docs describe the loop in depth.
 
-Eight roles are declared; during the hardware freeze (see Scheduling) five of them run:
+Nine roles are declared; during the hardware freeze (see Scheduling) six of them run:
 
 | Role | Prompt | Lane | Model |
 |---|---|---|---|
@@ -18,6 +18,7 @@ Eight roles are declared; during the hardware freeze (see Scheduling) five of th
 | HIL engineer (the test rack; no hardware access) | [`hil-engineer.md`](hil-engineer.md) | `libs/wayfinder-hil`, `nix/machines/hil-rig`, `example.hil.toml`, `scripts/hil-rig-secrets.sh` | Opus |
 | Footprint engineer (evaluates flash, RAM, CPU and power; files beans, writes no code) | [`footprint-engineer.md`](footprint-engineer.md) | the `type::footprint` beans it files (its numbers are CI's `footprint` artifact) | Opus |
 | Marketing lead (the public site and what it claims) | [`marketing-lead.md`](marketing-lead.md) | `www/` except `www/sim/`, and `www/_headers` | Opus |
+| Infrastructure engineer (CI, Nix, the `justfile`, deployment, the agent team's setup) | [`infra-engineer.md`](infra-engineer.md) | `flake.nix`, `nix/` (except the HIL rig), the `justfile`, `scripts/`, `containers/`, `infra/`; designs changes to `.github/` and `.crew/` for Ben to apply | Opus |
 | Principal engineer | [`principal-engineer.md`](principal-engineer.md) | reviews everything; writes no code | Fable |
 
 - Every prompt is [`rules.md`](rules.md), then (for authors)
@@ -32,7 +33,9 @@ Eight roles are declared; during the hardware freeze (see Scheduling) five of th
 adds `needs-ben` alongside `agent::approved`) for any PR that:
 
 - touches keys, credentials or the wire (the `keys-credentials-wire` gate in
-  `crew.yaml`), whoever wrote it, which means every security PR; or
+  `crew.yaml`), whoever wrote it, which means every security PR;
+- touches what CI runs with secrets in scope (the `runs-with-secrets` gate),
+  which means nearly every infra PR; or
 - the principal judges outside its author's lane (`lane=out` on its
   approval). Lanes are prose in `crew.yaml`, not path lists.
 
@@ -147,13 +150,11 @@ All of these are crew's, configured in `.crew/crew.yaml`:
 ## Setup (once per role)
 
 ```bash
-scripts/agents/setup.sh   # labels + one agent-log issue per role (idempotent)
+crew setup --root .   # labels + one agent-log issue per role; creates only what is missing
 ```
 
-It posts as crew's GitHub App, so the log issues don't notify whoever ran
-it. Off the crew host, pass the App's token in
-(`GH_TOKEN=$(ssh gantz crew app token --slug crew-benj2468 --repo benj2468/wayfinder)`);
-without an App, `CREW_APP=` posts as your own `gh` login.
+It reads the roles and label names from `.crew/crew.yaml` and acts as your own
+`gh` login, which must be one of `humans`.
 
 **Run it before a new role's `crew.yaml` entry merges.** crew refuses to start
 any session while a role has no open log issue, so a role without one stops
@@ -161,22 +162,22 @@ every role's runs.
 
 ## Scheduling
 
-The schedule and the author list live in the host's NixOS configuration
-(`services.crew.projects.wayfinder`, outside this repository), with crew built
-from its flake. Each author role runs hourly, staggered so they rarely meet:
+The schedule is `schedule:` in `.crew/crew.yaml`. `crew service` on the host
+reads it at `origin/main` every few minutes, so a merged change takes effect
+without a redeploy. Each author role runs hourly, staggered so they rarely meet:
 `ml` at :00, `security` at :20, `hil` at :30, `routing` at :40 and `firmware`
 at :50. `footprint` runs every four hours at :10: it evaluates rather than
 builds, and `poke` still starts it when it is asked for a peer review.
-`marketing` runs every two hours at :30. `sweep` runs daily at 23:30, and
+`marketing` runs every two hours at :30, and `infra` every two hours at :10,
+on the odd hours. `sweep` runs daily at 23:30, and
 `poke` every 3 minutes.
 
 **Hardware freeze, 2026-12-19 to 2027-01-02.** Ben has no boards, so the
-`firmware`, `hil` and `footprint` timers are removed from the host's
+`firmware`, `hil` and `footprint` lines are commented out of the
 schedule, and `marketing` takes `hil`'s :30 slot. The three roles stay in
 `.crew/crew.yaml`, so their open PRs keep their place in the loop; `poke`
 logs that it could not start their units if Ben comments on one. To end the
-freeze, put the three back in the host's `schedule` and uncomment them in
-`crew.yaml`'s.
+freeze, uncomment the three.
 
 ```bash
 systemctl --user list-timers 'wayfinder-agents-*'
@@ -199,7 +200,7 @@ GitHub, every run also leaves a Done/Next/Blocked comment on its agent's
 2. Add the role to `.crew/crew.yaml` with its title, prompt, model, budget
    and lane. If it takes files from another lane, remove them there. Check it
    with `crew check --root .`.
-3. Add its `agent::<key>` label and its log issue to `setup.sh`, and **run it
-   before step 2 merges**.
+3. Run `crew setup --root .` on that branch **before step 2 merges** (see
+   Setup).
 4. Give it a backlog section in `roadmap.md`.
-5. Add it to `authors` and `schedule` in the host's `services.crew` config.
+5. Give it a line in `crew.yaml`'s `schedule`.
