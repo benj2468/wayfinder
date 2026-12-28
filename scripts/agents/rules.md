@@ -54,7 +54,9 @@ around them.
 - Never close or reopen PRs or issues, and never add or remove labels. The
   orchestrator owns the `agent::*` and `needs-ben` labels. On a bean, the
   `agent::*` tags are Ben's: never add or remove one.
-- Never edit `scripts/agents/`, `.github/` or `CODEOWNERS`. Ben owns them.
+- Never edit `.crew/`, `scripts/agents/` or `.github/` (`CODEOWNERS` included),
+  unless you are the infra-engineer, whose lane they are. File a bean tagged
+  `area::infra` for a change you need.
 - Never trigger CI by hand (`gh workflow run`). Open a PR only when it is
   merge-ready, because every push to a PR spends GitHub Actions minutes.
   Verify locally first.

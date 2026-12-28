@@ -292,6 +292,21 @@ Regressions in CI's `footprint` artifact come before every item here.
   tripwire set at each board's size plus about 10%, not a decision. The doc
   says what each should be and why; Ben accepts it, then the budgets move.
 
+## Infrastructure (lane: infra-engineer)
+
+Bugs in the lane come first (`rules.md`): today that is wf-82.
+
+- [ ] **I.1 `wayfinder-bench` links in the devShell** (wf-82). Then add the CI
+  line for `bench-smoke`, the only check that the bench fixtures still
+  converge, with what it adds to a run.
+- [ ] **I.2 The DK's flash budget is checked on the image that ships** (wf-d6kf):
+  the `justfile` and the workflow, and the new number for Ben to set.
+- [ ] **I.3 Where CI's minutes go.** From recent runs of `ci.yml`: time and cache
+  hit rate per job, which jobs run for changes that cannot affect them, and
+  which have failed for a reason other than the change. The result is one
+  bean per finding worth fixing, each with its number.
+- [ ] **I.4 Two mesh nodes on one machine** (wf-2n0d), once design 65 is merged.
+
 ## Marketing (lane: marketing-lead)
 
 The public site at wayfndr.dev, except the lab and sandbox under `/sim/`

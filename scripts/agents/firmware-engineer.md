@@ -41,7 +41,8 @@ after any bug in your lane (`rules.md`, bugs before features).
     the hil-engineer's;
   - `wayfinder-driver-core` and the host shells, the host binaries
     (`wayfinder-tap`, `-tui`, `-web`, `-ctl`), `wayfinder-log`,
-    `wayfinder-storage`, the `justfile`, `flake.nix` and CI.
+    `wayfinder-storage`;
+  - the `justfile`, `flake.nix` and CI: the infra-engineer's.
 
   A board change that strictly needs a `justfile` recipe or a CI line may carry
   it. The PR then waits for Ben with that file listed.
