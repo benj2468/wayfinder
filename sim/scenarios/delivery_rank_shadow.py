@@ -88,18 +88,20 @@ share of packets `failing` would send another way:
 | 4 | drops data | 0.375 | 42.1% | +13.2 [+9.3, +17.5] |
 | 4 | drops reports | 0.830 | 8.2% | -0.2 [-0.5, -0.1] |
 | 4 | waits, drops 25% | 0.697 | 22.3% | -0.5 [-1.0, 0.0] |
-| 4 | waits, drops 3 of 8 | 0.657 | 25.2% | -0.5 [-1.1, 0.0] |
-| 4 | waits, drops 4 of 8 | 0.601 | 32.0% | +1.8 [+0.6, +3.3] |
+| 4 | waits, drops 3 of 8 | 0.657 | 25.2% | 0.0 [-0.4, +0.5] |
+| 4 | waits, drops 4 of 8 | 0.601 | 32.0% | +2.2 [+1.1, +3.4] |
 
 - **Dropping reports makes good hops look bad.** Four such radios raise what
   `failing` would move from 2.3% to 8.2% of packets, with no data lost to them.
-- **On these fields it would cost little:** half a point at most, where the
-  same rule gives back 8 to 13 points from radios that drop all data. A layout
-  picked for the attack costs far more (design 71 §5), and is not run here.
+- **On these fields it would cost little:** half a point on average in the worst
+  arm (four that wait and drop 25%, [-1.0, 0.0]), where the same rule gives back
+  8 to 13 points from radios that drop all data. A layout picked for the attack
+  costs far more (design 71 §5), and is not run here.
 - **Dropping 4 of every 8 is caught often enough for the rule to gain, 3 is
-  not.** The channel's own losses add to the 4 and raise the alarm.
-- With four dropping by number, `Row.in_use` is 1.3 to 1.7 points *below*
-  `Row.delivered`: two on one route drop the same frames, and it counts both.
+  not:** 3 of 8 costs it 0.4 points with one captured and nothing measurable
+  with four. The channel's own losses add to the 4 and raise the alarm.
+- `Row.in_use` is 1.3 to 1.5 points above `Row.delivered` with four dropping by
+  number. Two on one route drop the same frames, so `passed` counts them once.
 
 **Checked by applying it.** A throwaway router that ranks by either rule, on the
 same episodes, gained what the shadow says it would, within 1.5 points in every
@@ -230,6 +232,16 @@ def walk(
     return tuple(route)
 
 
+def passed(insiders: Sequence[Insider]) -> float:
+    """The share of data that gets past all of `insiders`. Those that drop by
+    number drop the same frames of every eight, so only the greediest counts."""
+    by_number, by_chance = [0.0], []
+    for insider in insiders:
+        same_frames = isinstance(insider, ReportDropper) and insider.by_number
+        (by_number if same_frames else by_chance).append(insider.unicast_loss())
+    return (1.0 - max(by_number)) * math.prod(1.0 - loss for loss in by_chance)
+
+
 @dataclasses.dataclass(frozen=True)
 class Pick:
     """The hop one rule picks for one packet."""
@@ -356,11 +368,7 @@ def decide(
                 if driver.proof_current(p.neighbor)
             ]
 
-    passed = {
-        node: 1.0 - insider.unicast_loss()
-        for node in captured
-        if (insider := sim.insider(node)) is not None
-    }
+    insiders = {n: i for n in captured if (i := sim.insider(n)) is not None}
 
     def worth(route: tuple[str, ...] | None) -> float:
         if route is None:
@@ -368,7 +376,7 @@ def decide(
         channel = math.prod(
             sim.average_delivery(a, b) for a, b in itertools.pairwise(route)
         )
-        return channel * math.prod(passed.get(node, 1.0) for node in route)
+        return channel * passed([insiders[n] for n in route if n in insiders])
 
     out = []
     for src, dest in flows:
