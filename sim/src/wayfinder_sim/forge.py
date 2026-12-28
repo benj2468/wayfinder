@@ -30,6 +30,8 @@ PACKET_OGM = 0x01
 PACKET_BCAST = 0x02
 PACKET_UNICAST = 0x03
 PACKET_MCAST = 0x04
+PACKET_CERT_REQ = 0x05
+PACKET_CERT_REPLY = 0x06
 PACKET_KEEPALIVE = 0x07
 PACKET_NEXT_HOP_CHALLENGE = 0x08
 PACKET_NEXT_HOP_RESPONSE = 0x09
@@ -199,6 +201,66 @@ def directed_trailer(key: bytes, counter: int, sender: wf.PyMac, body: bytes) ->
         )
     ).digest()[:16]
     return counter.to_bytes(8, "big") + tag
+
+
+_SIGNED_TRAILER_LEN = 72
+"""`[counter:8][signature:64]`, after a keep-alive and after a multicast that
+one transmission carries to several next hops."""
+
+_KEEPALIVE_COUNTER_TAG = 1 << 63
+_UNNUMBERED = frozenset({PACKET_OGM, PACKET_BCAST, PACKET_CERT_REQ, PACKET_CERT_REPLY})
+_MCAST_FORM_AT = LINK_HEADER_LEN + 4
+_MCAST_FORM_SIGNED = 2
+
+
+def _hop_proof_len(frame: bytes) -> int:
+    """How many bytes at the end of `frame`, from a router on an authenticated
+    mesh, prove it to the next hop: `wayfinder_driver_core::required_proof`."""
+    if (
+        int.from_bytes(frame[12:14], "big") != BATMAN_ETHERTYPE
+        or len(frame) <= LINK_HEADER_LEN
+        or frame[LINK_HEADER_LEN] in _UNNUMBERED
+    ):
+        return 0
+    kind = frame[LINK_HEADER_LEN]
+    if kind == PACKET_KEEPALIVE or (
+        kind == PACKET_MCAST and frame[_MCAST_FORM_AT] == _MCAST_FORM_SIGNED
+    ):
+        return _SIGNED_TRAILER_LEN
+    return DIRECTED_TRAILER_LEN
+
+
+def hop_counter(frame: bytes) -> int | None:
+    """The replay counter a router on an authenticated mesh put on `frame`, or
+    `None` for a kind that carries none. One sequence covers all it sends."""
+    size = _hop_proof_len(frame)
+    if size == 0:
+        return None
+    return int.from_bytes(frame[-size:][:8], "big") & ~_KEEPALIVE_COUNTER_TAG
+
+
+def renumber(
+    frame: bytes, counter: int, sender: wf.PyKeypair, key: bytes | None
+) -> bytes:
+    """`frame`, one that has a `hop_counter`, proved again under `counter` by
+    the radio it names as its sender. `key` is that radio's `pairwise_key` with
+    the neighbour the frame is for, which only a keep-alive does without.
+
+    Raises `NotImplementedError` for a multicast to several next hops, whose
+    signature is not rebuilt here."""
+    size = _hop_proof_len(frame)
+    body = frame[LINK_HEADER_LEN : len(frame) - size]
+    src = wf.PyMac(frame[6:12])
+    if body[0] == PACKET_KEEPALIVE:
+        count = (counter | _KEEPALIVE_COUNTER_TAG).to_bytes(8, "big")
+        signed = b"wf-keepalive-sig-v1" + bytes(src.bytes) + count
+        proof = count + bytes(sender.sign(signed))
+    elif size == _SIGNED_TRAILER_LEN:
+        raise NotImplementedError("renumbering a multicast to several next hops")
+    else:
+        assert key is not None
+        proof = directed_trailer(key, counter, src, body)
+    return frame[:LINK_HEADER_LEN] + body + proof
 
 
 def tvlv(record_type: int, value: bytes, *, version: int = 1) -> bytes:
