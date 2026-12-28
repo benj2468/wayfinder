@@ -16,6 +16,8 @@ result, so drift shows up as a failing test rather than a silent no-op.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import random
 
 import wayfinder_py as wf
@@ -137,6 +139,66 @@ def next_hop_response(tag: bytes, *, epoch: int = 0, accepted: int = 0) -> bytes
         + accepted.to_bytes(4, "little")
         + tag
     )
+
+
+DIRECTED_TRAILER_LEN = 24
+"""`[counter:8][tag:16]`, after the body of every directed frame on an
+authenticated mesh."""
+
+_P25519 = 2**255 - 19
+
+
+def _x25519(scalar: bytes, point: bytes) -> bytes:
+    """RFC 7748 §5. Not constant time: the keys are a simulation's."""
+    k = int.from_bytes(scalar, "little") & ((1 << 255) - 8) | (1 << 254)
+    x1 = int.from_bytes(point, "little") & ((1 << 255) - 1)
+    x2, z2, x3, z3 = 1, 0, x1, 1
+    for bit in range(254, -1, -1):
+        swap = k >> bit & 1
+        if swap:
+            x2, z2, x3, z3 = x3, z3, x2, z2
+        a, b, c, d = x2 + z2, x2 - z2, x3 + z3, x3 - z3
+        aa, bb, da, cb = a * a, b * b, d * a, c * b
+        e = aa - bb
+        x3, z3 = (da + cb) ** 2 % _P25519, x1 * (da - cb) ** 2 % _P25519
+        x2, z2 = aa * bb % _P25519, e * (aa + 121665 * e) % _P25519
+        if swap:
+            x2, z2, x3, z3 = x3, z3, x2, z2
+    return (x2 * pow(z2, -1, _P25519) % _P25519).to_bytes(32, "little")
+
+
+@functools.lru_cache(maxsize=1024)
+def _pairwise_key(seed: bytes, peer_x_pubkey: bytes) -> bytes:
+    secret = hashlib.blake2s(b"wayfinder-x25519-v1" + seed).digest()
+    shared = _x25519(secret, peer_x_pubkey)
+    return hashlib.blake2s(b"wayfinder-pairwise-v1" + shared).digest()
+
+
+def pairwise_key(own: wf.PyKeypair, peer_x_pubkey: bytes) -> bytes:
+    """The key `own`'s holder shares with the member whose certificate carries
+    `peer_x_pubkey`: `wayfinder_auth::Keypair::pairwise_key`. An attacker has
+    it for a radio it captured, and for no other pair."""
+    return _pairwise_key(bytes(own.seed), bytes(peer_x_pubkey))
+
+
+def directed_trailer(key: bytes, counter: int, sender: wf.PyMac, body: bytes) -> bytes:
+    """The proof the next hop checks on a directed frame `sender` puts on the
+    air: `wayfinder_auth::frame_tag` over `body` (everything after the link
+    header), behind its replay counter."""
+    context = bytes(sender.bytes)
+    tag = hashlib.blake2s(
+        b"".join(
+            (
+                b"wayfinder-tag-v2",
+                key,
+                counter.to_bytes(8, "big"),
+                len(context).to_bytes(4, "big"),
+                context,
+                body,
+            )
+        )
+    ).digest()[:16]
+    return counter.to_bytes(8, "big") + tag
 
 
 def tvlv(record_type: int, value: bytes, *, version: int = 1) -> bytes:

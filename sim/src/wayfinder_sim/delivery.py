@@ -33,9 +33,11 @@ report's own path is lossless with a fixed
 `report_delay_s` unless `judge` is given `report_arrives`. Report loss can only turn a "received" into a timeout's
 "lost", so this is the generous case for an honest flow and changes nothing
 for an attacked one, whose verdicts are already "lost". The insider is the one
-the simulator has (`wayfinder_sim.insider`): it drops. It does not forge a
-header-only frame or replay a report, which the end-to-end tags of §3.1 and
-§3.3 exist to refuse; this module assumes they do.
+the simulator has (`wayfinder_sim.insider`): it drops, or sends junk in place
+of the data. Junk never arrives as a stream packet, so it is judged lost here;
+the router agrees on a signed mesh and reads it as delivered on an open one. No
+insider replays a report, which the end-to-end tag of §3.3 exists to refuse;
+this module assumes it does.
 
 Deterministic: no randomness, so a seeded run's trace gives the same verdicts.
 """

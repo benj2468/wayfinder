@@ -119,3 +119,14 @@ def test_control_traffic_and_short_frames_are_left_alone(signed):
     assert insider.junk_body(link + data + bytes(trailer), trailer) == (
         data[:31] + bytes(7)
     )
+
+
+def test_on_the_field_grid_junk_is_flagged_like_a_drop():
+    from delivery_reports import JUNK_ARMS, junk_attack
+
+    results = junk_attack((0,))
+    assert [r.arm for r in results] == list(JUNK_ARMS)
+    for r in results:
+        assert r.delivered < 0.1
+        assert r.flagged_after_s is not None and 0.0 < r.flagged_after_s < 20.0
+        assert not r.other_alarms
