@@ -35,9 +35,10 @@ report's own path is lossless with a fixed
 for an attacked one, whose verdicts are already "lost". The insider is the one
 the simulator has (`wayfinder_sim.insider`): it drops, or sends junk in place
 of the data. Junk never arrives as a stream packet, so it is judged lost here;
-the router agrees on a signed mesh and reads it as delivered on an open one. No
-insider replays a report, which the end-to-end tag of §3.3 exists to refuse;
-this module assumes it does.
+the router agrees on a signed mesh and reads it as delivered on an open one.
+`Simulation.replay` sends recorded data and reports again; this module sees none
+of them, and assumes the ledgers refuse them as §3.3 says
+(`sim/tests/test_replay.py` checks the router).
 
 Deterministic: no randomness, so a seeded run's trace gives the same verdicts.
 """

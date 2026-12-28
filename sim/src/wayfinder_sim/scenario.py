@@ -270,6 +270,11 @@ class _NodeState:
     inbox: deque[bytes] = dataclasses.field(default_factory=deque)
     tx_frames: int = 0
     tx_bytes: int = 0
+    hop_counter: int = 0
+    """The last replay counter this boot's router gave a frame."""
+    replayed: int = 0
+    """Frames this boot has replayed under counters of its own (`replay`). What
+    the router sends after them is numbered that much higher."""
 
 
 class Simulation:
@@ -512,6 +517,7 @@ class Simulation:
         self._insider_drops: dict[str, int] = {}
         self._insider_delays: dict[str, int] = {}
         self._insider_junked: dict[str, int] = {}
+        self._insider_replayed: dict[str, int] = {}
         # Under arrival timing, when the last frame staged on a link with no
         # medium leaves, per `(node, link name)`, with the boot it was staged
         # in: the next one waits for it (design 50 §3.2).
@@ -712,6 +718,38 @@ class Simulation:
         """How many data frames `node`'s misbehaviour has sent on with their
         payload swapped or stripped."""
         return self._insider_junked.get(node, 0)
+
+    def insider_replayed(self, node: str) -> int:
+        """How many recorded frames `replay` has had `node` send again."""
+        return self._insider_replayed.get(node, 0)
+
+    def replay(self, node: str, frame: bytes, *, at_s: float = 0.0) -> None:
+        """At `at_s`, have the captured radio `node` send `frame`, one it
+        recorded, to the same neighbour again.
+
+        Unlike `inject`, the neighbour takes it: it leaves under `node`'s own
+        address and, on an authenticated mesh, with a fresh replay counter
+        proved with `node`'s own key. Everything inside, the end-to-end tag of
+        a tracked frame included, is as it was recorded. The firmware numbers
+        what the router sends afterwards past its replays, so they cost the
+        node none of its own traffic. An `Insider` does not filter a replay.
+
+        Only a directed mesh frame can be replayed, to a node `node` shares a
+        link with (`ValueError`). It is not sent, nor counted in
+        `insider_replayed`, while `node` is down or holds no key for that
+        neighbour. A signed `node` that also sends one multicast to several
+        next hops at once raises `NotImplementedError` when it next does."""
+        state = self._states[node]
+        kind = frame[forge.LINK_HEADER_LEN : forge.LINK_HEADER_LEN + 1]
+        dst = self._mac_names.get(bytes(frame[:6]))
+        if frame[12:14] != forge.BATMAN_ETHERTYPE.to_bytes(2, "big") or not kind:
+            raise ValueError("not a mesh frame")
+        for iface, link in state.interfaces.items():
+            if dst is not None and dst != node and dst in link.endpoints:
+                break
+        else:
+            raise ValueError(f"{node!r} shares no link with whom the frame is for")
+        self.env.process(self._replay_proc(node, iface, link, frame, at_s))
 
     def knows_revoked(self, node: str, target: str) -> bool:
         """Whether `node` holds a revocation naming `target` right now."""
@@ -1775,7 +1813,7 @@ class Simulation:
             frame = state.driver.poll_egress(iface)
             while frame is not None:
                 if not self._withheld(name, frame):
-                    frame = self._junked(name, frame)
+                    frame = self._numbered(state, self._junked(name, frame))
                     hold_ms = self._held_ms(name, frame)
                     if hold_ms:
                         self.env.process(
@@ -1824,14 +1862,53 @@ class Simulation:
             return frame
         trailer = b""
         if signed:
-            peer = state.driver.neighbor_cert(wf.PyMac(frame[:6]))
+            key = self._hop_key(state, frame)
             # The router signed this frame for that neighbour just now.
-            assert peer is not None and state.keypair is not None
-            key = forge.pairwise_key(state.keypair, peer.x_pubkey)
+            assert key is not None
             counter = int.from_bytes(frame[-trailer_len:][:8], "big")
             trailer = forge.directed_trailer(key, counter, state.mac, body)
         self._insider_junked[name] = self._insider_junked.get(name, 0) + 1
         return frame[: forge.LINK_HEADER_LEN] + body + trailer
+
+    def _hop_key(self, state: _NodeState, frame: bytes) -> bytes | None:
+        """The key a captured node shares with the neighbour `frame` is for, or
+        `None` if it holds no certificate of that neighbour's."""
+        peer = state.driver.neighbor_cert(wf.PyMac(frame[:6]))
+        if peer is None or state.keypair is None:
+            return None
+        return forge.pairwise_key(state.keypair, peer.x_pubkey)
+
+    def _numbered(self, state: _NodeState, frame: bytes) -> bytes:
+        """`frame` from `state`'s router, numbered past what its firmware has
+        replayed."""
+        if state.keypair is None or not state.driver.auth_enabled:
+            return frame
+        counter = forge.hop_counter(frame)
+        if counter is None:
+            return frame
+        state.hop_counter = counter
+        if not state.replayed:
+            return frame
+        key = self._hop_key(state, frame)
+        return forge.renumber(frame, counter + state.replayed, state.keypair, key)
+
+    def _replay_proc(
+        self, name: str, iface: int, link: Link, frame: bytes, at_s: float
+    ):
+        yield from self._wait_until(at_s)
+        state = self._states[name]
+        if not state.up:
+            return
+        frame = frame[:6] + bytes(state.mac.bytes) + frame[12:]
+        if state.driver.auth_enabled and forge.hop_counter(frame) is not None:
+            key = self._hop_key(state, frame)
+            if key is None or state.keypair is None:
+                return
+            state.replayed += 1
+            counter = state.hop_counter + state.replayed
+            frame = forge.renumber(frame, counter, state.keypair, key)
+        self._insider_replayed[name] = self._insider_replayed.get(name, 0) + 1
+        self._schedule_delivery(link, name, iface, frame)
 
     def _held_ms(self, name: str, frame: bytes) -> float:
         entry = self._insiders.get(name)
@@ -2859,6 +2936,7 @@ class Simulation:
         # A new epoch from the moment power goes: anything in flight to or from
         # the dead router, or still queued on its radios, belongs to the old one.
         state.boot += 1
+        state.hop_counter = state.replayed = 0
         state.inbox.clear()
         for (owner, link_name), radio in self._radios.items():
             if owner == node:

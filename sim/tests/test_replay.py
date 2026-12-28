@@ -6,10 +6,16 @@ lose a packet."""
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("simpy")
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
+
+import wayfinder_py as wf
 from wayfinder_sim import forge
 from wayfinder_sim.adversary import CapturedFrame
 from wayfinder_sim.channel import PerfectWire
@@ -83,7 +89,7 @@ def test_a_frame_proved_again_is_the_one_the_router_wrote():
         peer = {sim.mac(n): sim.keypair(n) for n in ("hq", "team")}
         key = None
         if kind != forge.PACKET_KEEPALIVE:
-            other = peer[forge.wf.PyMac(raw[:6])]
+            other = peer[wf.PyMac(raw[:6])]
             assert other is not None
             key = forge.pairwise_key(keypair, other.x_pubkey)
         counter = forge.hop_counter(raw)
@@ -179,9 +185,15 @@ def test_replays_that_hold_every_row_blame_an_honest_hop(held):
         pair("hq", "relay", wire),
         pair("hq", "good", wire),
         pair("good", "victim", wire),
-        *shared_lan(["relay", *sources], wire),
+        # Eight to a segment, so that adverts cost a quarter as much to run.
+        *(
+            link
+            for i in range(0, REPORTING_SOURCES, 8)
+            for link in shared_lan(["relay", *sources[i : i + 8]], wire)
+        ),
     ]
-    sim = build(["hq", "relay", "good", "victim", *sources], links)
+    names = ["hq", "relay", "good", "victim", *sources]
+    sim = build(names, links, trickle=(200, 8000), tick_interval_ms=50)
     tap = sim.wiretap(links[0].name)
     for i, source in enumerate(sources):
         sim.stream(source, "hq", rate_hz=1.0, start_s=20.0 + i / 32, duration_s=12.0)
@@ -218,3 +230,16 @@ def test_only_directed_mesh_frames_to_a_neighbour_can_be_replayed():
         sim.replay("relay", ogm)
     with pytest.raises(ValueError):
         sim.replay("team", frame.raw)  # addressed to hq, which is not in earshot
+
+
+def test_on_the_field_grid_replays_neither_hide_a_dropper_nor_blame_anyone():
+    from delivery_reports import REPLAY_ARMS, replay_attack
+
+    results = {r.arm: r for r in replay_attack((0,))}
+    assert list(results) == list(REPLAY_ARMS)
+    relayed = results.pop("relayed, all replayed")
+    assert relayed.flagged_after_s is None and relayed.delivered > 0.9
+    assert not relayed.other_alarms
+    for r in results.values():
+        assert r.flagged_after_s is not None and 0.0 < r.flagged_after_s < 20.0
+        assert not r.other_alarms

@@ -15,7 +15,9 @@ blocked_by:
 
 PR F of design 46 §9.4: the schema v3 columns and the attack primitives of §7.3 and §7.4. The packet types are already in `forge.py` and `insider.py` (wf-mcj9).
 
-Junk forwarding is done, although the "Still to do" line under Progress still names it: `Insider.junk_forwarding`, applied by `Simulation._junked` and run on the signed field grid by `sim/scenarios/delivery_reports.py`. The source's router flags it about as fast as plain dropping, in 40 of 40 runs. On an open mesh it reads as delivered, as design 46 §4.2 says. Frame and report replay are still to do; they need fresh hop counters as well as the re-signing `forge.directed_trailer` now does.
+Junk forwarding is done, although the "Still to do" line under Progress still names it: `Insider.junk_forwarding`, applied by `Simulation._junked` and run on the signed field grid by `sim/scenarios/delivery_reports.py`. The source's router flags it about as fast as plain dropping, in 40 of 40 runs. On an open mesh it reads as delivered, as design 46 §4.2 says.
+
+Frame and report replay is done too: `Simulation.replay` sends a recorded frame again under a fresh hop counter, signed with the captured radio's key. On the signed field grid (`delivery_reports.py`, 40 runs of each arm) replays do not hide a dropper, which is flagged about as fast as without them, and blame no honest hop. A recording from before the source rebooted changes nothing. Replays that hold all 32 of the destination's rows make a source that starts afterwards read its honest hop as failing, as design 46 §4.4 predicts; with 31 held it does not (`sim/tests/test_replay.py`).
 
 ## Progress
 
