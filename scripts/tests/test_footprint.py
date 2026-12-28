@@ -307,6 +307,19 @@ def test_no_heap_is_zero():
         ("_RINvCs1_1c1fDINtB2_1ThEp4ItemmEL_E", "c::f::<dyn c::T<u8, Item = u32>>"),
         ("_RINvCs1_1c1fL_NtB2_1SE", "c::f::<'_, c::S>"),
         ("_RNSNvYNtCs1_1c1SNtB6_1T1f6vtable", "<c::S as c::T>::f::{shim:vtable}"),
+        # A tuple struct's constructor, used as a function: `.map(Id)`.
+        ("_RNcNtCs1_1c2Id0", "c::Id"),
+        (
+            (
+                "_RINvMNtCs9ICdgtll4YR_4core6optionINtB3_6OptionNtNtNtCsiXin0jK7iad_"
+                "14regex_automata4util10primitives10SmallIndexE3mapNtBK_7StateIDNcB1Q_0EBO_"
+            ),
+            (
+                "<core::option::Option<regex_automata::util::primitives::SmallIndex>>::map"
+                "::<regex_automata::util::primitives::StateID, "
+                "regex_automata::util::primitives::StateID>"
+            ),
+        ),
         # What LLVM appends when it clones or splits a function.
         ("_RNvCs1_5crate4main.llvm.123", "crate::main"),
         # Not a whole name: left mangled rather than misread.
