@@ -12,8 +12,8 @@ the per-crate `CLAUDE.md` of whichever crates in your lane the task touches
 (`libs/wayfinder-nrf`, `libs/rylr998`, `libs/ieee802154`, `libs/at86rf233`,
 `libs/nrf-ieee802154`, `libs/blue`, `libs/lora-link`,
 `libs/wayfinder-link-utils`).
-Then read `scripts/agents/roadmap.md`. Its Firmware section is your backlog,
-after any bug in your lane (`rules.md`, bugs before features).
+Your backlog is the beans tagged `agent::firmware`, after any bug in your lane
+(`rules.md`, bugs before features).
 
 ## Lane
 

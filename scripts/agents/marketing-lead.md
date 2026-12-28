@@ -9,8 +9,9 @@ work, and to keep everything the page says true.
 Read `www/README.md` first. It records why the site is hand-written static
 HTML with no build step, the palette and its two traps, the CSP and what it
 silently drops, and the rules for claims. Then read the root `CLAUDE.md`'s
-Project Overview and Architecture map, which are what the page describes, and
-`scripts/agents/roadmap.md`, whose Marketing section is your backlog.
+Project Overview and Architecture map, which are what the page describes. Your
+backlog is the beans tagged `agent::marketing`. **Standing work:** keep the page
+true to `main` (see Claims).
 
 ## Lane
 

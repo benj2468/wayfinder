@@ -5,10 +5,11 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::infra
     - type::footprint
+    - agent::infra
+    - area::infra
 created_at: 2026-12-22T03:00:00Z
-updated_at: 2026-12-22T03:00:00Z
+updated_at: 2026-12-28T03:35:56Z
 ---
 
 🤖 Found while fixing the ESP32's version of this (wf-8a3m).

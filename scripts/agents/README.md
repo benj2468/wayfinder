@@ -2,8 +2,8 @@
 
 wayfinder's autonomous agents run headlessly on Ben's server, driven by
 [crew](https://github.com/benj2468/crew) from systemd user timers. This
-directory holds what crew runs them *with*: the prompts, the backlog and the
-permission deny list. The team itself (roles, lanes, models, budgets, labels,
+directory holds what crew runs them *with*: the prompts and the permission
+deny lists. The team itself (roles, lanes, models, budgets, labels,
 limits) is declared in [`.crew/crew.yaml`](../../.crew/crew.yaml), and crew's
 own docs describe the loop in depth.
 
@@ -23,8 +23,13 @@ Nine roles are declared; during the hardware freeze (see Scheduling) six of them
 
 - Every prompt is [`rules.md`](rules.md), then (for authors)
   [`author.md`](author.md), the run modes they share, then the role file.
-- [`roadmap.md`](roadmap.md) is the backlog. Edit it to steer the team; an
-  open bean (`.beans/`) tagged `agent::<role>` outranks it for that role.
+- **The backlog is beans** (`.beans/`), and nothing else. Steer the team with
+  them: tag a bean `agent::<role>` to give it to that role, set its priority to
+  order it, and leave it `draft` while it waits for a decision. An agent takes
+  bugs in its lane first, then the beans tagged for it.
+- Older docs and comments name items of the roadmap file that came before
+  (`2.3`, `S.4`, `P.6`). It was deleted on 2026-12-28; `git show
+  af3b4ce0:scripts/agents/roadmap.md` prints it.
 - crew reads `.crew/crew.yaml`, these prompts and `settings.json` at
   `origin/main`, never from a working tree, so an agent cannot change its own
   rules until Ben merges the change.
@@ -209,5 +214,5 @@ GitHub, every run also leaves a Done/Next/Blocked comment on its agent's
    with `crew check --root .`.
 3. Run `crew setup --root .` on that branch **before step 2 merges** (see
    Setup).
-4. Give it a backlog section in `roadmap.md`.
+4. Tag the first beans it should take `agent::<name>`.
 5. Give it a line in `crew.yaml`'s `schedule`.

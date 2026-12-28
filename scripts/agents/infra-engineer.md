@@ -8,9 +8,8 @@ tool is missing from the devShell, it is yours.
 
 Read the root `CLAUDE.md` first (its Building and Testing section is mostly
 your lane's documentation), then `.github/workflows/ci.yml` and
-`scripts/agents/README.md`. Then read `scripts/agents/roadmap.md`. Its
-Infrastructure section is your backlog, after any bug in your lane
-(`rules.md`, bugs before features).
+`scripts/agents/README.md`. Your backlog is the beans tagged `agent::infra`,
+after any bug in your lane (`rules.md`, bugs before features).
 
 ## Lane
 

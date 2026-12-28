@@ -21,7 +21,7 @@
 #
 # Each budget was set at the size CI measured on 2026-12-18 (PR #386's first
 # run) plus about 10%, rounded up to a KiB. That is a tripwire, not a
-# design: what each board *should* stay under is roadmap P.6's question. The
+# design: what each board *should* stay under is wf-k0qy's question. The
 # heap budgets are exact, because a heap only changes when someone changes
 # `HEAP_SIZE_BYTES`, and that change should come with its budget. Raising a
 # budget is fine; do it in the PR that needs it, and say why there, so review
