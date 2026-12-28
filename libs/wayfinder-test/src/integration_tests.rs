@@ -5667,3 +5667,120 @@ fn a_mesh_longer_than_the_tq_scale_does_not_loop() {
         vec![host_frame(far, from, b"end to end")]
     );
 }
+
+/// A node enrolled while its mesh is quiet is routed to within a few seconds,
+/// not after up to `i_max` (32 s here).
+///
+/// Before that it was silent, so nobody knows it, and its own schedule may have
+/// backed off for hours. Enrolled at several instants, because how long the old
+/// schedule had left is a matter of chance.
+#[test]
+fn a_node_enrolled_on_a_quiet_mesh_is_routed_to_promptly() {
+    setup();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    let waits: Vec<Duration> = (0..10)
+        .map(|n| {
+            let mut harness = simple_pair();
+            enable_auth(harness.get_machine_mut("machine1"), &authority, 0);
+            harness
+                .get_machine_mut("machine2")
+                .router_mut()
+                .set_require_auth(true);
+            harness.advance_trickle(Duration::from_secs(600 + 7 * n));
+
+            let enrolled = harness.clock;
+            enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+            let routed = |m: &TestRouter| {
+                m.router()
+                    .originator_table()
+                    .any(|r| r.best_next_hop.is_some())
+            };
+            while !harness.machines.values().all(routed) {
+                assert!(harness.clock < enrolled + Duration::from_secs(100));
+                harness.trickle_step();
+            }
+            harness.clock - enrolled
+        })
+        .collect();
+    assert!(
+        waits.iter().all(|w| *w < Duration::from_secs(5)),
+        "time from enrolment to routes both ways: {waits:?}"
+    );
+}
+
+/// Turning `tx_ogm` on at run time announces this node on that link within a
+/// few seconds, for the same reason: the schedule backs off while the flag is
+/// off.
+#[test]
+fn a_link_allowed_to_send_ogms_announces_promptly() {
+    setup();
+    let waits: Vec<Duration> = (0..10)
+        .map(|n| {
+            let mut harness = simple_pair();
+            let set_tx_ogm = |harness: &mut TestHarness, tx_ogm| {
+                let now = harness.clock;
+                let features = LinkFeatures {
+                    tx_ogm,
+                    ..Default::default()
+                };
+                let router = harness.get_machine_mut("machine2").router_mut();
+                assert!(router.apply_runtime_link_features(0, features, now));
+            };
+            set_tx_ogm(&mut harness, false);
+            harness.advance_trickle(Duration::from_secs(600 + 7 * n));
+
+            let allowed = harness.clock;
+            set_tx_ogm(&mut harness, true);
+            while harness.get_machine("machine1").router().originator_count() == 0 {
+                assert!(harness.clock < allowed + Duration::from_secs(100));
+                harness.trickle_step();
+            }
+            harness.clock - allowed
+        })
+        .collect();
+    assert!(
+        waits.iter().all(|w| *w < Duration::from_secs(5)),
+        "time from allowing OGMs to being known: {waits:?}"
+    );
+}
+
+/// Turning `require_auth` off at run time unlocks a node that holds no
+/// certificate, which is as new to its neighbours as an enrolled one.
+#[test]
+fn a_node_unlocked_by_policy_is_routed_to_promptly() {
+    setup();
+    let waits: Vec<Duration> = (0..10)
+        .map(|n| {
+            let mut harness = simple_pair();
+            harness
+                .get_machine_mut("machine2")
+                .router_mut()
+                .set_require_auth(true);
+            harness.advance_trickle(Duration::from_secs(600 + 7 * n));
+            assert_eq!(
+                harness.get_machine("machine1").router().originator_count(),
+                0
+            );
+
+            let unlocked = harness.clock;
+            harness
+                .get_machine_mut("machine2")
+                .router_mut()
+                .apply_runtime_require_auth(false);
+            let routed = |m: &TestRouter| {
+                m.router()
+                    .originator_table()
+                    .any(|r| r.best_next_hop.is_some())
+            };
+            while !harness.machines.values().all(routed) {
+                assert!(harness.clock < unlocked + Duration::from_secs(100));
+                harness.trickle_step();
+            }
+            harness.clock - unlocked
+        })
+        .collect();
+    assert!(
+        waits.iter().all(|w| *w < Duration::from_secs(5)),
+        "time from unlocking to routes both ways: {waits:?}"
+    );
+}
