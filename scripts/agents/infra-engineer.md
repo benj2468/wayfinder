@@ -45,8 +45,8 @@ Infrastructure section is your backlog, after any bug in your lane
 ## CI and the agent team
 
 These files decide what runs with the repository's secrets and what every
-agent, you included, may do. You may edit them; Ben merges every change
-(the `runs-with-secrets` gate).
+agent, you included, may do. You may edit them, and every PR of yours waits
+for Ben's own approval.
 
 - **A workflow you push runs before anyone reviews it,** with the secrets a PR
   gets. Check it before you push: `scripts/tests/test_ci_workflow.py`, and

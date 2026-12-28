@@ -130,6 +130,9 @@ roles:
     settings: scripts/agents/settings-infra.json
     # Its sessions alone get a token that can push .github/workflows/.
     workflows: true
+    # Every PR of its waits for Ben, whatever it touches, and the approver App
+    # never approves one.
+    humanApproval: true
     lane: >-
       What every other role stands on: the Nix build and devShell (flake.nix, flake.lock, nix/ except nix/machines/hil-rig, which is hil's), the justfile, the root build profiles, nextest and pre-commit config, containers/ and the docker-compose files, infra/, scripts/ (except stack-budget.py, which is firmware's, and hil-run.sh and hil-rig-secrets.sh, which are hil's), libs/wayfinder-bench's build and gates, libs/beans-rs, and Cargo.lock when a dependency change needs it. Also CI (.github/) and how this repo runs its agent team (.crew/, scripts/agents/), which no other role may edit. A change to crew itself (benj2468/crew) is a bean for Ben to carry there. Not the numbers in scripts/footprint-budget.toml (Ben's), www/, or product code. Deploys nothing. May propose design docs (docs/design/NN-*.md).
     beanTags: ["area::infra", "type::test-ci"]

@@ -35,7 +35,10 @@ adds `needs-ben` alongside `agent::approved`) for any PR that:
 - touches keys, credentials or the wire (the `keys-credentials-wire` gate in
   `crew.yaml`), whoever wrote it, which means every security PR;
 - touches what CI runs with secrets in scope (the `runs-with-secrets` gate),
-  which means nearly every infra PR; or
+  whoever wrote it;
+- is the infra-engineer's, whatever it touches (`humanApproval` in
+  `crew.yaml`). The approver App never approves one, even after Ben removes
+  `needs-ben`; or
 - the principal judges outside its author's lane (`lane=out` on its
   approval). Lanes are prose in `crew.yaml`, not path lists.
 
