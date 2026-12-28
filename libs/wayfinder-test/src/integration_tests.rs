@@ -1674,6 +1674,127 @@ fn tx_data_off_link_is_not_readvertised_to_peers() {
     );
 }
 
+/// `origin` is heard by `front` both straight, on a link `front` sends no data
+/// on, and through `relay`. `station` sits behind `front`:
+///
+/// ```text
+///    origin ~~~~(no data back)~~~~ front ─── station
+///         \                       /
+///          ───────── relay ───────
+/// ```
+fn a_listen_only_link_beside_a_relay() -> TestHarness {
+    let mut config = TestConfig::default();
+    for sw in ["radio", "near", "far", "lan"] {
+        config.switches.push(TestSwitchConfig::shared(sw));
+    }
+    let listen_only = LinkConfig {
+        features: LinkFeatures {
+            tx_data: false,
+            ..Default::default()
+        },
+        ..LinkConfig::test("radio")
+    };
+    let machine = |name: &str, links: Vec<LinkConfig>| TestMachineConfig {
+        name: name.into(),
+        wayfinder: Config {
+            links,
+            ..Default::default()
+        },
+    };
+    let full = |names: &[&str]| names.iter().map(|s| LinkConfig::test(*s)).collect();
+    config
+        .machines
+        .push(machine("origin", full(&["near", "radio"])));
+    config.machines.push(machine(
+        "front",
+        vec![
+            listen_only,
+            LinkConfig::test("far"),
+            LinkConfig::test("lan"),
+        ],
+    ));
+    config
+        .machines
+        .push(machine("relay", full(&["near", "far"])));
+    config.machines.push(machine("station", full(&["lan"])));
+    config.validate().unwrap()
+}
+
+/// A direct link this node sends no data on loses to a relay that works, for
+/// the node's own traffic.
+#[test]
+fn a_link_that_sends_no_data_is_not_routed_over_when_a_relay_works() {
+    setup();
+    let mut harness = a_listen_only_link_beside_a_relay();
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let origin = harness.get_machine("origin").ident;
+    let relay = harness.get_machine("relay").ident;
+    assert_eq!(best_hop(&harness, "front", "origin"), Some(relay));
+    harness
+        .get_machine_mut("front")
+        .send_local(origin, b"from the front");
+    harness.settle();
+    assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
+}
+
+/// And the node behind it hears of the route that works, whichever link the
+/// OGM came in on first.
+#[test]
+fn a_route_around_a_link_that_sends_no_data_is_advertised_and_works() {
+    setup();
+    let mut harness = a_listen_only_link_beside_a_relay();
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let origin = harness.get_machine("origin").ident;
+    let front = harness.get_machine("front").ident;
+    assert_eq!(best_hop(&harness, "station", "origin"), Some(front));
+    harness
+        .get_machine_mut("station")
+        .send_local(origin, b"from the station");
+    harness.settle();
+    assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
+}
+
+/// Of two links to one neighbour, data takes the one this node sends data on,
+/// even when the other is faster.
+#[test]
+fn data_leaves_on_the_link_that_sends_data() {
+    setup();
+    let mut config = TestConfig::default();
+    for sw in ["fast", "slow"] {
+        config.switches.push(TestSwitchConfig::shared(sw));
+    }
+    for (name, tx_data) in [("a", false), ("b", true)] {
+        config.machines.push(TestMachineConfig {
+            name: name.into(),
+            wayfinder: Config {
+                links: vec![
+                    LinkConfig {
+                        features: LinkFeatures {
+                            tx_data,
+                            ..Default::default()
+                        },
+                        ..LinkConfig::test("fast")
+                    },
+                    LinkConfig::test("slow"),
+                ],
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    let router = harness.get_machine_mut("a").router_mut();
+    router.set_link_speed(0, LinkSpeed::Fast);
+    router.set_link_speed(1, LinkSpeed::Slow);
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let b = harness.get_machine("b").ident;
+    harness.get_machine_mut("a").send_local(b, b"hello");
+    harness.settle();
+    assert_eq!(harness.get_machine("b").local_deliveries().len(), 1);
+}
+
 /// Three nodes share one switch, so each is a direct neighbor of the other
 /// two.  After OGM convergence a unicast is routed only to its addressee:
 /// machine0 → machine2 is delivered at machine2 and never seen by machine1,

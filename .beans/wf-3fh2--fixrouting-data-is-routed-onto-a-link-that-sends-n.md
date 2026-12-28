@@ -1,0 +1,19 @@
+---
+# wf-3fh2
+title: 'fix(routing): data is routed onto a link that sends none, though another way works'
+status: todo
+type: bug
+priority: normal
+tags:
+    - area::routing
+created_at: 2026-12-28T03:44:49Z
+updated_at: 2026-12-28T03:44:49Z
+---
+
+Found by reading the router; reproduced in `wayfinder-test`. Not seen in the field.
+
+A link with `tx_data` off sends no data. `LinkFeatures` promises that a node never advertises a route it cannot honor there. The router checked this only for the link an OGM's first copy arrived on:
+
+- selection takes a neighbour that can only be reached on such a link, even when a relay works, and the node's own packets are dropped;
+- a neighbour behind the node is given that route when the working copy arrives first, and its packets are dropped at the node. When the other copy arrives first, the working route is not advertised for that number;
+- with two links to one neighbour, the faster one is used even if it is the one that sends no data.
