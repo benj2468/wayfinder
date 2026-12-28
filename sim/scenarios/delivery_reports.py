@@ -78,7 +78,7 @@ FIELD_HEALTHY = 0.9
 SAMPLE_MS = 100
 JUNK_ARMS = {
     "dropped": Insider.selective_forwarding(),
-    "payload swapped": Insider.junk_forwarding(),
+    "payload zeroed": Insider.junk_forwarding(),
     "payload stripped": Insider.junk_forwarding(strip=True),
 }
 

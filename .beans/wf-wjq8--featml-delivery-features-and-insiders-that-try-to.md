@@ -15,7 +15,7 @@ blocked_by:
 
 PR F of design 46 §9.4: the schema v3 columns and the attack primitives of §7.3 and §7.4. The packet types are already in `forge.py` and `insider.py` (wf-mcj9).
 
-Junk forwarding is done: `Insider.junk_forwarding`, applied by `Simulation._junked` and run on the signed field grid by `sim/scenarios/delivery_reports.py`. The source's router flags it about as fast as plain dropping, in 40 of 40 runs. On an open mesh it reads as delivered, as design 46 §4.2 says. Frame and report replay are still to do; they need fresh hop counters as well as the re-signing `forge.directed_trailer` now does.
+Junk forwarding is done, although the "Still to do" line under Progress still names it: `Insider.junk_forwarding`, applied by `Simulation._junked` and run on the signed field grid by `sim/scenarios/delivery_reports.py`. The source's router flags it about as fast as plain dropping, in 40 of 40 runs. On an open mesh it reads as delivered, as design 46 §4.2 says. Frame and report replay are still to do; they need fresh hop counters as well as the re-signing `forge.directed_trailer` now does.
 
 ## Progress
 

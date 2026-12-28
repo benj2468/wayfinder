@@ -6,9 +6,14 @@ the relay does can lose a packet."""
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("simpy")
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from wayfinder_sim import forge
 from wayfinder_sim.channel import PerfectWire
