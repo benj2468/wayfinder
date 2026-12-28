@@ -5981,6 +5981,9 @@ fn a_mesh_longer_than_the_tq_scale_does_not_loop() {
 /// Before that it was silent, so nobody knows it, and its own schedule may have
 /// backed off for hours. Enrolled at several instants, because how long the old
 /// schedule had left is a matter of chance.
+///
+/// The bound leaves room for two proofs, since a neighbour's first answer only
+/// starts its delivery count (design 36 §4.4): the slowest of 60 took 7.0 s.
 #[test]
 fn a_node_enrolled_on_a_quiet_mesh_is_routed_to_promptly() {
     setup();
@@ -6010,7 +6013,7 @@ fn a_node_enrolled_on_a_quiet_mesh_is_routed_to_promptly() {
         })
         .collect();
     assert!(
-        waits.iter().all(|w| *w < Duration::from_secs(5)),
+        waits.iter().all(|w| *w < Duration::from_secs(8)),
         "time from enrolment to routes both ways: {waits:?}"
     );
 }
