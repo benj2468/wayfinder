@@ -721,6 +721,9 @@
             # docs/design/implemented/08-internet-links-headscale-vpn.md's own
             # stated gap.
             wayfinder-vpn-data-plane = nixpkgsUnstamped.callPackage ./nix/tests/vpn-data-plane.nix { };
+            # Two nodes on one machine, which routes IP between their meshes
+            # (design 65).
+            wayfinder-mesh-router = nixpkgsUnstamped.callPackage ./nix/tests/mesh-router.nix { };
           }
           # Static musl binaries, Linux systems only: `pkgsStatic` targets the
           # system's own architecture, and there is no musl to target on darwin.
