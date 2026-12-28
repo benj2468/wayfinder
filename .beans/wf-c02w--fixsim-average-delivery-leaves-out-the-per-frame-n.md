@@ -22,4 +22,6 @@ How much, on `draw_field` seeds 0-99 with the default ranges, against the noise 
 
 So no `ml` conclusion should turn on it, but the labels and every absolute delivery read from it are off. `delivery_rank_shadow.py` prices routes with it too. Its `in_use` reads 1 to 2 points above what was delivered, which this may explain (not checked).
 
+`FieldDraw.delivery_at` is noiseless too, and says so. Three `ml` scripts read a link's delivery from it: `hop_choice_baseline.py`, `link_trend_baseline.py` and `insider_locate.py`. Check each when this is fixed; none was re-run for this bean.
+
 To do: average over the noise in `FreeSpacePathLoss.average_delivery` (and through `Faded`, `TerrainMasked` and `EarthOccluded`), as `frame_delivery` in `sim/scenarios/reroute_sweep.py` does, then delete that copy. Labels change, so it needs a schema version bump and the README tables measured again. Take it with the next change that regenerates the data.
