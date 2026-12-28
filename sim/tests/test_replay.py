@@ -141,6 +141,38 @@ def test_replaying_disturbs_nothing_the_relay_still_carries():
     assert ratio(sim) == pytest.approx(1.0, abs=0.01)
 
 
+def test_a_replay_is_numbered_above_all_the_relay_has_sent():
+    """The relay's two links are emptied one after the other, so its counters
+    do not leave in order. A replay numbered from the last to leave could reuse
+    one, and the neighbour would refuse it."""
+    sim, taps = chain(tx_keepalive_interval_ms=500)
+    sim.stream("team", "hq", rate_hz=20.0, start_s=10.0, duration_s=39.0)
+    sim.stream("hq", "team", rate_hz=20.0, start_s=10.0, duration_s=39.0)
+    sim.run(until_s=RECORDED_BY_S)
+    # Off the tick, so that nothing else leaves at the same moment.
+    start_s = ONSET_S + 0.0037
+    replay_over(sim, relayed(sim, taps, DATA, REPORT), start_s)
+    sim.run(until_s=END_S)
+
+    own = [f for tap in taps for f in tap.by_source(sim.mac("relay"))]
+    counters = sorted(
+        (f.t_s, counter)
+        for f in own
+        if (counter := forge.hop_counter(f.raw)) is not None
+    )
+    times = {round(start_s + i * 0.05, 4) for i in range(1000)}
+    highest = replays = 0
+    low = []
+    for t_s, counter in counters:
+        if round(t_s, 4) in times:
+            replays += 1
+            if counter <= highest:
+                low.append((t_s, counter, highest))
+        highest = max(highest, counter)
+    assert replays == sim.insider_replayed("relay") > 400
+    assert low == []
+
+
 def test_replays_within_a_boot_do_not_hide_a_dropper():
     sim, taps = chain()
     sim.stream("team", "hq", rate_hz=20.0, start_s=10.0, duration_s=39.0)
