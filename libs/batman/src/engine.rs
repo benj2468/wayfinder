@@ -215,6 +215,7 @@ impl<
         let current = record.best_next_hop;
         let holds = |p: &NeighborStats| {
             Some(p.neighbor_ident) == current
+                && !self.sends_no_data_to(p.neighbor_ident)
                 && !self.keepalive_missed(now, p.neighbor_ident)
                 && !Self::path_late(now_ms, p, eligible.clone(), seed_ms)
         };
@@ -276,7 +277,8 @@ impl<
     }
 
     /// The best of `eligible`, the one ranking every selection shares: a
-    /// neighbor that has not missed its keep-alives, then a path that is not
+    /// neighbor this node [can send data to](Self::sends_no_data_to), then one
+    /// that has not missed its keep-alives, then a path that is not
     /// [late](Self::path_late), then the highest
     /// [`effective_tq`](Self::effective_tq), and between paths where that is 0,
     /// the one whose OGM has come the fewest hops (design 66). A tie goes to
@@ -308,9 +310,10 @@ impl<
         path: &NeighborStats,
         others: impl Iterator<Item = &'a NeighborStats>,
         seed_ms: u32,
-    ) -> (bool, bool, u8, u8) {
+    ) -> (bool, bool, bool, u8, u8) {
         let tq = self.effective_tq(now, path);
         (
+            !self.sends_no_data_to(path.neighbor_ident),
             !self.keepalive_missed(now, path.neighbor_ident),
             !Self::path_late(Millis::from_duration(now), path, others, seed_ms),
             tq,
@@ -427,6 +430,42 @@ impl<
             return true;
         }
         self.require_proof || self.symmetry.verified_mask(neighbor) != 0
+    }
+
+    /// Set whether this node sends data on interface `iface`. All do until told
+    /// otherwise. Selection reads it at once; a caller with a running engine
+    /// follows up with [`recompute_all_best`](Self::recompute_all_best).
+    pub fn set_sends_data(&mut self, iface: usize, sends: bool) {
+        if iface < MAX_INTERFACES {
+            self.no_data = self.no_data & !(1 << iface) | u16::from(!sends) << iface;
+        }
+    }
+
+    /// The interfaces this node sends no data on, one bit each.
+    pub fn no_data_interfaces(&self) -> u16 {
+        self.no_data
+    }
+
+    /// Whether `neighbor` is known to be reachable only on interfaces this node
+    /// sends no data on. `false` when nothing shows where it is reachable.
+    fn sends_no_data_to(&self, neighbor: Mac) -> bool {
+        let reached = if self.require_proof {
+            self.proven.get(&neighbor).map_or(0, |(_, i)| 1 << i)
+        } else {
+            self.symmetry.verified_mask(neighbor)
+        };
+        reached != 0 && reached & !self.no_data == 0
+    }
+
+    /// The path to offer neighbours in a re-flood: the one this node forwards
+    /// on, or `None` if it sends no data that way.
+    fn offered_path<'a>(
+        &self,
+        now: core::time::Duration,
+        record: &'a OriginatorRecord,
+    ) -> Option<&'a NeighborStats> {
+        self.select_path(now, record, None)
+            .filter(|p| !self.sends_no_data_to(p.neighbor_ident))
     }
 
     /// The interfaces `neighbor` has shown it receives our transmissions on,
@@ -672,13 +711,14 @@ impl<
     /// [`refresh_selection`](Self::refresh_selection) for every record.
     ///
     /// Run after paths age out, the moment a neighbor proves itself or loses
-    /// its proof, and when a missed keep-alive resumes: waiting for the next
+    /// its proof, when a missed keep-alive resumes, and when an interface starts
+    /// or stops sending data: waiting for the next
     /// OGM would leave the management API reporting a route that forwarding
     /// has already left.
     ///
     /// Returns whether any record lost its route; only
     /// [`purge_stale`](Self::purge_stale) acts on that.
-    fn recompute_all_best(&mut self, now: core::time::Duration) -> bool {
+    pub fn recompute_all_best(&mut self, now: core::time::Duration) -> bool {
         let originators: heapless::Vec<Mac, MAX_ORIGINATORS> =
             self.originator_table.keys().copied().collect();
         let mut lost = false;
@@ -2312,13 +2352,13 @@ impl<
                 // The re-flood describes the path *this node* would forward
                 // on, which need not be the one this copy arrived on: its next
                 // hop to `orig`, by the same selection forwarding makes, and a
-                // TQ no better than that path ranks at. With no next hop there
-                // is no path to offer, and offering the copy's own let two
+                // TQ no better than that path ranks at. With no next hop, or one
+                // this node sends no data to, there is no path to offer, and offering the copy's own let two
                 // nodes settle on each other (#120, design 29).
                 let Some((via, via_tq, via_ttl)) = self
                     .originator_table
                     .get(&orig_ident)
-                    .and_then(|record| self.select_path(now, record, None))
+                    .and_then(|record| self.offered_path(now, record))
                     .map(|p| (p.neighbor_ident, self.effective_tq(now, p), p.last_ttl))
                 else {
                     trace!(
@@ -2429,7 +2469,7 @@ impl<
         out: &mut [u8],
     ) -> Option<usize> {
         let (mut ogm, tail) = BatmanOgmPacket::read_from_prefix(held).ok()?;
-        let path = self.select_path(now, self.originator_table.get(&ogm.orig)?, None)?;
+        let path = self.offered_path(now, self.originator_table.get(&ogm.orig)?)?;
         let via_tq = self.effective_tq(now, path);
         ogm.tq = if path.last_seqno == u32::from_be(ogm.seqno) {
             via_tq

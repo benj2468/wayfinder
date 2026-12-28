@@ -260,3 +260,24 @@ fn an_old_ogm_displaces_nothing() {
     assert_eq!(held(&engine), macs(&[2, 3, 4, NEW]));
     assert_eq!(engine.path_displacements(), 0);
 }
+
+/// On an authenticated mesh a neighbour is reached where it proved itself. One
+/// that did so on a link this node sends no data on ranks last, but is still
+/// the next hop when nothing else is left.
+#[test]
+fn a_hop_proven_where_no_data_is_sent_ranks_last() {
+    let mut engine = BatmanEngine::new(mac(1));
+    engine.set_require_proof(true);
+    engine.note_proven(at(HEARD_MS), mac(2), 0);
+    engine.note_proven(at(HEARD_MS), mac(3), 1);
+    let mut engine = holding(engine, &full_paths());
+    assert_eq!(next_hop(&engine, HEARD_MS), Some(mac(2)));
+
+    engine.set_sends_data(0, false);
+    assert_eq!(next_hop(&engine, HEARD_MS), Some(mac(3)));
+    engine.set_sends_data(1, false);
+    assert_eq!(next_hop(&engine, HEARD_MS), Some(mac(2)));
+    engine.set_sends_data(0, true);
+    engine.set_sends_data(1, true);
+    assert_eq!(next_hop(&engine, HEARD_MS), Some(mac(2)));
+}

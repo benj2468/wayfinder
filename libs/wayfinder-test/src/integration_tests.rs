@@ -1756,6 +1756,41 @@ fn a_route_around_a_link_that_sends_no_data_is_advertised_and_works() {
     assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
 }
 
+/// Turning `tx_data` off on a running node moves its traffic at once, in the
+/// report too, and turning it back on brings the direct route back.
+#[test]
+fn traffic_moves_when_a_link_stops_sending_data() {
+    setup();
+    let mut harness = a_listen_only_link_beside_a_relay();
+    let origin = harness.get_machine("origin").ident;
+    let relay = harness.get_machine("relay").ident;
+    let set_tx_data = |h: &mut TestHarness, tx_data| {
+        let now = h.clock;
+        let features = LinkFeatures {
+            tx_data,
+            ..Default::default()
+        };
+        let router = h.get_machine_mut("front").router_mut();
+        assert!(router.apply_runtime_link_features(0, features, now));
+    };
+    set_tx_data(&mut harness, true);
+    harness.advance_trickle(Duration::from_secs(60));
+    assert_eq!(best_hop(&harness, "front", "origin"), Some(origin));
+
+    set_tx_data(&mut harness, false);
+    assert_eq!(best_hop(&harness, "front", "origin"), Some(relay));
+    harness
+        .get_machine_mut("front")
+        .send_local(origin, b"moved");
+    harness.settle();
+    assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
+
+    harness.advance_trickle(Duration::from_secs(120));
+    set_tx_data(&mut harness, true);
+    harness.advance_trickle(Duration::from_secs(180));
+    assert_eq!(best_hop(&harness, "front", "origin"), Some(origin));
+}
+
 /// Of two links to one neighbour, data takes the one this node sends data on,
 /// even when the other is faster.
 #[test]
