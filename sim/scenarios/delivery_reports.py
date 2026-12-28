@@ -2,7 +2,8 @@
 flag a captured relay that drops data, and does it stay quiet on honest
 fields? The numbers in design 46 §3.5 come from this script.
 
-Two populations, replayed through `wayfinder_sim.delivery.judge`:
+Two populations, replayed through `wayfinder_sim.delivery.judge`, and one judged
+by the real router alone:
 
 - **Attack.** `selective_forwarding.py`'s twelve-radio authenticated grid,
   team → HQ at 10 pkt/s, the relay carrying it captured at t = 40 s, every
@@ -17,6 +18,10 @@ Two populations, replayed through `wayfinder_sim.delivery.judge`:
   with tracking on, and the source's own router is read every `SAMPLE_MS`: its
   reports cross the same lossy links as the data.
 
+- **Junk.** The attack again, with tracking on and the captured relay sending
+  data on with its payload zeroed or stripped, signed for the next hop with its
+  own key. The source's own router is read every `SAMPLE_MS`.
+
 Design 46's figures were measured on one OGM schedule. The attack's, on four
 drawn ones (`--mac-offset` 0, 1000, 5000, 9000; 40 runs of each behaviour): the
 selective forwarder is flagged on every run, 1.8 to 9.4 s after the onset
@@ -29,9 +34,20 @@ about 1,905 windows were low, on 13 and 10 of 39 fields; the reference alarmed
 on 6 and 7 and the router on 8 and 7 (design 46: 4). No field that delivered at
 least 90% was alarmed by either, on either draw.
 
-The simulator's insider only drops. It does not forward header-only frames or
-replay reports, which design 46's end-to-end tags exist to refuse; nothing
-here measures those.
+Junk gains the relay nothing over dropping, on the same four draws (40 runs of
+each arm, this signed grid only). The source's router put the captured hop under
+the alarm threshold on every run:
+
+| arm | flagged after the onset, median (range) | delivered, median (range) |
+| --- | --- | --- |
+| dropped | 7.4 s (1.6-17.8) | 0.44 (0.00-0.74) |
+| payload zeroed | 7.7 s (1.5-14.7) | 0.46 (0.00-0.67) |
+| payload stripped | 7.7 s (1.5-14.7) | 0.46 (0.00-0.67) |
+
+It put no other first hop there. What is delivered went by the other relay. On
+an open mesh there is no tag to fail, and junk reads as delivered
+(`sim/tests/test_junk_forwarding.py`, design 46 §4.2). Replayed frames and
+reports are not measured here: the simulator has no insider that replays.
 
 Run: `uv run --group sim python sim/scenarios/delivery_reports.py [--quick]`
 """
@@ -42,11 +58,16 @@ import argparse
 import dataclasses
 from collections.abc import Sequence
 
+from captured_device import HQ, TEAM, build_simulation
 from reroute_sweep import END_S as FIELD_END_S
 from reroute_sweep import RANGES, STREAM_START_S, FlowPick, pick_flow
 from reroute_sweep import RATE_HZ as FIELD_RATE_HZ
-from selective_forwarding import ATTACK_AT_S, BEHAVIOURS, run_attack
+from selective_forwarding import ATTACK_AT_S, BEHAVIOURS, PICK_AT_S, run_attack
+from selective_forwarding import END_S as ATTACK_END_S
+from selective_forwarding import RATE_HZ as ATTACK_RATE_HZ
+from selective_forwarding import STREAM_START_S as ATTACK_STREAM_START_S
 from wayfinder_sim import delivery
+from wayfinder_sim.insider import Insider
 from wayfinder_sim.randomise import FieldDraw, draw_field
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.traffic import Flow
@@ -55,6 +76,11 @@ ATTACK_SEEDS = tuple(range(10))
 FIELD_SEEDS = tuple(range(40))
 FIELD_HEALTHY = 0.9
 SAMPLE_MS = 100
+JUNK_ARMS = {
+    "dropped": Insider.selective_forwarding(),
+    "payload zeroed": Insider.junk_forwarding(),
+    "payload stripped": Insider.junk_forwarding(strip=True),
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -148,23 +174,86 @@ def stream_field(
         start_s=STREAM_START_S,
         duration_s=FIELD_END_S - STREAM_START_S,
     )
-    names = {bytes(sim.mac(n).bytes): n for n in sim.node_names}
-    alarmed: set[str] = set()
-
-    def sample(sim: Simulation) -> int:
-        alarmed.update(
-            names[bytes(hop.bytes)]
-            for _, hop, ratio, judged in sim.driver(pick.src).delivery_ratios()
-            if ratio is not None
-            and ratio < delivery.ALARM_BELOW
-            and judged >= delivery.ALARM_MIN_JUDGED
-        )
-        return len(alarmed)
-
-    if track_data:
-        sim.record("alarmed", sample)
+    alarmed = record_alarms(sim, pick.src) if track_data else {}
     sim.run(until_s=FIELD_END_S, sample_interval_ms=SAMPLE_MS)
     return flow, frozenset(alarmed)
+
+
+def record_alarms(sim: Simulation, src: str) -> dict[str, float]:
+    """Read `src`'s own router at every sample from here on. The returned dict
+    fills, as the simulation runs, with each first hop whose ratio it put under
+    the alarm threshold and when it first did."""
+    names = {bytes(sim.mac(n).bytes): n for n in sim.node_names}
+    alarmed: dict[str, float] = {}
+
+    def sample(sim: Simulation) -> int:
+        for _, hop, ratio, judged in sim.driver(src).delivery_ratios():
+            if (
+                ratio is not None
+                and ratio < delivery.ALARM_BELOW
+                and judged >= delivery.ALARM_MIN_JUDGED
+            ):
+                alarmed.setdefault(names[bytes(hop.bytes)], sim.env.now / 1000.0)
+        return len(alarmed)
+
+    sim.record("alarmed", sample)
+    return alarmed
+
+
+@dataclasses.dataclass(frozen=True)
+class JunkResult:
+    arm: str
+    seed: int
+    delivered: float
+    """After the onset."""
+    flagged_after_s: float | None
+    """Seconds from the onset to the source's own router putting the captured
+    first hop under the alarm threshold, or `None`."""
+    other_alarms: frozenset[str]
+
+
+def junk_attack(
+    seeds: Sequence[int] = ATTACK_SEEDS, *, mac_offset: int = 0
+) -> list[JunkResult]:
+    """`selective_forwarding.py`'s attack with tracking on, judged by the
+    source's router instead of the reference, which cannot tell junk from a
+    drop."""
+    out = []
+    for arm, insider in JUNK_ARMS.items():
+        for seed in seeds:
+            sim = build_simulation(
+                seed, joiners=False, mac_seed=seed + mac_offset, track_data=True
+            )
+            flow = sim.stream(
+                TEAM,
+                HQ,
+                rate_hz=ATTACK_RATE_HZ,
+                start_s=ATTACK_STREAM_START_S,
+                duration_s=ATTACK_END_S - ATTACK_STREAM_START_S,
+            )
+            sim.run(until_s=PICK_AT_S)
+            route = sim.route_path(TEAM, HQ)
+            if route is None or len(route) < 3:
+                raise RuntimeError(f"seed {seed}: no multi-hop route: {route}")
+            captured = route[1]
+            sim.misbehave(captured, insider, at_s=ATTACK_AT_S)
+            alarmed = record_alarms(sim, TEAM)
+            sim.run(until_s=ATTACK_END_S, sample_interval_ms=SAMPLE_MS)
+            if not sim.insider_drops(captured) + sim.insider_junked(captured):
+                raise RuntimeError(f"seed {seed}: {arm} touched nothing")
+            raised = alarmed.pop(captured, None)
+            if raised is not None and raised < ATTACK_AT_S:
+                raise RuntimeError(f"seed {seed}: alarmed before the onset")
+            out.append(
+                JunkResult(
+                    arm,
+                    seed,
+                    flow.delivery_ratio(ATTACK_AT_S, ATTACK_END_S - 1.0) or 0.0,
+                    None if raised is None else raised - ATTACK_AT_S,
+                    frozenset(alarmed),
+                )
+            )
+    return out
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -188,6 +277,12 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"  {r.behaviour:22} {r.seed:2} {r.captured:4} {flagged:>6} "
             f"{others}  ({r.windows} windows)"
         )
+
+    print("junk, judged by the source's router: arm, seed, delivered, flagged (s)")
+    for j in junk_attack(a_seeds, mac_offset=args.mac_offset):
+        flagged = "-" if j.flagged_after_s is None else f"{j.flagged_after_s:.1f}"
+        others = ",".join(sorted(j.other_alarms)) or "-"
+        print(f"  {j.arm:22} {j.seed:2} {j.delivered:.3f} {flagged:>6} {others}")
 
     fields = honest_fields(f_seeds, mac_offset=args.mac_offset)
     low = sum(f.low_windows for f in fields)

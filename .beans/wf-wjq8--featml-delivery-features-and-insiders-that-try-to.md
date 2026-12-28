@@ -15,6 +15,8 @@ blocked_by:
 
 PR F of design 46 §9.4: the schema v3 columns and the attack primitives of §7.3 and §7.4. The packet types are already in `forge.py` and `insider.py` (wf-mcj9).
 
+Junk forwarding is done, although the "Still to do" line under Progress still names it: `Insider.junk_forwarding`, applied by `Simulation._junked` and run on the signed field grid by `sim/scenarios/delivery_reports.py`. The source's router flags it about as fast as plain dropping, in 40 of 40 runs. On an open mesh it reads as delivered, as design 46 §4.2 says. Frame and report replay are still to do; they need fresh hop counters as well as the re-signing `forge.directed_trailer` now does.
+
 ## Progress
 
 - The feature columns of §7.3 are done, as schema version 6 (versions 3 to 5 were used up by label changes): `generate.router_snapshot` reads the router's ledger (`ml/src/wayfinder_ml/generate.py`), and `delivery_baseline.py` measures what they add. Results are in `ml/README.md`, "What the delivery reports add". The live check is wf-pwgl.

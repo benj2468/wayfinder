@@ -26,7 +26,7 @@ from typing import Any, Final, Literal
 import simpy
 import wayfinder_py as wf
 
-from . import NoLinkError
+from . import NoLinkError, forge
 from .adversary import Adversary, CapturedFrame, Wiretap
 from .channel import Channel, ChannelSample, PerfectWire, averaging, with_gain
 from .insider import Insider
@@ -511,6 +511,7 @@ class Simulation:
         self._insiders: dict[str, tuple[Insider, Random]] = {}
         self._insider_drops: dict[str, int] = {}
         self._insider_delays: dict[str, int] = {}
+        self._insider_junked: dict[str, int] = {}
         # Under arrival timing, when the last frame staged on a link with no
         # medium leaves, per `(node, link name)`, with the boot it was staged
         # in: the next one waits for it (design 50 §3.2).
@@ -675,9 +676,9 @@ class Simulation:
         return self._compromise_discards.get(node, 0)
 
     def misbehave(self, node: str, insider: Insider, *, at_s: float = 0.0) -> None:
-        """From `at_s`, have `node` withhold the frames `insider` drops and
-        send late the ones it holds (see `insider.py`). Its router runs
-        unchanged and never learns of either. A held frame is lost if the node
+        """From `at_s`, have `node` withhold the frames `insider` drops, send
+        late the ones it holds and junk the payloads it swaps (see
+        `insider.py`). Its router runs unchanged and never learns of any of it. A held frame is lost if the node
         goes down before sending it. The behaviour is the firmware, so it survives a
         reboot. Of several calls for a node, the one with the latest `at_s`
         wins, whatever order they were made in (a tie goes to the later call).
@@ -706,6 +707,11 @@ class Simulation:
         """How many frames `node`'s misbehaviour has held back, whether or not
         they were later sent."""
         return self._insider_delays.get(node, 0)
+
+    def insider_junked(self, node: str) -> int:
+        """How many data frames `node`'s misbehaviour has sent on with their
+        payload swapped or stripped."""
+        return self._insider_junked.get(node, 0)
 
     def knows_revoked(self, node: str, target: str) -> bool:
         """Whether `node` holds a revocation naming `target` right now."""
@@ -1769,6 +1775,7 @@ class Simulation:
             frame = state.driver.poll_egress(iface)
             while frame is not None:
                 if not self._withheld(name, frame):
+                    frame = self._junked(name, frame)
                     hold_ms = self._held_ms(name, frame)
                     if hold_ms:
                         self.env.process(
@@ -1802,6 +1809,29 @@ class Simulation:
             return False
         self._insider_drops[name] = self._insider_drops.get(name, 0) + 1
         return True
+
+    def _junked(self, name: str, frame: bytes) -> bytes:
+        """`frame` as `name`'s firmware puts it on the air: with the payload it
+        swaps or strips, and a proof the next hop will accept."""
+        entry = self._insiders.get(name)
+        if entry is None or entry[0].junk is None:
+            return frame
+        state = self._states[name]
+        signed = state.driver.auth_enabled
+        trailer_len = forge.DIRECTED_TRAILER_LEN if signed else 0
+        body = entry[0].junk_body(frame, trailer_len)
+        if body is None:
+            return frame
+        trailer = b""
+        if signed:
+            peer = state.driver.neighbor_cert(wf.PyMac(frame[:6]))
+            # The router signed this frame for that neighbour just now.
+            assert peer is not None and state.keypair is not None
+            key = forge.pairwise_key(state.keypair, peer.x_pubkey)
+            counter = int.from_bytes(frame[-trailer_len:][:8], "big")
+            trailer = forge.directed_trailer(key, counter, state.mac, body)
+        self._insider_junked[name] = self._insider_junked.get(name, 0) + 1
+        return frame[: forge.LINK_HEADER_LEN] + body + trailer
 
     def _held_ms(self, name: str, frame: bytes) -> float:
         entry = self._insiders.get(name)
