@@ -40,7 +40,7 @@ let
     services.wayfinder = {
       enable = true;
       packetCapture = false;
-      config = mesh {
+      nodes.wayfinder.config = mesh {
         device = "wayfinder0";
         inherit address;
       };
@@ -65,12 +65,12 @@ testers.nixosTest {
       services.wayfinder = {
         enable = true;
         packetCapture = false;
-        config = mesh {
-          device = "mesh-a";
-          address = "10.1.0.1";
-        };
-        extraNodes = {
-          b.config = mesh {
+        nodes = {
+          mesh-a.config = mesh {
+            device = "mesh-a";
+            address = "10.1.0.1";
+          };
+          mesh-b.config = mesh {
             device = "mesh-b";
             address = "10.2.0.1";
             interface = "eth2";
@@ -88,7 +88,7 @@ testers.nixosTest {
   };
 
   testScript = ''
-    units = ["wayfinder", "wayfinder-node-b", "wayfinder-node-sandboxed"]
+    units = ["mesh-a", "mesh-b", "sandboxed"]
 
     start_all()
     for machine in (alice, bob):
@@ -124,7 +124,7 @@ testers.nixosTest {
 
     with subtest("a node with no privileged carrier has no capabilities"):
         pid = router.succeed(
-            "systemctl show -p MainPID --value wayfinder-node-sandboxed.service"
+            "systemctl show -p MainPID --value sandboxed.service"
         ).strip()
         router.succeed(f"grep -E '^CapBnd:\\s+0+$' /proc/{pid}/status")
   '';
