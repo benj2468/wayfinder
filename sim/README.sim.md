@@ -747,7 +747,8 @@ for i, heard in enumerate(tap.by_source(sim.mac("relay"))):
 ```
 
 `sim.insider_replayed(node)` counts them. The destination's host gets a replayed
-packet a second time: nothing on the mesh removes duplicates of directed data.
+packet a second time: nothing on the mesh removes duplicates of directed data
+(`wf-7yh3`).
 
 `sim/scenarios/delivery_rank_shadow.py` asks what routing by delivery reports
 (design 46) would do about it, on the real router without changing it: which next

@@ -271,7 +271,7 @@ class _NodeState:
     tx_frames: int = 0
     tx_bytes: int = 0
     hop_counter: int = 0
-    """The last replay counter this boot's router gave a frame."""
+    """The highest replay counter this boot's router has given a frame it sent."""
     replayed: int = 0
     """Frames this boot has replayed under counters of its own (`replay`). What
     the router sends after them is numbered that much higher."""
@@ -1886,7 +1886,8 @@ class Simulation:
         counter = forge.hop_counter(frame)
         if counter is None:
             return frame
-        state.hop_counter = counter
+        # A node's links are emptied in turn, so counters do not leave in order.
+        state.hop_counter = max(state.hop_counter, counter)
         if not state.replayed:
             return frame
         key = self._hop_key(state, frame)
