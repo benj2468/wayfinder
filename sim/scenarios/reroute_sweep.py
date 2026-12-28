@@ -125,10 +125,11 @@ import functools
 import itertools
 import math
 import statistics
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import Protocol
 
 import wayfinder_py as wf
+from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.randomise import (
     CONNECTED_DELIVERY,
     FieldDraw,
@@ -168,6 +169,8 @@ RESTORE_WINDOW_S = 2.0
 """The window `Flow.restored_after` must see 95% delivered over."""
 HEALTHY_DELIVERY = 0.9
 HEALTH_WINDOW_S = 10.0
+ATTAINABLE_STEP_S = 5.0
+"""How often `attainable_delivery` looks at where the radios are."""
 
 KEEPALIVE_MS: tuple[int | None, ...] = (None, 1000, 500, 250)
 """The detection settings swept: routing adverts alone, then adverts plus a
@@ -217,11 +220,7 @@ jitter, a link at 0.96 noiseless delivers about 0.8 of its frames."""
 
 
 class LinkMap(Protocol):
-    """What `loss_causes` and `best_detour` read of a field: its radios and
-    its noiseless link map."""
-
-    @property
-    def names(self) -> Sequence[str]: ...
+    """What `loss_causes` reads of a field: its noiseless link map."""
 
     def delivery_at(self, a: str, b: str, t_s: float) -> float: ...
 
@@ -264,36 +263,67 @@ def loss_causes(
     return counts
 
 
-def best_detour(
-    field: LinkMap,
-    src: str,
-    dst: str,
-    t_s: float,
-    *,
-    without: Collection[str] = (),
+_JITTER_Z = tuple(statistics.NormalDist().inv_cdf((i + 0.5) / 40) for i in range(40))
+"""Forty equally likely per-frame deviations, in standard deviations."""
+
+
+def frame_delivery(draw: FieldDraw, a: str, b: str, t_s: float) -> float:
+    """The share of frames the link between `a` and `b` delivers at `t_s`,
+    with the channel's per-frame noise averaged over. `FieldDraw.delivery_at`
+    leaves that noise out, so on a sharp waterfall it reads a good link too
+    high."""
+    radio = draw.radio
+    assert isinstance(radio, FreeSpacePathLoss), "RANGES draws no fading"
+    at_a, at_b = (draw.mobilities[draw.names.index(n)].position(t_s) for n in (a, b))
+    mean_dbm = radio.mean_rssi_dbm(at_a.distance_to(at_b))
+    return statistics.fmean(
+        radio.delivery_probability(mean_dbm + z * radio.noise_sigma_db)
+        for z in _JITTER_Z
+    )
+
+
+def best_route_delivery(
+    names: Sequence[str], delivers: Callable[[str, str], float], src: str, dst: str
 ) -> float:
-    """The weakest link, as noiseless delivery, of the best path from `src`
-    to `dst` at `t_s` through any radios but `without`: the widest path,
-    found by a max-min Dijkstra over every pair of radios. `0.0` when there
-    is no path at all. What a reroute could have got if routing chose the
-    strongest detour the field offered."""
-    names = [n for n in field.names if n not in without]
+    """What the route from `src` to `dst` through `names` that delivers most
+    would deliver, with a link from `a` to `b` delivering `delivers(a, b)` of
+    its frames and nothing on the data path sending a lost one again. `0.0`
+    when there is no route."""
     best = {src: 1.0}
     done: set[str] = set()
-    while True:
-        open_ = [(b, n) for n, b in best.items() if n not in done]
-        if not open_:
-            return 0.0
-        width, u = max(open_)
+    while open_ := [(p, n) for n, p in best.items() if n not in done]:
+        delivered, u = max(open_)
         if u == dst:
-            return width
+            return delivered
         done.add(u)
         for v in names:
-            if v in done or v == u:
-                continue
-            w = min(width, field.delivery_at(u, v, t_s))
-            if w > best.get(v, 0.0):
-                best[v] = w
+            if v not in done:
+                p = delivered * delivers(u, v)
+                if p > best.get(v, 0.0):
+                    best[v] = p
+    return 0.0
+
+
+def attainable_delivery(
+    draw: FieldDraw, src: str, dst: str, start_s: float, *, without: Collection[str]
+) -> float:
+    """What a flow from `src` to `dst` would deliver from `start_s` to `END_S`
+    if it always took the best route through any radios but `without`: the mean
+    of `best_route_delivery` over `frame_delivery`, read every
+    `ATTAINABLE_STEP_S` because radios move. No routing protocol beats it."""
+    names = [n for n in draw.names if n not in without]
+    steps = max(1, math.ceil((END_S - start_s) / ATTAINABLE_STEP_S))
+    return statistics.fmean(
+        best_route_delivery(
+            names,
+            functools.partial(
+                frame_delivery, draw, t_s=start_s + i * ATTAINABLE_STEP_S
+            ),
+            src,
+            dst,
+        )
+        for i in range(steps)
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -340,9 +370,10 @@ class Failure:
     """The packets lost from the end of the restoration window to `END_S`,
     by `LOSS_CAUSES`: why a reroute did or did not hold. All zero unless the
     outcome is `rerouted`."""
-    detour_bottleneck: float | None
-    """The weakest link of the best noiseless detour around `victim` at
-    `FAIL_AT_S` (`best_detour`), or `None` when nothing was killed."""
+    attainable: float | None
+    """What the best route around `victim` would have delivered over the window
+    `held_after` covers (`attainable_delivery`): under `HEALTHY_DELIVERY`, no
+    route could have held. `None` unless the outcome is `rerouted`."""
 
 
 def classify(
@@ -429,16 +460,15 @@ def run_failure(
     )
     outcome = classify(path, alternative, delivered_before or 0.0, restored_s)
     held_after = None
+    attainable = None
     lost_after = dict.fromkeys(LOSS_CAUSES, 0)
     if outcome == "rerouted" and restored_s is not None and victim is not None:
         held_from = FAIL_AT_S + restored_s + RESTORE_WINDOW_S
         held_after = flow.delivery_ratio(held_from, END_S) or 0.0
         lost_after = loss_causes(flow, draw, held_from, END_S, dead={victim})
-    detour = (
-        None
-        if victim is None
-        else best_detour(draw, pick.src, pick.dst, FAIL_AT_S, without={victim})
-    )
+        attainable = attainable_delivery(
+            draw, pick.src, pick.dst, held_from, without={victim}
+        )
     return Failure(
         seed=draw.seed,
         keepalive_ms=keepalive_ms,
@@ -454,7 +484,7 @@ def run_failure(
         overhead_fps=overhead_fps,
         lost_before=lost_before,
         lost_after=lost_after,
-        detour_bottleneck=detour,
+        attainable=attainable,
     )
 
 
@@ -495,37 +525,39 @@ class Setting:
         }
 
     @property
-    def lost_after(self) -> dict[str, int]:
-        """Packets lost after the restoration window of each reroute that did
-        not hold (`unheld`), across every field, by `LOSS_CAUSES`. A held
-        reroute's few losses are left out: they are not why reroutes fail to
-        hold."""
-        unheld = [
+    def unheld_failures(self) -> list[Failure]:
+        """The reroutes whose delivery afterwards fell under
+        `HEALTHY_DELIVERY`."""
+        return [
             f
             for f in self.failures
             if f.outcome == "rerouted"
             and f.held_after is not None
             and f.held_after < HEALTHY_DELIVERY
         ]
-        return {c: sum(f.lost_after.get(c, 0) for f in unheld) for c in LOSS_CAUSES}
+
+    @property
+    def lost_after(self) -> dict[str, int]:
+        """Packets lost after the restoration window of each reroute that did
+        not hold, across every field, by `LOSS_CAUSES`. A held reroute's few
+        losses are left out: they are not why reroutes fail to hold."""
+        return {
+            c: sum(f.lost_after.get(c, 0) for f in self.unheld_failures)
+            for c in LOSS_CAUSES
+        }
 
     @property
     def unheld(self) -> int:
         """Reroutes whose delivery afterwards fell under `HEALTHY_DELIVERY`."""
-        return self.counts["rerouted"] - self.held
+        return len(self.unheld_failures)
 
     @property
-    def unheld_without_strong_detour(self) -> int:
-        """Reroutes that did not hold on a field whose best detour around the
-        victim has a link under `STRONG_LINK_DELIVERY`: the field, not the
-        route choice, set how well they could hold."""
+    def unheld_beyond_the_field(self) -> int:
+        """Reroutes that did not hold where no route could have: the best one
+        delivers under `HEALTHY_DELIVERY` (`Failure.attainable`)."""
         return sum(
-            f.outcome == "rerouted"
-            and f.held_after is not None
-            and f.held_after < HEALTHY_DELIVERY
-            and f.detour_bottleneck is not None
-            and f.detour_bottleneck < STRONG_LINK_DELIVERY
-            for f in self.failures
+            f.attainable is not None and f.attainable < HEALTHY_DELIVERY
+            for f in self.unheld_failures
         )
 
     @property
@@ -645,6 +677,12 @@ def _fps(value: float | None) -> str:
     return "—" if value is None else f"{value:.2f}"
 
 
+def _mean(shares: Iterable[float | None]) -> str:
+    """The mean of the shares that were measured."""
+    known = [s for s in shares if s is not None]
+    return f"{statistics.fmean(known):.1%}" if known else "—"
+
+
 def _causes(lost: dict[str, int]) -> str:
     """Where packets lost before the failure went, as shares of them."""
     total = sum(lost.values())
@@ -722,16 +760,20 @@ def print_summary(failures: Sequence[Failure], skipped: Sequence[int]) -> None:
         )
     print(
         "  packets lost after the clean 2 s of each reroute that did not hold,"
-        f" every field; 'no strong detour' = best detour under {STRONG_LINK_DELIVERY}"
+        f" every field; 'no route holds' = the best route delivers under"
+        f" {HEALTHY_DELIVERY:.0%}"
     )
     print(
-        "  detection              not held  no strong detour  " + "  ".join(LOSS_CAUSES)
+        "  detection              not held  no route holds  delivered  best route  "
+        + "  ".join(LOSS_CAUSES)
     )
     for st in settings:
         lost = st.lost_after
         print(
             f"  {_label(st.keepalive_ms):<22} {st.unheld:>8}"
-            f" {st.unheld_without_strong_detour:>17}  "
+            f" {st.unheld_beyond_the_field:>15}"
+            f" {_mean(f.held_after for f in st.unheld_failures):>10}"
+            f" {_mean(f.attainable for f in st.unheld_failures):>11}  "
             + "  ".join(f"{lost[c]:>{len(c)}}" for c in LOSS_CAUSES)
         )
 
@@ -802,6 +844,8 @@ def showcase(failures: Sequence[Failure], *, seeds: int) -> Showcase:
             "fading on strong links, or on weak links the route had moved onto. "
             f"Under adverts alone, {_causes(every.lost_before)}. "
             f"Where a reroute did not hold, {_after_causes(every.lost_after)}. "
+            f"On {every.unheld_beyond_the_field} of the {every.unheld} that did not "
+            "hold, no route around the dead relay delivers 90%. "
             "Each radio runs the real wayfinder router inside a discrete-event simulation, on one "
             "uncontended shared channel with free-space path loss and per-frame fading. Fields "
             "come from wayfinder_sim.randomise with a weaker radio (14 to 18 dBm) over a wider "
