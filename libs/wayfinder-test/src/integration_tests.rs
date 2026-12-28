@@ -1828,7 +1828,7 @@ fn a_loop_opened_by_links_that_stop_sending_data_closes() {
         for front in fronts {
             set_tx_data(&mut harness, front, false);
         }
-        // Four OGM intervals: two missed rounds sink the old offers.
+        // Four OGM intervals: the old offers count as silent after three.
         let stopped = harness.clock;
         harness.advance_trickle(stopped + Duration::from_secs(4 * 32));
         for front in fronts {

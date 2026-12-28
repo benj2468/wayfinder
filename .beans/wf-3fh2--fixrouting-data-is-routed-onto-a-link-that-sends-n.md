@@ -21,3 +21,10 @@ A link with `tx_data` off sends no data. `LinkFeatures` promises that a node nev
 ## Summary of Changes
 
 A neighbour this node can reach only on links with `tx_data` off now ranks below every other next hop (`rank` in `libs/batman/src/engine.rs`), and a re-flood offers only a path this node sends data on (`offered_path`). Of two links to one neighbour, data takes the one that sends it (`interface_toward` in `libs/wayfinder/src/lib.rs`). It applies on every target: `CentralRouter::set_link_features` feeds it, and every driver shell routes through these functions.
+
+Nodes that turn `tx_data` off together can pick each other from offers made before. Two rules end that:
+
+- a number heard only where no data is sent is not passed on until a neighbour that does get data brings it (`reflood_due`), or three or more nodes renew the ring on every OGM;
+- a path silent for three of its intervals no longer counts as one data can be sent on (`rank`).
+
+On an authenticated mesh with two links to one neighbour, turning `tx_data` off where it proved itself makes a new challenge due at once (`proof_needs_refresh`), which goes only to links that send data, so the proof and the data move there.
