@@ -734,6 +734,11 @@ jobs:
   # deterministic, so it means the same on a busy runner as on a laptop. And
   # `--profile dev` rather than the bench profile's release build, because the
   # count is the code's semantics, not its optimisation.
+  #
+  # It also runs each criterion benchmark once, untimed (`just bench-smoke`,
+  # in a debug build). That fails when a fixture no longer converges, which
+  # would leave a benchmark timing the drop path. Here because the two steps
+  # share a build.
   test-alloc-gate:
     needs: image
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -759,6 +764,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: scripts/ci-cached.sh alloc --package wayfinder-bench -- cargo bench -p wayfinder-bench --features alloc-gate --bench alloc --profile dev
+      - run: scripts/ci-cached.sh bench-smoke --package wayfinder-bench -- cargo bench -p wayfinder-bench --profile dev -- --test
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
         with:
