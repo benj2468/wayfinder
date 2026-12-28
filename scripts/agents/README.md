@@ -108,9 +108,11 @@ Ben overrules a rejection by reopening it. crew never closes a PR Ben opened.
 
 Merging is gated twice:
 
-- The `main` ruleset requires a code owner's (Ben's) approval, dismisses it
-  on a new push, and lets only repo admins bypass, at merge time. The App is
-  not an admin, so it can never merge on its own.
+- The `main` ruleset requires one approving review, dismissed on a new push.
+  For the paths in [`CODEOWNERS`](../../.github/CODEOWNERS) it must be Ben's.
+  For the rest the approver App's counts: crew gives it once the principal
+  approves a PR that nothing holds for Ben. Only repo admins can bypass the
+  rule, at merge time, and neither App is one.
 - crew's tool policy and `settings.json` deny `gh pr merge`, pushes outside an
   agent's own branches, force pushes and label edits.
 
