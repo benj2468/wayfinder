@@ -220,8 +220,8 @@ needs the key of its far end (`wf-22cc`).
    no proof of membership, so an ARP or DHCP request from one mesh was delivered
    and passed on by the other (`leak2.py`). Until fixed, give each mesh its own
    channel, or on raw Ethernet its own EtherType.
-2. **Done** (`wf-2n0d`): the NixOS module runs more nodes on one machine through
-   `services.wayfinder.extraNodes`. `nix/tests/mesh-router.nix` routes a ping between
+2. **Done** (`wf-2n0d`): the NixOS module runs any number of nodes on one machine, as
+   `services.wayfinder.nodes`. `nix/tests/mesh-router.nix` routes a ping between
    two meshes.
 3. **No guide or test** (`wf-gd3t`): a scenario that runs §2 in the simulator, and a
    page with the `keepalived` settings that worked.

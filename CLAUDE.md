@@ -692,16 +692,16 @@ the root workspace" above)
 
 **Deployment targets** — the same `wayfinder-tap` binary, four ways
 - **nix/modules/wayfinder.nix** — the NixOS service module every host
-  deployment goes through. `services.wayfinder.config` is a freeform attrset
-  serialised to JSON and handed to `--config`, so the binary owns the schema,
+  deployment goes through. Each `services.wayfinder.nodes.<name>.config` is a
+  freeform attrset serialised to JSON and handed to `--config`, so the binary owns the schema,
   not the module. It derives the node's privileges from that config
   (`rawNetworkAccess`): a `Tap`/`RawL2Egress` egress or a `RawL2`/`RawIp` link
   needs `CAP_NET_RAW`/`CAP_NET_ADMIN` and `/dev/net/tun`; a node carrying only
   UDP/LoRa/BLE — or no carrier at all — gets an *empty* capability set and
   systemd's filesystem sandbox instead. Don't add a capability here; add the
-  carrier that justifies it. `extraNodes` runs more nodes on the same machine, each
-  with its own unit and state directory, for a router between two meshes
-  (design 65; `nix build .#wayfinder-mesh-router` tests it).
+  carrier that justifies it. A node's name is also its unit and its directory
+  under `/var/lib`, so renaming one gives it a new identity. Two nodes make a router
+  between two meshes (design 65; `nix build .#wayfinder-mesh-router` tests it).
 - **nix/machines/orin-nano** — the Jetson, installed from a live USB built by
   `mkWayfinderSystem` (`<name>` is the installer ISO, `<name>-system` is what
   it installs).
