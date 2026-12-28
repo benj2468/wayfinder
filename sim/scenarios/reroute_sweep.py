@@ -70,41 +70,41 @@ jitter for the same fields. The dice matter here: re-rolling only the jitter,
 or only the channel, changes which flow `pick_flow` finds strongest on about
 two fields in three, and moves the medians by seconds.
 
-The figures below are ranges over four draws of the jitter (`--mac-offset`
-0, 1000, 5000, 9000) on seeds 0-39, on `main` at dca87e0 (seed 31 has no flow
-to measure). `sim/README.sim.md`, "A seed picks the OGM schedule too",
-has the medians and the channel control.
+The figures below are over four draws of the jitter (`--mac-offset` 0, 1000,
+5000, 9000) on seeds 0-39, on `main` at 91a4a946 (seed 31 has no flow to
+measure). `sim/README.sim.md`, "A seed picks the OGM schedule too", has the
+medians, on an older `main`, and the channel control.
 
-Many flows are `unhealthy`: 10-15 of 39 deliver under 90% before anything
-fails (10-14 with adverts alone), although the picked route's weakest
-noiseless link is 0.96 or better on 37 of them (seed 28: 0.92; seed 1: 0.49
-to 0.69). Each run traces every packet (`Flow.fate`) and charges each one lost
-in that window to one of `LOSS_CAUSES` (`Failure.lost_before`). With adverts
-alone, the 165-190 packets lost went: 98-118 to fading on strong links, 59-84
-on marginal links (under 0.95 noiseless) the route had moved onto, none in a
-loop, and at most one elsewhere. Keep-alives put more of them on marginal
-links, not fewer: 1.8 a flow with adverts alone against 2.1, 2.9 and 2.4 at
-1000, 500 and 250 ms. Why has not been traced (wf-aikq).
+Many flows are `unhealthy`: 9-15 of 39 deliver under 90% before anything
+fails (12-13 with adverts alone), although the picked route's weakest
+noiseless link is about 0.95 or better on 37 of them (seed 28: 0.92; seed 1:
+0.49 to 0.69). Noiseless is the catch: the channel's per-frame noise takes a link
+at 0.96 down to about 0.8 at its worst (`frame_delivery`), and on 66 of the 186
+unhealthy flows no route on the field delivers 90%. Each run traces every
+packet (`Flow.fate`) and charges each one lost in that window to one of
+`LOSS_CAUSES` (`Failure.lost_before`). With adverts alone, the 160-192 packets
+lost went: 100-119 to fading on strong links, 55-77 on marginal links (under
+0.95 noiseless), and 5 in one loop (seed 1). Keep-alives do not change the
+marginal share: against adverts alone it moves by -0.3 [-0.7, +0.1],
+-0.1 [-0.4, +0.2] and +0.1 [-0.3, +0.5] packets a flow at 1000, 500 and
+250 ms (95% bootstrap over fields). On `main` at dca87e0 it had risen.
 
-Keep-alive runs also lose packets in routing loops in that window: 0-5 a draw
-at 1000 ms, 0-6 at 500 ms and 0-35 at 250 ms. The 35 are all seed 1 at the
-default offset (which also gives the 2 lost at 1000 ms there), on a field whose
-picked route is weak and where four of ten radios move. The rest are seeds 2,
-18 and 28 at other offsets, 1 to 6 packets a run (wf-wkph).
+Many reroutes do not hold either: 147 of 433 deliver under 90% after their
+first clean 2 s. Each rerouted failure also charges the packets lost from the
+end of that window to `END_S` (`Failure.lost_after`), with one more cause,
+frames still sent to the dead relay (no setting loses any), and works out what
+the best route around the victim would have delivered in that time
+(`Failure.attainable`). **On 86 of the 147, no route delivers 90%**
+(59% [37%, 78%]), so no route choice could be expected to hold
+them. Over all 147 the best route delivers 6 points more than the flow got
+[5, 7].
 
-Many reroutes do not hold either: about half of them deliver under 90% after
-their first clean 2 s. Each rerouted failure also charges the packets lost
-from the end of that window to `END_S` (`Failure.lost_after`), with one more
-cause, frames still sent to the dead relay, and records the best noiseless
-detour around the victim at `FAIL_AT_S` (`best_detour`). Over the four
-settings and four draws, 193 reroutes did not hold: 95 lost the largest share
-of their packets on marginal links while a detour with every link at 0.95 or
-better existed, 81 lost the largest share to fading on strong links, and 17
-had no strong detour. No setting loses a packet to the dead relay, so
-keep-alives have no such share left to remove. The first group points at path
-selection in the routing core rather than at the field or at detection speed,
-but these fields have not been traced through the originator table to confirm
-it (wf-w0xy).
+An earlier version judged the field by its best detour's weakest noiseless
+link, called 0.95 strong, and so blamed route selection for about half of these
+reroutes. It left out both the noise and the loss each extra hop adds. Traced
+through the originator tables with adverts alone (wf-w0xy), the source is not
+stuck on a bad path: when it held one worth 5 points more, that path's TQ was
+no higher 93% of the time, and the spell lasted 2 s at the median.
 
 The keep-alive headline is `HEADLINE_KEEPALIVE_MS`, named before the sweep
 ran, never the setting that happened to win. One run of the sweep (15-20
@@ -310,7 +310,8 @@ def attainable_delivery(
     """What a flow from `src` to `dst` would deliver from `start_s` to `END_S`
     if it always took the best route through any radios but `without`: the mean
     of `best_route_delivery` over `frame_delivery`, read every
-    `ATTAINABLE_STEP_S` because radios move. No routing protocol beats it."""
+    `ATTAINABLE_STEP_S` because radios move. No route choice can be
+    expected to beat it."""
     names = [n for n in draw.names if n not in without]
     steps = max(1, math.ceil((END_S - start_s) / ATTAINABLE_STEP_S))
     return statistics.fmean(
@@ -373,7 +374,7 @@ class Failure:
     attainable: float | None
     """What the best route around `victim` would have delivered over the window
     `held_after` covers (`attainable_delivery`): under `HEALTHY_DELIVERY`, no
-    route could have held. `None` unless the outcome is `rerouted`."""
+    route could be expected to hold. `None` unless the outcome is `rerouted`."""
 
 
 def classify(
