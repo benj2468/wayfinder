@@ -699,7 +699,9 @@ the root workspace" above)
   needs `CAP_NET_RAW`/`CAP_NET_ADMIN` and `/dev/net/tun`; a node carrying only
   UDP/LoRa/BLE — or no carrier at all — gets an *empty* capability set and
   systemd's filesystem sandbox instead. Don't add a capability here; add the
-  carrier that justifies it.
+  carrier that justifies it. `extraNodes` runs more nodes on the same machine, each
+  with its own unit and state directory, for a router between two meshes
+  (design 65; `nix build .#wayfinder-mesh-router` tests it).
 - **nix/machines/orin-nano** — the Jetson, installed from a live USB built by
   `mkWayfinderSystem` (`<name>` is the installer ISO, `<name>-system` is what
   it installs).
