@@ -267,7 +267,8 @@ class _V0:
                 kind = {"C": "closure", "S": "shim"}.get(space, space)
                 name = f"{{{kind}:{name}}}" if name else f"{{{kind}}}"
             elif not name:
-                raise _NotV0
+                # A tuple struct's constructor (`Nc…0`) is named by its type.
+                return parent
             return f"{parent}::{name}"
         if tag == "I":
             head = self.path(value)
