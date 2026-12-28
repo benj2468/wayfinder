@@ -1600,6 +1600,18 @@ impl<
         }
     }
 
+    /// Announce this node on every link at the next poll, unless its schedule
+    /// is still at `i_min` and will do so shortly anyway. For a change that
+    /// makes this node new to its neighbors, from a caller that has no `now`.
+    ///
+    /// Not to be called part-way through an emission round: it makes links
+    /// that have already emitted due again.
+    pub fn announce(&mut self) {
+        for timer in self.ogm_timers.iter_mut() {
+            timer.reset_due();
+        }
+    }
+
     // ── per-interface keep-alive (fixed-cadence heartbeat) ────────────────────
 
     /// Install (or replace) interface `idx`'s keep-alive transmit schedule.
@@ -1674,9 +1686,9 @@ impl<
     ///
     /// Deliberately does *not* latch a topology change: that flag is consumed
     /// part-way through a per-interface emission round and would reset the other
-    /// interfaces' timers mid-round, skipping their emission — so forcing a
-    /// re-announce here would perturb convergence.  Routes are simply dropped and
-    /// re-learned.
+    /// interfaces' timers mid-round, skipping their emission. A caller whose
+    /// neighbors have to learn this node anew calls [`announce`](Self::announce)
+    /// as well.
     pub fn reset(&mut self) {
         self.originator_table.clear();
         self.evicted_seqnos.clear();

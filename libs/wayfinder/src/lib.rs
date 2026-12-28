@@ -1558,9 +1558,11 @@ impl<
         // Routes, link-quality, ident mappings, and broadcast-dedup state were
         // all learned under the previous (or no) auth regime and are stale the
         // instant this node's identity/anchor changes — drop them so the node
-        // re-converges cleanly under the new auth.  The engine reset also latches
-        // a topology change, so the node re-announces promptly.
+        // re-converges cleanly under the new auth. The neighbors do not know
+        // this node under it either, and its schedule may have backed off while
+        // it was silent, so it announces itself now.
         self.batman.reset();
+        self.batman.announce();
         self.ident_table.clear();
         self.link_quality.clear();
     }
@@ -3580,7 +3582,8 @@ impl<
     /// per-frame in [`handle_frame_with_metrics`](Self::handle_frame_with_metrics)
     /// and the transmit gates via [`link_may_tx`](Self::link_may_tx) on each
     /// dispatch, and OGM emission is governed by the always-armed timer plus the
-    /// live `tx_ogm` check — so no timer needs re-arming when that flag flips.
+    /// live `tx_ogm` check — turning that flag on only pulls the timers back to
+    /// `i_min`, so that neighbors hear of this node promptly.
     /// `tx_keepalive` is the one exception: it *is* re-armed/disarmed here
     /// against `now`, since (unlike `tx_ogm`) its timer only exists at all
     /// while a schedule is configured.
@@ -3602,6 +3605,8 @@ impl<
         // which put the WL55 over its stack budget (`just stack-budget-wl55jc`).
         if features.tx_ogm && !self.link_features(idx).tx_ogm {
             self.batman.clear_exempt(idx);
+            // The schedule backed off while this link sent nothing.
+            self.batman.reset_ogm_timers(now);
         }
         self.set_link_features(idx, features);
         // Keep the keep-alive timer bank in sync with the new features: a
