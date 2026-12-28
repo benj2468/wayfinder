@@ -1764,20 +1764,11 @@ fn traffic_moves_when_a_link_stops_sending_data() {
     let mut harness = a_listen_only_link_beside_a_relay();
     let origin = harness.get_machine("origin").ident;
     let relay = harness.get_machine("relay").ident;
-    let set_tx_data = |h: &mut TestHarness, tx_data| {
-        let now = h.clock;
-        let features = LinkFeatures {
-            tx_data,
-            ..Default::default()
-        };
-        let router = h.get_machine_mut("front").router_mut();
-        assert!(router.apply_runtime_link_features(0, features, now));
-    };
-    set_tx_data(&mut harness, true);
+    set_tx_data(&mut harness, "front", true);
     harness.advance_trickle(Duration::from_secs(60));
     assert_eq!(best_hop(&harness, "front", "origin"), Some(origin));
 
-    set_tx_data(&mut harness, false);
+    set_tx_data(&mut harness, "front", false);
     assert_eq!(best_hop(&harness, "front", "origin"), Some(relay));
     harness
         .get_machine_mut("front")
@@ -1786,9 +1777,104 @@ fn traffic_moves_when_a_link_stops_sending_data() {
     assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
 
     harness.advance_trickle(Duration::from_secs(120));
-    set_tx_data(&mut harness, true);
+    set_tx_data(&mut harness, "front", true);
     harness.advance_trickle(Duration::from_secs(180));
     assert_eq!(best_hop(&harness, "front", "origin"), Some(origin));
+}
+
+/// Turn `tx_data` on or off on `name`'s first link while it runs.
+fn set_tx_data(h: &mut TestHarness, name: &str, tx_data: bool) {
+    let now = h.clock;
+    let features = LinkFeatures {
+        tx_data,
+        ..Default::default()
+    };
+    let router = h.get_machine_mut(name).router_mut();
+    assert!(router.apply_runtime_link_features(0, features, now));
+}
+
+/// Nodes that all hear `origin` on one radio stop sending data on it. Each
+/// still holds the others' old offers, so they pick each other: a loop. Three
+/// or more never see their own name on the re-floods, and must not keep the
+/// loop alive by passing on the numbers they still hear from `origin`.
+///
+/// One front is the plain case: `station`, the only other neighbour, routes to
+/// `origin` through it.
+#[test]
+fn a_loop_opened_by_links_that_stop_sending_data_closes() {
+    setup();
+    for count in 1..=4 {
+        let fronts = &["f1", "f2", "f3", "f4"][..count];
+        let mut config = TestConfig::default();
+        for sw in ["radio", "lan"] {
+            config.switches.push(TestSwitchConfig::shared(sw));
+        }
+        let nodes = [("origin", &["radio"][..]), ("station", &["lan"])];
+        let fronts_on = fronts.iter().map(|f| (*f, &["radio", "lan"][..]));
+        for (name, links) in nodes.into_iter().chain(fronts_on) {
+            config.machines.push(TestMachineConfig {
+                name: name.into(),
+                wayfinder: Config {
+                    links: links.iter().map(|s| LinkConfig::test(*s)).collect(),
+                    ..Default::default()
+                },
+            });
+        }
+        let mut harness = config.validate().unwrap();
+        harness.advance_trickle(Duration::from_secs(120));
+        let origin = harness.get_machine("origin").ident;
+        assert!(best_hop(&harness, "station", "origin").is_some());
+
+        for front in fronts {
+            set_tx_data(&mut harness, front, false);
+        }
+        // Four OGM intervals: two missed rounds sink the old offers.
+        let stopped = harness.clock;
+        harness.advance_trickle(stopped + Duration::from_secs(4 * 32));
+        for front in fronts {
+            assert_eq!(
+                best_hop(&harness, front, "origin"),
+                Some(origin),
+                "{front} of {count} still routes through another front"
+            );
+        }
+        assert_forwarding_graph_loop_free(&harness);
+
+        // With nobody offering a route, `station`'s ages out.
+        harness.advance_trickle(stopped + Duration::from_secs(8 * 32));
+        assert_eq!(best_hop(&harness, "station", "origin"), None);
+        for sender in fronts.iter().chain(&["station"]) {
+            harness
+                .get_machine_mut(sender)
+                .send_local(origin, b"nowhere to go");
+            assert_eq!(harness.tick(), 0, "{sender} of {count} sent it on");
+        }
+    }
+}
+
+/// On an authenticated mesh data goes where the neighbour proved itself. When
+/// that link stops sending data, the proof moves to the other at once, rather
+/// than at its next renewal.
+#[test]
+fn a_proof_moves_off_a_link_that_stops_sending_data() {
+    setup();
+    let mut harness = authenticated_cables(&["a", "b"], &[("a", "b"), ("b", "a")]);
+    harness
+        .get_machine_mut("a")
+        .router_mut()
+        .set_link_speed(0, LinkSpeed::Fast);
+    harness.advance_trickle(Duration::from_secs(120));
+
+    set_tx_data(&mut harness, "a", false);
+    // The next event the mesh has due: the challenge.
+    let now = harness.clock;
+    harness.poll_due(now);
+    harness.settle();
+
+    let b = harness.get_machine("b").ident;
+    harness.get_machine_mut("a").send_local(b, b"hello");
+    harness.settle();
+    assert_eq!(harness.get_machine("b").local_deliveries().len(), 1);
 }
 
 /// Of two links to one neighbour, data takes the one this node sends data on,
