@@ -22,5 +22,6 @@ A node that waits to be enrolled (`require_auth`, no certificate) is silent, but
 
 - `set_auth` makes a backed-off OGM schedule due at once (`BatmanEngine::announce`, `TrickleTimer::reset_due`). A schedule still at `i_min` is left alone, so a restart is unchanged.
 - `apply_runtime_link_features` resets the schedules when it turns `tx_ogm` on.
+- `apply_runtime_require_auth` announces too when it unlocks a node that holds no certificate, which was silent for the same reason: 4.6 to 20.3 s to routes both ways before, 0.7 s after.
 - Same ten instants, now 1.3 to 1.5 s from enrolment to routes both ways, and 0.5 to 0.9 s after `tx_ogm` goes on.
-- Reached on hosts and boards alike through `SetAuth` (`libs/wayfinder-server/src/adapter.rs:1731`) and `SetConfig` (`adapter.rs:1900`).
+- Reached on hosts and boards alike through `SetAuth` (`libs/wayfinder-server/src/adapter.rs:1731`) and `SetConfig` (`adapter.rs:1851` for `require_auth`, `adapter.rs:1900` for `tx_ogm`).

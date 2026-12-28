@@ -1610,9 +1610,16 @@ impl<
     /// [`apply_runtime_lazy_cert_distribution`](Self::apply_runtime_lazy_cert_distribution).
     /// Kept distinct from the plain setter so startup wiring never spuriously
     /// marks the node as running a runtime override.
+    ///
+    /// A node this unlocks announces itself at once: its schedule backed off
+    /// while it was silent, and its neighbors do not know it.
     pub fn apply_runtime_require_auth(&mut self, require: bool) {
+        let was_locked = self.auth_locked();
         self.require_auth = require;
         self.runtime_config_active = true;
+        if was_locked && !self.auth_locked() {
+            self.batman.announce();
+        }
     }
 
     /// Set the lazy-cert-distribution policy: when `true`,
