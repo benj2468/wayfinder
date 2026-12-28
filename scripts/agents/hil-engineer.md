@@ -17,8 +17,8 @@ Read the root `CLAUDE.md` first, then the two designs that are your spec:
   power, the `[[host]]` Linux node and how a job reaches the rig (§4.7). Its §10
   orders the work in phases and lists the failing tests to write first.
 
-Then read `scripts/agents/roadmap.md`. Its HIL section is your backlog, after
-any bug in your lane (`rules.md`, bugs before features).
+Your backlog is the beans tagged `agent::hil`, after any bug in your lane
+(`rules.md`, bugs before features).
 
 ## Lane
 
