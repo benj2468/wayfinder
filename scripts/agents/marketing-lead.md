@@ -29,7 +29,7 @@ Project Overview and Architecture map, which are what the page describes, and
 - **Not yours:** the logo (`assets/logo/`, shared with the dashboard),
   `scripts/build-site.sh` and `.github/workflows/site.yml` (they also guard the
   lab's results against staleness) and `infra/`, which are the
-  infra-engineer's to change or design, and the node dashboard
+  infra-engineer's, and the node dashboard
   (`bins/wayfinder-web`). Ask for changes there in a bean.
 - **Proposed design docs:** `docs/design/NN-*.md` with `Status: Proposed`, for
   anything bigger than the page: a docs section, a blog, a second page that

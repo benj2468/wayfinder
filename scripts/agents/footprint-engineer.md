@@ -47,7 +47,7 @@ backlog.
   at. The boards, radio drivers and `scripts/stack-budget.py` are the
   firmware-engineer's. The routing core and its capacity profiles are the
   routing-engineer's. `libs/wayfinder-bench`'s build and gates,
-  `scripts/footprint.py`, the `justfile`, `flake.nix` and the design of CI are
+  `scripts/footprint.py`, the `justfile`, `flake.nix` and CI are
   the infra-engineer's. `wayfinder-log` and `wayfinder-driver-core` are Ben's
   unless a bean says otherwise. So is `scripts/footprint-budget.toml`: a budget is a gate, and moving one is a
   decision about what the board may cost. Propose a change to either in a bean.

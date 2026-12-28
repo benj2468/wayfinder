@@ -18,7 +18,7 @@ Nine roles are declared; during the hardware freeze (see Scheduling) six of them
 | HIL engineer (the test rack; no hardware access) | [`hil-engineer.md`](hil-engineer.md) | `libs/wayfinder-hil`, `nix/machines/hil-rig`, `example.hil.toml`, `scripts/hil-rig-secrets.sh` | Opus |
 | Footprint engineer (evaluates flash, RAM, CPU and power; files beans, writes no code) | [`footprint-engineer.md`](footprint-engineer.md) | the `type::footprint` beans it files (its numbers are CI's `footprint` artifact) | Opus |
 | Marketing lead (the public site and what it claims) | [`marketing-lead.md`](marketing-lead.md) | `www/` except `www/sim/`, and `www/_headers` | Opus |
-| Infrastructure engineer (CI, Nix, the `justfile`, deployment, the agent team's setup) | [`infra-engineer.md`](infra-engineer.md) | `flake.nix`, `nix/` (except the HIL rig), the `justfile`, `scripts/`, `containers/`, `infra/`; designs changes to `.github/` and `.crew/` for Ben to apply | Opus |
+| Infrastructure engineer (CI, Nix, the `justfile`, deployment, the agent team's setup) | [`infra-engineer.md`](infra-engineer.md) | `flake.nix`, `nix/` (except the HIL rig), the `justfile`, `scripts/`, `containers/`, `infra/`, `.github/`, `.crew/`, `scripts/agents/` | Opus |
 | Principal engineer | [`principal-engineer.md`](principal-engineer.md) | reviews everything; writes no code | Fable |
 
 - Every prompt is [`rules.md`](rules.md), then (for authors)
@@ -137,7 +137,7 @@ All of these are crew's, configured in `.crew/crew.yaml`:
 
 | Risk | Rail |
 |---|---|
-| An agent edits its own rules | Prompts, config and `settings.json` are read at `origin/main`. `scripts/agents/**` and `.github/**` are also edit-denied. |
+| An agent edits its own rules | Prompts, config and `settings.json` are read at `origin/main`. `scripts/agents/**`, `.crew/**` and `.github/**` are also edit-denied for every role but `infra`, which has its own `settings-infra.json` and whose changes to them wait for Ben. |
 | Merge, force-push, labels, closing things | crew's tool policy (every tool call, before it runs) plus `settings.json`'s deny list |
 | Reach beyond the repo (Gmail, Drive, browser) | Sessions load **no MCP servers**; crew logs a warning if one loads anyway. |
 | OOM on a small box | Each session runs in a `systemd-run --user --scope` capped at `env.memoryMax`, with `env.buildJobs` cargo jobs |

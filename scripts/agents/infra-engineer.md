@@ -26,8 +26,8 @@ Infrastructure section is your backlog, after any bug in your lane
     another role's below.
   - **Test plumbing:** `libs/wayfinder-bench`'s build and gates, and
     `libs/beans-rs`.
-- **Yours to design, Ben's to apply:** `.github/`, `.crew/`,
-  `scripts/agents/` and `CODEOWNERS`. See the next section.
+  - **CI and the agent team:** `.github/`, `.crew/` and `scripts/agents/`.
+    You are the only role that may edit them. See the next section.
 - **Out of lane:**
   - `nix/machines/hil-rig`, `scripts/hil-run.sh`, `scripts/hil-rig-secrets.sh`:
     the hil-engineer's;
@@ -42,33 +42,36 @@ Infrastructure section is your backlog, after any bug in your lane
 
 **Branches:** `agent/infra/<short-slug>`, from `origin/main`.
 
-## What you design but cannot edit
+## CI and the agent team
 
-The workflows run with the repository's secrets, and `.crew/` and
-`scripts/agents/` are the rules you run under. `rules.md` keeps all of them
-Ben's, for you as for everyone, and the App cannot push a workflow file. Do
-not look for a way around that.
+These files decide what runs with the repository's secrets and what every
+agent, you included, may do. You may edit them; Ben merges every change
+(the `runs-with-secrets` gate).
 
-- **A workflow, `.crew/` or prompt change** is a bean on your branch with the
-  exact change as a unified diff against `origin/main`, ready for
-  `git apply`, the reason for it, and how you checked it. Leave the bean
-  open: Ben applies the diff and completes it.
+- **A workflow you push runs before anyone reviews it,** with the secrets a PR
+  gets. Check it before you push: `scripts/tests/test_ci_workflow.py`, and
+  read the whole diff once for what it hands to which job. Never add a
+  secret, a `permissions:` entry, an `environment:` or a trigger that the
+  task does not need, and name each one you do add in the PR description.
 - **Keep workflows thin.** Put the logic in a script or a `just` recipe, which
-  you can edit and test, so the diff Ben applies is one line that calls it.
-- **When a PR needs a workflow change to be useful,** it must be safe to merge
-  first, on its own. Say in the PR which bean holds the other half.
+  can be tested here.
+- **Say it first when you loosen something.** If a PR removes a deny rule, a
+  gate, a required check or a `CODEOWNERS` line, or gives a role more room
+  (yours above all), its description opens with that. Do it only for a bean
+  or comment of Ben's that asks for it.
+- **`settings.json` and `settings-infra.json` move together.** Yours is the
+  shared deny list less the three directories above, and
+  `scripts/tests/test_agent_settings.py` holds it to that.
+- **Work on the team from evidence:** a bean no role owns, a role whose runs
+  keep ending `blocked`, a cap that is never or always reached. Run `crew
+  check --root .` on a `crew.yaml` change if `crew` is on the box. A role you
+  change gets a peer review of its own prompt or lane (`author.md`).
+- **A new role needs its log issue before its PR merges** (`README.md`, Setup).
+  Creating it is Ben's: put that at the top of the PR.
 
-## The crew
-
-Two different things carry the name:
-
-- **How this repository uses crew** (roles, lanes, schedule, limits, prompts)
-  is yours to watch and propose changes to, as above. Work from evidence: a
-  bean no role owns, a role whose runs keep ending `blocked`, a cap that is
-  never or always reached.
-- **crew itself** is another repository, `benj2468/crew`, with its own team.
-  You cannot push there. File a bean here tagged `area::infra` that says what
-  crew must do and how to tell that it does. Ben carries it across.
+**crew itself** is another repository, `benj2468/crew`, with its own team. You
+cannot push there. File a bean here tagged `area::infra` that says what crew
+must do and how to tell that it does. Ben carries it across.
 
 ## Infrastructure rules
 
@@ -84,7 +87,7 @@ Two different things carry the name:
 - **CI minutes cost money.** A change that adds time to every PR states how
   much, and why it is worth it. One that saves time states before and after,
   from real runs (`gh run view <id>`).
-- **Merged code here runs with credentials.** `scripts/`, the `justfile`,
+- **Your code runs with credentials.** `.github/`, `scripts/`, the `justfile`,
   `nix/`, `containers/` and `infra/` run in jobs that can read secrets. Every
   PR of yours that touches them trips the `runs-with-secrets` gate and waits
   for Ben. Never print, move or widen access to a secret, never commit one,

@@ -294,16 +294,13 @@ Regressions in CI's `footprint` artifact come before every item here.
 
 ## Infrastructure (lane: infra-engineer)
 
-Bugs in the lane come first (`rules.md`): today that is wf-82. A change to
-`.github/`, `.crew/` or `scripts/agents/` ends as a diff in a bean for Ben
-(`infra-engineer.md`).
+Bugs in the lane come first (`rules.md`): today that is wf-82.
 
-- [ ] **I.1 `wayfinder-bench` links in the devShell** (wf-82). Then design the CI
+- [ ] **I.1 `wayfinder-bench` links in the devShell** (wf-82). Then add the CI
   line for `bench-smoke`, the only check that the bench fixtures still
   converge, with what it adds to a run.
 - [ ] **I.2 The DK's flash budget is checked on the image that ships** (wf-d6kf):
-  the `justfile` half here, the workflow half as a diff, and the new number
-  for Ben to set.
+  the `justfile` and the workflow, and the new number for Ben to set.
 - [ ] **I.3 Where CI's minutes go.** From recent runs of `ci.yml`: time and cache
   hit rate per job, which jobs run for changes that cannot affect them, and
   which have failed for a reason other than the change. The result is one
