@@ -5743,3 +5743,44 @@ fn a_link_allowed_to_send_ogms_announces_promptly() {
         "time from allowing OGMs to being known: {waits:?}"
     );
 }
+
+/// Turning `require_auth` off at run time unlocks a node that holds no
+/// certificate, which is as new to its neighbours as an enrolled one.
+#[test]
+fn a_node_unlocked_by_policy_is_routed_to_promptly() {
+    setup();
+    let waits: Vec<Duration> = (0..10)
+        .map(|n| {
+            let mut harness = simple_pair();
+            harness
+                .get_machine_mut("machine2")
+                .router_mut()
+                .set_require_auth(true);
+            harness.advance_trickle(Duration::from_secs(600 + 7 * n));
+            assert_eq!(
+                harness.get_machine("machine1").router().originator_count(),
+                0
+            );
+
+            let unlocked = harness.clock;
+            harness
+                .get_machine_mut("machine2")
+                .router_mut()
+                .apply_runtime_require_auth(false);
+            let routed = |m: &TestRouter| {
+                m.router()
+                    .originator_table()
+                    .any(|r| r.best_next_hop.is_some())
+            };
+            while !harness.machines.values().all(routed) {
+                assert!(harness.clock < unlocked + Duration::from_secs(100));
+                harness.trickle_step();
+            }
+            harness.clock - unlocked
+        })
+        .collect();
+    assert!(
+        waits.iter().all(|w| *w < Duration::from_secs(5)),
+        "time from unlocking to routes both ways: {waits:?}"
+    );
+}
