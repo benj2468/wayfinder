@@ -47,16 +47,35 @@ and Wi-Fi is not yet measured (§3.3).
 | bulk | precedence 1 (DSCP CS1, AF11 to AF13), and DSCP LE |
 | normal | everything else, so all unmarked traffic, and mesh pings |
 
-*Precedence* is the top three bits of the DSCP, or the 802.1Q priority if the frame has a VLAN tag. The tag wins.
+*Precedence* is the top three bits of the DSCP, or the 802.1Q priority if the frame has a VLAN tag with a priority
+other than 0. Priority 0 does not count, because Linux writes it on every tag unless told otherwise, and an EF
+command sent through a VLAN interface would lose its class.
 
 Every node reads the mark from the user's frame inside the mesh packet, which is in the clear today. So
 **nothing changes on the wire**, and an old relay simply treats all classes alike. ARP is urgent because a
 command to an address that cannot be resolved never leaves.
 
-A program that sets no mark needs no new setting here. Linux can mark its traffic on the way in:
+**The whole mapping for user data.** The application, or a rule on its host, picks the number. The node only looks
+it up:
+
+| DSCP | usual names | VLAN priority | class |
+|---|---|---|---|
+| 40 to 63 | CS5, VOICE-ADMIT, EF, CS6, CS7 | 5, 6, 7 | urgent |
+| 16 to 39 | CS2 to CS4, AF21 to AF43 | 2, 3, 4 | normal |
+| 8 to 15 | CS1, AF11 to AF13 | 1 | bulk |
+| 1 | LE | | bulk |
+| 0, 2 to 7 | CS0, which is unmarked | 0: use the DSCP | normal |
+
+Video that a camera marks AF41 or CS4 is therefore normal, not bulk.
+
+**Where it lives:** in one function, `TrafficClass::of` in a new file, `libs/wayfinder/src/class.rs`. The table is
+fixed in the code and every node has the same one. It is not a setting, because two relays with different tables would
+treat one frame differently, and nobody would see why. To move a program to another class, change its mark, on its own host:
 
 ```
+# video on port 5600 becomes bulk, commands on port 7000 become urgent
 nft add rule inet filter output oifname "wayfinder0" udp dport 5600 ip dscp set cs1
+nft add rule inet filter output oifname "wayfinder0" udp dport 7000 ip dscp set ef
 ```
 
 Relayed control is urgent and not control, so that a member who floods it meets a cap.
@@ -358,7 +377,8 @@ proves too slow in the field, this is the next step, and the classes and gate st
   to measure: `wf-l387`.
 - **A rate limit for each class or source in Wayfinder.** `tc` does it (§4). `tx_rate_kbit` is not one: it only
   tells the caps how fast a link empties.
-- **A policy set over the management API.** `nft` does it (§3.1), with rules no API of ours would match.
+- **A mapping each node can change, or a policy set over the management API.** Relays could then disagree about a
+  frame. `nft` does it on the host that sends (§3.1), with rules no API of ours would match.
 
 ## 8. Decisions
 
@@ -381,7 +401,7 @@ Each is recommended, and merging accepts them.
 
 | step | bean | contents | first tests |
 |---|---|---|---|
-| 1 | `wf-zhgu` | class, `tx_priority_min`, untracked bulk, drop counts | the class of each kind of frame in §3.1, cut short at every length; bulk is not sent on a `Slow` link and is sent on it with `tx_priority_min: bulk`; with `urgent`, unmarked data is refused while a relayed ARP request, a relayed `CertReq` and a routing frame pass; bulk with `track_data` leaves as plain unicast; a forged broadcast marked EF and a forged `CertReq` are normal at a relay, and a forged one marked CS1 is bulk |
+| 1 | `wf-zhgu` | class, `tx_priority_min`, untracked bulk, drop counts | the class of all 64 DSCP values and all 8 VLAN priorities, and of each kind of frame in §3.1, cut short at every length; EF under a VLAN tag of priority 0 is urgent; bulk is not sent on a `Slow` link and is sent on it with `tx_priority_min: bulk`; with `urgent`, unmarked data is refused while a relayed ARP request, a relayed `CertReq` and a routing frame pass; bulk with `track_data` leaves as plain unicast; a forged broadcast marked EF and a forged `CertReq` are normal at a relay, and a forged one marked CS1 is bulk |
 | 2 | `wf-uig8` | **first the measurement of §3.3**; then `tx_rate_kbit`, `copies()`, the caps, `closed` interfaces in `plan_dispatch`, and `queued()` if it passed | the 13th waiting bulk frame is refused while urgent and control are accepted; a refused frame changes neither ledger; the list empties at zero; with 4 peers a ninth waiting urgent flood is refused; a flood to 40 peers leaves when nothing waits; with a rate set, the socket is not asked |
 | 3 | `wf-lizb` | management API, CLI, dashboards: drops, how the caps count, the most that waited | the `add-metric` smoke test |
 | 4 | `wf-ojcq` | classes in the simulator, and §4 as a scenario | §4's tables, with the rate rows of §3.3 and the most a frame was overtaken, and parity between both engines |
@@ -391,7 +411,7 @@ Step 1 is the routing core's, with one small change in `wayfinder-driver-core`. 
 through a relay stays within 5% of `main`. If it does not, the normal cap goes up until it does, and the bulk cap
 stays.
 
-**Files:** `libs/wayfinder/src/features.rs` (`LinkFeatures`), `libs/wayfinder/src/lib.rs` (`link_may_tx`,
+**Files:** `libs/wayfinder/src/class.rs` (new: `TrafficClass::of`, §3.1's table), `libs/wayfinder/src/features.rs` (`LinkFeatures`), `libs/wayfinder/src/lib.rs` (`link_may_tx`,
 `handle_local`), `libs/wayfinder/src/load.rs` (drop counts), `libs/wayfinder/src/link.rs` (`LinkT::queued`,
 `LinkT::copies`), `libs/wayfinder-driver-core/src/lib.rs` (`plan_dispatch`),
 `libs/wayfinder-driver/src/driver.rs` (`dispatch`), `libs/wayfinder-driver/src/net.rs`, `transport.rs` and
