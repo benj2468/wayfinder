@@ -65,6 +65,13 @@ grid, team → HQ at 10 pkt/s, the relay carrying it captured at t = 40 s, seeds
 | selective forwarding | 0.000 / 0.000 / 0.384 | 157.4 → 156.9 |
 | blackhole (silent) | 0.958 / 0.914 / 0.973 | 157.4 → 156.7 |
 
+(Measured again on 2026-12-25, on `main` at `d24e56e` over four OGM schedules:
+the selective forwarder now lets a median of 0.447 through. Since #514 the
+team's route alternates between two relays, honest or not, so the captured one
+is handed about half the packets. It still takes everything it is handed.
+wf-dt0k has the cause and why it is left alone; `selective_forwarding.py` has
+the table.)
+
 The blackhole is routed around in 1.3–5.0 s, so on every seed an honest
 detour exists. The selective forwarder keeps the route at the same TQ until
 the run ends. The red-team battery records this as a GAP (#290, design 09
@@ -805,6 +812,15 @@ not rediscovered:
   carrying, how often the factor moves a route on accidental loss (§3.5: the
   router alarms on 4 of 39 honest fields), and the still-field loop share (#294).
 
+**Measured since, on captured relays** (`sim/scenarios/delivery_rank_shadow.py`,
+seeds 0-19 on two OGM schedules, signed fields). Ranking by TQ times the ratio
+costs honest fields about 1.6 points of delivery. Applying the ratio only to a
+hop the §5 alarm would name costs them nothing measurable: with the four busiest
+relays dropping data, a prototype router delivers 46% instead of 35%. The
+report-path dropper above, which drops reports and carries data, is not measured
+yet, nor are the reroute and mobility sweeps and the loop share. wf-6u6g carries
+the numbers and asks for the proposal.
+
 ### 3.7 Who handles which packet type
 
 Every gate that classifies a BATMAN packet type gets an explicit arm for both,
@@ -1368,7 +1384,7 @@ None of this needs a Rust change from the ml lane (1 and 2 are built, wf-mcj9):
    -> list[(dest, neighbour, ratio, judged)]`, with `ratio` 0..1, or `None`
    before the first window. A simulated node tracks with
    `Node(track_data=True)`.
-3. **Features (`ml/src/.../schema.py`, schema v3).** Two per-candidate columns,
+3. **Features (`ml/src/.../schema.py`, schema v6; built).** Two per-candidate columns,
    `delivery` (ratio, 1.0 if unknown) and `delivery_judged`
    (log-scaled count). The oracle already labels around an insider
    (`oracle.withhold`), so roadmap 2.2's retrain needs no label change.

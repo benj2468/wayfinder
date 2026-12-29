@@ -571,7 +571,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
     /// still builds a by-value `Self` and moves it into the `Option`, and
     /// whether that temporary is the slot remains LLVM's choice, just as it
     /// was above. With nothing left between construction and the move it is
-    /// elided on stable 1.96.1 and on nightly, but that is a measurement, not
+    /// elided on stable 1.100.1 and on nightly, but that is a measurement, not
     /// a property of the types. `just stack-budget` is what guards it: a frame
     /// regression in this function is that move un-elided, and the gate is
     /// the thing that will say so.
@@ -633,12 +633,12 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
         let router = &mut self.router;
         // Both loops service the waiting re-floods through `poll_due_all`.
         router.pace_refloods();
-        for idx in 0..N {
+        for (idx, link) in self.links.iter().enumerate() {
             let cfg = trickle.get(idx).copied().unwrap_or_default();
             router.configure_interface_ogm(idx, cfg.i_min, cfg.i_max, Duration::ZERO);
             let link_features = features.get(idx).copied().unwrap_or_default();
             router.set_link_features(idx, link_features);
-            router.set_link_speed(idx, self.links[idx].speed());
+            router.set_link_speed(idx, link.speed());
             if let Some(name) = names.get(idx) {
                 router.set_interface_name(idx, name);
             }
@@ -780,7 +780,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             Either::Second(()) => {
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
-                poll_due_all(router, now, tx_buffer, stage);
+                poll_due_all(router, now, fan_out, tx_buffer, stage);
                 now
             }
         };
@@ -862,18 +862,19 @@ impl<
         }
     }
 
-    /// Seed this boot's challenge-nonce session: a one-line forward to
+    /// Seed this boot's challenge-nonce session with
     /// [`CentralRouter::seed_session`](wayfinder::CentralRouter::seed_session),
-    /// which carries its rules (one call per boot; a second is ignored).
+    /// which carries its rules (one call per boot; a second is ignored), and
+    /// number the boot for whoever reads the node's log
+    /// ([`wayfinder_log::set_boot_id`]).
     ///
     /// A board calls it once at bring-up with 32 bytes drawn from its TRNG on
     /// *every* boot, never stored and never derived from the identity seed,
     /// and before [`restore`](Self::restore) by convention, though the router
-    /// gives the same state in either order. Without it, the node's `k`-th
-    /// challenge nonce is the same in every session, so a proof answer
-    /// recorded before a reboot proves the neighbour again (wf-qnp6, design
-    /// 51 §4.4).
+    /// gives the same state in either order. Without it, a board that holds a
+    /// credential proves no neighbour, so it has no routes (design 51 §4.2).
     pub fn seed_session(&mut self, entropy: wayfinder::wayfinder_auth::SessionEntropy) {
+        wayfinder_log::set_boot_id(entropy.boot_id());
         self.router.seed_session(entropy);
     }
 
@@ -1216,7 +1217,7 @@ impl<
             Either3::Second(()) => {
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
-                poll_due_all(router, now, tx_buffer, stage);
+                poll_due_all(router, now, fan_out, tx_buffer, stage);
                 // Explicit, because `poll_due_all` deliberately excludes it:
                 // renewal is only safe to start on a shell that can make the
                 // answer durable, and this is that shell.
@@ -1748,6 +1749,16 @@ mod tests {
         driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
 
         assert!(driver.router.nonce_session_seeded());
+    }
+
+    /// The same draw numbers the boot for a log client, so every board says
+    /// when it restarted without a second trip to its random source (wf-g8d8).
+    #[test]
+    fn seed_session_gives_the_log_its_boot_id() {
+        let mut driver = unseeded_driver();
+        driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
+
+        assert!(wayfinder_log::logs_since(0, 1).boot_id.is_some());
     }
 
     /// A session seeded at bring-up is carried into the credential the board
@@ -2745,6 +2756,7 @@ mod restore_tests {
         let (ca, record) = ca_credentialed(0x30);
         let (mut settings, medium) = store_holding(record.clone());
         let mut driver = driver_at(now, record.mac());
+        driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([7; 32]));
         driver.restore(&record);
         let before = *medium.saves.borrow();
 

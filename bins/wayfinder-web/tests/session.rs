@@ -1381,3 +1381,35 @@ async fn a_signed_in_session_may_upload_past_the_default_body_limit() {
         .into_owned();
     assert!(!text.contains("length limit exceeded"), "{text}");
 }
+
+/// Enrolling makes this *server* open a connection to an address the browser
+/// names, and the error says how that went. In a viewer's hands that is a port
+/// scanner on the dashboard's network.
+#[tokio::test]
+async fn a_viewer_session_cannot_make_the_server_connect_elsewhere() {
+    let app = common::login_router().await;
+    let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    target.set_nonblocking(true).unwrap();
+    let body = format!(
+        "provider[address]={}&provider[node_key]={}&provider[token]=",
+        target.local_addr().unwrap(),
+        "ab".repeat(32),
+    );
+
+    let viewer = sign_in(&app, MOCK_VIEWER_USER).await;
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        call(&app, "request_enrollment", &body, Some(&viewer)),
+    )
+    .await
+    .expect("refused without waiting for the other end");
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let error = response.into_body().collect().await.unwrap().to_bytes();
+    let error = String::from_utf8_lossy(&error);
+    assert!(error.contains("administrator"), "{error}");
+    assert_eq!(
+        target.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "the server connected on a viewer's word"
+    );
+}

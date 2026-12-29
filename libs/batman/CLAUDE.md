@@ -87,7 +87,10 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    learned even when its seqno is behind the originator's high-water, as long
    as it is newer than what that neighbor's own path holds (#164): an
    originator's interfaces share one counter, so a later number heard directly
-   can overtake a relayed earlier one every round. Re-flooding and membership
+   can overtake a relayed earlier one every round. A full record gives its
+   weakest path's slot to a new one that ranks above it, never the next hop's,
+   and only on a current OGM (`displace_weakest`,
+   `docs/design/implemented/43-path-slot-admission.md`). Re-flooding and membership
    freshness still follow the high-water.
 3. Computes path quality (TQ −= 10 per hop). On an open mesh, ranking, the
    re-flood and `max_tq` all read `effective_tq`, which scales a path's TQ by
@@ -95,26 +98,46 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    describes only the frames that arrived, so a link losing four in five
    ranked like a clean one (#227,
    `docs/design/implemented/41-path-reception-ratio.md`).
-4. Selects the best path: a neighbour that has not missed its keep-alives,
-   then a path that is not late (two rounds missed while another path
+4. Selects the best path: a neighbour this node can send data to (not one
+   reached only on `tx_data`-off links, `sends_no_data_to`, nor, on a node with
+   such a link, one silent for `SINK_AFTER_OGMS` of its intervals), then one that has
+   not missed its keep-alives, then a path that is not late (two rounds missed while another path
    delivered them, `docs/design/implemented/34-late-path-ranking.md`; or silent
    for `SINK_AFTER_OGMS` of its intervals while another path holds a newer
    number, `docs/design/62-fading-silent-routes-and-links.md`), then the
-   highest effective TQ, a tie keeping the next hop in use. Once this node has
-   re-flooded the newest seqno (`note_reflooded`, called by the router when
-   the frame leaves), it only moves to a neighbour that offered more for that
-   seqno than it advertised, or a loop can close that nobody hears about
-   (`docs/design/implemented/47-loop-free-selection.md` §11). One selection
+   highest effective TQ, then, only where that is 0, the highest TTL its OGM
+   arrived with, which is the shortest path
+   (`docs/design/implemented/66-long-paths-by-hop-count.md`), a tie keeping the
+   next hop in use. A neighbour the
+   router refuses for not delivering (`note_refused`, design 36) goes behind
+   every route in good order, but before one that is late or that another node
+   offers as a last resort (TQ 0 after too few hops to explain it): taking one
+   of those can close a loop. Its own numbers make another path late only if
+   that path's neighbour has gone quiet. Once this node has re-flooded the newest seqno
+   (`note_reflooded`, called by the router when the frame leaves), it only
+   moves to a neighbour that offered more for that seqno than it advertised
+   (TQ, or TTL where both are 0), or a loop can close that nobody hears about
+   (`docs/design/implemented/47-loop-free-selection.md` §11). A refused next hop
+   that still brings the newest number holds it to the same, and before the
+   re-flood it yields only to an offer of that number (design 36 §11.1). One selection
    serves both forwarding (`next_hop`) and the reported `best_next_hop`/
    `max_tq` cache; a second rule for either lets a node report a route its
    traffic does not take (#117).
 5. Folds the OGM's multicast TVLV into `mcast_members` (authoritative per
    originator, so dropped groups are pruned).
 6. Re-floods the first copy of each seqno with decremented TTL, preserving the
-   TVLV tail verbatim. The re-flood describes the path this node would forward
+   TVLV tail verbatim. A copy from a neighbour this node sends no data to does
+   not count as the first (`reflood_due`): it would put a new number on an old
+   offer, which keeps a ring of three alive. The re-flood describes the path this node would forward
    on, not the one the copy arrived on: `PrevSender` is `next_hop(orig)`, the TQ
-   is clamped to that path's, and with no next hop nothing is sent. Naming the
-   copy's sender looped two nodes across a one-way link (#120,
+   is clamped to that path's, and with no next hop, or one this node sends no
+   data to, nothing is sent. At TQ 0 the
+   TTL is clamped the same way (`cap_ttl`), and nothing is sent if that leaves
+   none; above 0 it must stay the copy's, or an originator misses its echo. A
+   copy from a refused neighbour, or one that says the route was given up (TQ 0
+   after few hops), does not count as the first while a better route is in use,
+   unless no other came for `SINK_AFTER_OGMS` numbers; it then goes out at TQ 0.
+   Naming the copy's sender looped two nodes across a one-way link (#120,
    `docs/design/implemented/29-relay-advertises-its-own-path.md`). The router
    then holds the re-flood for a random time, and `refresh_reflood` rewrites
    those fields as it leaves (design 61).

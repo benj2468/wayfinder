@@ -3,6 +3,75 @@
 //! one is gated on.
 
 use super::*;
+use batman::wire::OGM_SIG_GROUPS_LEFT_OUT;
+
+/// How one of this node's own OGMs is to carry its certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CertForm {
+    /// Whole, and in turn with the groups where only one of the two fits.
+    InTurn,
+    /// Whole, before the groups: for an announcement or a beacon with lazy
+    /// certificate distribution, since the OGMs between them name the groups.
+    Whole,
+    /// As its fingerprint.
+    Fingerprint,
+}
+
+/// Whether the OGM numbered `seqno` keeps its certificate on a link that has no
+/// room for both that and its multicast groups. Otherwise it keeps the groups,
+/// and carries the certificate's fingerprint.
+///
+/// Receivers need both now and then: the certificate, to verify this originator at
+/// all, and the groups. A node counts its OGMs across all its links, so a link
+/// meets every second, third or eighth number, and odd and even would not do: one
+/// of two links can get only odd ones.
+///
+/// So the certificate goes with the numbers that are squares modulo 19
+/// ([`SQUARES_MOD_19`]), 9 in 19. Counting in steps of `k` through such a
+/// pattern gives the same pattern again, started elsewhere and perhaps
+/// inverted, for every `k` that 19 does not divide. So a link never sees more than
+/// four of one kind in a row, for steps of up to 18. The largest there is is
+/// 16: every eighth number on a node with [`MAX_INTERFACES`](crate::MAX_INTERFACES)
+/// links, and every second of those taken by a revocation.
+fn keeps_certificate(seqno: u32) -> bool {
+    SQUARES_MOD_19 >> (seqno % 19) & 1 == 1
+}
+
+/// One bit for each of the squares modulo 19: 1, 4, 5, 6, 7, 9, 11, 16, 17.
+const SQUARES_MOD_19: u32 =
+    1 << 1 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 11 | 1 << 16 | 1 << 17;
+
+/// Make `ogm`, an OGM this node passes on, fit a link that takes `limit` bytes of
+/// payload, and return its length then. `None` if it cannot fit.
+///
+/// One that is too long gives up its multicast groups or its certificate, in turn
+/// ([`keeps_certificate`]). A relay can't tell how often the originator sends its
+/// certificate, so it takes turns even if that is seldom.
+/// Neither is needed for the signature to verify: it covers the certificate,
+/// which a receiver may hold already.
+pub fn fit_relayed_ogm(ogm: &mut [u8], limit: usize) -> Option<usize> {
+    let len = ogm.len();
+    if len <= limit {
+        return Some(len);
+    }
+    let (hdr, tail) = BatmanOgmPacket::read_from_prefix(ogm).ok()?;
+    if hdr.packet_type != BatmanPacketType::Ogm.as_u8() {
+        return None;
+    }
+    let groups = find_tvlv(tail, TvlvType::Mcast).map_or(0, |groups| TVLV_HDR + groups.len());
+    let fingerprint = find_tvlv(tail, TvlvType::Cert)
+        .and_then(|cert| MembershipCert::ref_from_bytes(cert).ok())
+        .map(MembershipCert::fingerprint);
+    let without_cert = len - fingerprint.map_or(0, |fp| MembershipCert::SERIALIZED_LEN - fp.len());
+    let fits_without_cert = without_cert <= limit;
+    if len - groups <= limit && (keeps_certificate(u32::from_be(hdr.seqno)) || !fits_without_cert) {
+        batman::wire::leave_groups_out(ogm)
+    } else if fits_without_cert {
+        batman::wire::put_fingerprint(ogm, &fingerprint?)
+    } else {
+        None
+    }
+}
 
 impl<
     const MAX_NEIGHBOR_KEYS: usize,
@@ -12,8 +81,9 @@ impl<
 > OgmAuth<MAX_NEIGHBOR_KEYS, MAX_REVOKED, MAX_IN_FLIGHT_CERT_REQUESTS, MAX_PENDING_REPLIES>
 {
     /// Build the canonical signed message for an OGM: a domain prefix followed
-    /// by the immutable identity bytes (originator MAC and sequence number, as
-    /// they appear on the wire) and the originator's certificate.  Mutable
+    /// by the bytes no relay changes (originator MAC, sequence number and
+    /// revocation hash, as they appear on the wire) and the originator's
+    /// certificate.  Mutable
     /// per-hop fields (ttl, tq) are deliberately excluded so the signature
     /// survives forwarding.  Returns the filled prefix of `out`.
     ///
@@ -25,18 +95,22 @@ impl<
     pub(super) fn signed_message<'a>(
         orig: &[u8; 6],
         seqno: &[u8; 4],
+        revocation_hash: &[u8; 2],
         cert_bytes: &[u8],
         out: &'a mut [u8],
     ) -> Option<&'a [u8]> {
-        let total = SIG_DOMAIN.len() + orig.len() + seqno.len() + cert_bytes.len();
+        let total =
+            SIG_DOMAIN.len() + orig.len() + seqno.len() + revocation_hash.len() + cert_bytes.len();
         let buf = out.get_mut(..total)?;
         let (a, rest) = buf.split_at_mut(SIG_DOMAIN.len());
         a.copy_from_slice(SIG_DOMAIN);
         let (b, rest) = rest.split_at_mut(orig.len());
         b.copy_from_slice(orig);
-        let (c, d) = rest.split_at_mut(seqno.len());
+        let (c, rest) = rest.split_at_mut(seqno.len());
         c.copy_from_slice(seqno);
-        d.copy_from_slice(cert_bytes);
+        let (d, e) = rest.split_at_mut(revocation_hash.len());
+        d.copy_from_slice(revocation_hash);
+        e.copy_from_slice(cert_bytes);
         Some(&out[..total])
     }
 
@@ -51,12 +125,16 @@ impl<
     /// instead — see that method for details; the two are otherwise
     /// identical (same signed message, same revocation attachment).
     ///
-    /// `iface_idx` is the interface the OGM is built for. It is unused for
-    /// now: design 45 §3.2 uses it to make every pending revocation record
-    /// cross every link, a capped one included.
+    /// `iface_idx` is the interface the OGM is built for: it carries
+    /// revocations only if a neighbour there lacks one (design 68 §3.4). If one
+    /// is owed and does not fit beside the certificate, which over BLE is
+    /// always, every second OGM carries the fingerprint in its place.
+    ///
+    /// An OGM too long for `buf` with both the certificate and the multicast
+    /// groups carries one of the two, in turn ([`keeps_certificate`]).
     pub fn augment_ogm(&mut self, iface_idx: usize, buf: &mut [u8], len: usize) -> Option<usize> {
-        let _ = iface_idx;
-        self.augment_ogm_with_cert_record(buf, len, false)
+        self.augment_ogm_with_cert_record(iface_idx, buf, len, CertForm::InTurn)
+            .map(|(len, _)| len)
     }
 
     /// The lazy-cert-distribution counterpart to
@@ -70,7 +148,7 @@ impl<
     /// verifier reconstructs the same signed message from whichever cert its
     /// cache holds for the fingerprint. Otherwise identical: same TVLV/
     /// signature failure modes, same revocation attachment, and the same
-    /// (for now unused) `iface_idx`.
+    /// `iface_idx`.
     pub fn augment_ogm_lazy(
         &mut self,
         iface_idx: usize,
@@ -80,22 +158,30 @@ impl<
         // Design 39 §4.2: the full certificate on this interface's first
         // `CERT_ANNOUNCE_COUNT` OGMs and every `CERT_BEACON_EVERY`th after, so
         // a neighbour learns it without spending a fetch from its budget.
+        //
+        // And on every OGM while this node's own key cache is full. The mesh
+        // then has at least as many other members as slots, so other nodes are
+        // displacing this certificate, or are about to, and one that lost it
+        // drops the fingerprint OGMs instead of passing them on: whole parts
+        // of the mesh lose their route here for tens of seconds (wf-22cc).
         let Some(slot) = self.cert_announcements.get(iface_idx).copied() else {
-            return self.augment_ogm_with_cert_record(buf, len, false);
+            return self
+                .augment_ogm_with_cert_record(iface_idx, buf, len, CertForm::InTurn)
+                .map(|(len, _)| len);
         };
-        if slot.due() {
-            // The full record is checked for room before anything is
-            // written, so a `None` here leaves `buf` as it was. A link with
-            // room for the fingerprint but not the certificate still carries
-            // the OGM, and the announcement stays owed.
-            if let Some(out) = self.augment_ogm_with_cert_record(buf, len, false) {
-                self.cert_announcements[iface_idx].note(true);
-                return Some(out);
-            }
-        }
-        let out = self.augment_ogm_with_cert_record(buf, len, true)?;
-        if !slot.due() {
-            self.cert_announcements[iface_idx].note(false);
+        let form = if slot.due() {
+            CertForm::Whole
+        } else if self.neighbors.is_full() {
+            // Every OGM may be like this, so the groups need their turn.
+            CertForm::InTurn
+        } else {
+            CertForm::Fingerprint
+        };
+        let (out, full) = self.augment_ogm_with_cert_record(iface_idx, buf, len, form)?;
+        // An OGM may have no room for the certificate, or give it up for a
+        // revocation. Then the announcement stays owed.
+        if full || !slot.due() {
+            self.cert_announcements[iface_idx].note(full);
         }
         Some(out)
     }
@@ -105,6 +191,19 @@ impl<
     /// changed, and neighbours hold the old one at best.
     pub(super) fn rearm_cert_announcement(&mut self) {
         self.cert_announcements = [CertAnnouncement::armed(); crate::MAX_INTERFACES];
+    }
+
+    /// Owe the full certificate on every interface's next
+    /// [`CERT_BEACON_EVERY`] lazy OGMs: a member could not resolve this node's
+    /// fingerprint, so others may not hold the certificate either.
+    ///
+    /// The `CertReply` reaches only the member that asked. This covers a node
+    /// whose own cache has room for the whole mesh, a Linux gateway among
+    /// boards, which a full cache would never tell (wf-22cc).
+    pub(super) fn announce_after_request(&mut self) {
+        for slot in &mut self.cert_announcements {
+            slot.remaining = slot.remaining.max(CERT_BEACON_EVERY);
+        }
     }
 
     /// Spend every interface's announcement, so the next lazy OGMs carry the
@@ -121,19 +220,67 @@ impl<
     /// [`augment_ogm_lazy`](Self::augment_ogm_lazy): identical in every way
     /// except which TVLV record represents the cert on the wire — the full
     /// [`TvlvType::Cert`] or the 8-byte [`TvlvType::CertFp`] fingerprint,
-    /// selected by `lazy`. A plain `bool` rather than a `TvlvType` parameter
-    /// deliberately, since this function only ever writes one of these two
-    /// specific records — a `TvlvType` parameter would let a caller pass any
-    /// other variant and silently fall through to "full cert."
+    /// selected by `form`.
+    ///
+    /// Not all of it may fit `buf`. An OGM with no room for both the certificate
+    /// and the groups takes them in turn ([`keeps_certificate`]). And if a
+    /// revocation is owed on this link and does not fit beside what is left
+    /// (design 68 §3.4), every second OGM gives up its certificate for it, and
+    /// its groups too if it must. Never twice in a row on a link: a node that
+    /// does not hold the certificate cannot use such an OGM, nor pass it on,
+    /// and no neighbour hears of a change of groups.
+    ///
+    /// Returns the new length, and whether the OGM carries the certificate.
     fn augment_ogm_with_cert_record(
         &mut self,
+        iface_idx: usize,
         buf: &mut [u8],
         len: usize,
-        lazy: bool,
-    ) -> Option<usize> {
+        form: CertForm,
+    ) -> Option<(usize, bool)> {
         if len < OGM_HDR {
             return None;
         }
+        let now = self.now_secs();
+        let owed = self
+            .hash_rows
+            .owed(now, iface_idx, self.revocations.has_new(iface_idx));
+        // What the OGM takes with the fingerprint, what the certificate takes on
+        // top of that, and what leaving the groups out saves.
+        let (hdr, tail) = BatmanOgmPacket::read_from_prefix(&*buf).ok()?;
+        let seqno = u32::from_be(hdr.seqno);
+        let groups = find_tvlv(tail.get(..len - OGM_HDR)?, TvlvType::Mcast)
+            .map_or(0, |groups| TVLV_HDR + groups.len());
+        let short = len.checked_add(2 * TVLV_HDR + CERT_FP_LEN + SIG_LEN)?;
+        let cert_extra = MembershipCert::SERIALIZED_LEN - CERT_FP_LEN;
+        let room = buf.len();
+
+        let mut full = form != CertForm::Fingerprint
+            && short + cert_extra - groups <= room
+            && (form == CertForm::Whole
+                || short + cert_extra <= room
+                || short > room
+                || keeps_certificate(seqno));
+        let mut used = short + if full { cert_extra } else { 0 };
+        let mut drop_groups = used > room;
+        if drop_groups {
+            used -= groups;
+        }
+        if used > room {
+            return None;
+        }
+        let record = TVLV_HDR + REVOKE_LEN;
+        let crowded_out =
+            owed != Owed::Nothing && used + record > room && short - groups + record <= room;
+        if self.gives_way(iface_idx, crowded_out) {
+            full = false;
+            drop_groups = short + record > room;
+        }
+        let len = if drop_groups {
+            batman::wire::cut_groups(buf.get_mut(..len)?)?
+        } else {
+            len
+        };
         // Copy of our cert so its bytes don't hold a borrow of `self` while the
         // reused `sign_scratch` field is borrowed below (MembershipCert is Copy).
         let cert = self.cert;
@@ -141,19 +288,26 @@ impl<
         let fingerprint = cert.fingerprint();
         // The signature always covers the *full* cert, regardless of which
         // TVLV shape carries it on the wire (see this method's doc comment).
-        let (cert_record_type, cert_record_value): (TvlvType, &[u8]) = if lazy {
-            (TvlvType::CertFp, &fingerprint)
-        } else {
+        let (cert_record_type, cert_record_value): (TvlvType, &[u8]) = if full {
             (TvlvType::Cert, cert_bytes)
+        } else {
+            (TvlvType::CertFp, &fingerprint)
         };
 
-        // Sign over the immutable identity (orig + seqno, as on the wire) + cert.
+        // Sign over what no relay changes (orig + seqno + revocation hash, as on
+        // the wire) + cert.
         let mut orig = [0u8; 6];
         orig.copy_from_slice(&buf[ORIG_OFF..ORIG_OFF + 6]);
-        let mut seqno = [0u8; 4];
-        seqno.copy_from_slice(&buf[SEQNO_OFF..SEQNO_OFF + 4]);
+        let revocation_hash = self.revocation_hash(seqno).to_be_bytes();
+        let seqno = seqno.to_be_bytes();
         let signature = {
-            let signed = Self::signed_message(&orig, &seqno, cert_bytes, &mut self.sign_scratch)?;
+            let signed = Self::signed_message(
+                &orig,
+                &seqno,
+                &revocation_hash,
+                cert_bytes,
+                &mut self.sign_scratch,
+            )?;
             self.keypair.sign(signed)
         };
 
@@ -171,43 +325,59 @@ impl<
             .ok()
             .and_then(|a| old_tvlv_len.checked_add(a))?;
 
+        [buf[REVOCATION_HASH_HI_OFF], buf[REVOCATION_HASH_LO_OFF]] = revocation_hash;
         let mut off = len;
         off = Self::write_tvlv(buf, off, cert_record_type, cert_record_value);
+        let sig_at = off;
         off = Self::write_tvlv(buf, off, TvlvType::OgmSig, &signature);
+        if drop_groups {
+            buf[sig_at + 1] = OGM_SIG_GROUPS_LEFT_OUT;
+        }
 
-        // Attach pending revocations (budgeted) so an emergency purge floods
-        // with this node's normal OGM traffic.  Bounded by both
-        // `MAX_REVOKE_PER_OGM` and the remaining buffer / `tvlv_len` headroom so
-        // an OGM cannot grow without limit; a record that does not fit this OGM
-        // keeps its budget for the next one.
+        // Attach the revocations a neighbour on this link lacks, so an
+        // emergency purge spreads with this node's normal OGM traffic.  Bounded
+        // by the list's own `MAX_REVOKE_PER_OGM` and here by the remaining
+        // buffer / `tvlv_len` headroom so an OGM cannot grow without limit; a
+        // record that does not fit this OGM stays owed for the next one.
         let revoke_record = TVLV_HDR + REVOKE_LEN;
-        let mut attached = 0;
-        for (record, floods_left) in self.revocations.flood_budgets() {
-            if attached >= MAX_REVOKE_PER_OGM {
-                break;
-            }
-            if *floods_left == 0 {
-                continue;
-            }
+        let attach = |record: &RevocationRecord| {
             if off + revoke_record > buf.len() {
-                break;
+                return false;
             }
             let Some(next_tvlv_len) = u16::try_from(revoke_record)
                 .ok()
                 .and_then(|a| tvlv_len.checked_add(a))
             else {
-                break;
+                return false;
             };
             off = Self::write_tvlv(buf, off, TvlvType::Revoke, record.as_bytes());
             tvlv_len = next_tvlv_len;
-            *floods_left -= 1;
-            attached += 1;
+            true
+        };
+        match owed {
+            Owed::Nothing => {}
+            Owed::New => self.revocations.attach_new(iface_idx, attach),
+            Owed::Repair { from } => {
+                let to = self.revocations.attach_from(from, self.wall, attach);
+                self.hash_rows
+                    .offered(now, iface_idx, from, to, self.revocations.len());
+            }
         }
 
         // Grow the header's tvlv_len to cover every record appended above.
         buf[TVLV_LEN_OFF..TVLV_LEN_OFF + 2].copy_from_slice(&tvlv_len.to_be_bytes());
 
-        Some(off)
+        Some((off, full))
+    }
+
+    /// Whether this OGM on `iface_idx` makes room for a revocation that it
+    /// `crowded_out`: every second such OGM does, the first included.
+    fn gives_way(&mut self, iface_idx: usize, crowded_out: bool) -> bool {
+        let Some(gave_way) = self.gave_way.get_mut(iface_idx) else {
+            return false;
+        };
+        *gave_way = crowded_out && !*gave_way;
+        *gave_way
     }
 
     /// Write one TVLV record (header + value) at `off`, returning the next
@@ -300,6 +470,10 @@ impl<
 
         let mut seqno = [0u8; 4];
         seqno.copy_from_slice(&payload[SEQNO_OFF..SEQNO_OFF + 4]);
+        let revocation_hash = [
+            payload[REVOCATION_HASH_HI_OFF],
+            payload[REVOCATION_HASH_LO_OFF],
+        ];
         let mut signature = [0u8; SIG_LEN];
         signature.copy_from_slice(sig_bytes);
 
@@ -335,7 +509,7 @@ impl<
                     );
                     return OgmVerdict::Rejected;
                 }
-                let same_ogm = known.last_ogm == Some((seqno, signature));
+                let same_ogm = known.last_ogm == Some((seqno, revocation_hash, signature));
                 (known.cert, known.pairwise_key, same_ogm)
             }
             None => {
@@ -403,17 +577,22 @@ impl<
         // this only bites the legacy wire path, unchanged from before.
         if !signature_already_checked {
             let ed_pubkey = verified.ed_pubkey;
-            let signature_ok =
-                match Self::signed_message(&orig, &seqno, cert_bytes, &mut self.sign_scratch) {
-                    Some(signed) => {
-                        self.ogm_crypto_ops += 1;
-                        verify_signature(&ed_pubkey, signed, &signature)
-                    }
-                    None => {
-                        tracing::trace!("auth: dropping OGM, signed-message buffer too small");
-                        return OgmVerdict::Rejected;
-                    }
-                };
+            let signature_ok = match Self::signed_message(
+                &orig,
+                &seqno,
+                &revocation_hash,
+                cert_bytes,
+                &mut self.sign_scratch,
+            ) {
+                Some(signed) => {
+                    self.ogm_crypto_ops += 1;
+                    verify_signature(&ed_pubkey, signed, &signature)
+                }
+                None => {
+                    tracing::trace!("auth: dropping OGM, signed-message buffer too small");
+                    return OgmVerdict::Rejected;
+                }
+            };
             if !signature_ok {
                 tracing::trace!("auth: dropping OGM with an invalid signature");
                 return OgmVerdict::Rejected;
@@ -435,7 +614,8 @@ impl<
             cert: verified,
             pairwise_key,
             raw_cert: *cert,
-            last_ogm: Some((seqno, signature)),
+            last_ogm: Some((seqno, revocation_hash, signature)),
+            held_until: 0,
         });
 
         // Fold in any revocation records this OGM carries — each independently
@@ -947,6 +1127,7 @@ mod tests {
         let mut a = member(&authority, 2, mac(2), 1000);
         let record = authority.revoke(mac(9), 50, 1000);
         assert!(a.ingest_revocation(&record));
+        hears_neighbor_without_revocations(&mut a, 3, 0);
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
         let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
@@ -1332,9 +1513,14 @@ mod tests {
         let mut seqno = [0u8; 4];
         seqno.copy_from_slice(&buf[SEQNO_OFF..SEQNO_OFF + 4]);
         let signature = {
-            let signed =
-                DefaultAuth::signed_message(&orig, &seqno, cert_bytes, &mut auth.sign_scratch)
-                    .unwrap();
+            let signed = DefaultAuth::signed_message(
+                &orig,
+                &seqno,
+                &[0; 2],
+                cert_bytes,
+                &mut auth.sign_scratch,
+            )
+            .unwrap();
             auth.keypair.sign(signed)
         };
         let fp = cert.fingerprint();
@@ -1570,6 +1756,61 @@ mod tests {
         assert_eq!(full, [true, true, true, false], "all three still owed");
     }
 
+    /// Every node sees a shared choice through the stride at which it meets the
+    /// numbers: one in eight on a link of an eight-link node, and one in
+    /// sixteen while a revocation takes every second OGM there. None of them
+    /// may leave a link long without the certificate, or without the groups.
+    #[test]
+    fn both_kinds_come_by_soon_at_every_stride() {
+        for stride in 1..=2 * crate::MAX_INTERFACES as u32 {
+            for start in 0..19 {
+                let kinds: Vec<bool> = (0..19 * 4)
+                    .map(|n| keeps_certificate(start + n * stride))
+                    .collect();
+                assert!(
+                    kinds
+                        .windows(5)
+                        .all(|w| w.contains(&true) && w.contains(&false)),
+                    "stride {stride} from {start}: {kinds:?}"
+                );
+            }
+        }
+    }
+
+    /// A full key cache asks for the certificate on every OGM (wf-22cc). On a
+    /// link with no room for it beside the groups, that left no OGM to name the
+    /// groups.
+    #[test]
+    fn a_node_whose_key_cache_is_full_still_names_its_groups_on_a_short_link() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 1, mac(1), 1000);
+        for n in 2..=crate::auth::MAX_NEIGHBOR_KEYS as u8 + 1 {
+            let mut peer = member(&authority, n, mac(n), 1000);
+            let (mut buf, len) = bare_ogm(mac(n), 1);
+            let len = peer.augment_ogm(0, &mut buf, len).unwrap();
+            assert_eq!(a.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+        }
+        assert!(a.neighbors.is_full());
+        a.spend_cert_announcement();
+
+        let (mut certificates, mut groups) = (0, 0);
+        for seqno in 1..=38 {
+            let (mut buf, len) = bare_ogm(mac(1), seqno);
+            let len = <OgmAuth>::write_tvlv(&mut buf, len, TvlvType::Mcast, &[1; 12]);
+            buf[TVLV_LEN_OFF + 1] = (len - OGM_HDR) as u8;
+            // What BLE leaves an OGM: 270 B less the link header.
+            let len = a.augment_ogm_lazy(0, &mut buf[..256], len).unwrap();
+            let tail = &buf[OGM_HDR..len];
+            certificates += usize::from(find_tvlv(tail, TvlvType::Cert).is_some());
+            groups += usize::from(find_tvlv(tail, TvlvType::Mcast).is_some());
+        }
+        assert_eq!(certificates + groups, 38);
+        assert!(
+            (14..=24).contains(&groups),
+            "{groups} of 38 name the groups"
+        );
+    }
+
     /// Design 39 test 7. A renewal changes the certificate in force, so the
     /// next three OGMs announce the *new* one in full.
     #[test]
@@ -1619,5 +1860,97 @@ mod tests {
         let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::CertFp).is_some());
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+    }
+
+    /// wf-22cc. A node whose own key slots are all taken is in a mesh with
+    /// more members than slots, so its neighbours are probably displacing its
+    /// certificate too: it stops relying on them to hold it.
+    #[test]
+    fn a_node_with_a_full_key_cache_sends_its_certificate_in_every_ogm() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 200, mac(200), 1000);
+        a.spend_cert_announcement();
+
+        for n in 1..=MAX_NEIGHBOR_KEYS as u8 {
+            assert!(
+                !lazy_emission_is_full(&mut a, usize::from(n) % 2, u32::from(n)),
+                "a slot is free with {} cached",
+                a.neighbors().len()
+            );
+            a.spend_cert_announcement();
+            let mut peer = member(&authority, n, mac(n), 1000);
+            let (mut buf, len) = bare_ogm(mac(n), 1);
+            let len = peer.augment_ogm(0, &mut buf, len).unwrap();
+            assert_eq!(a.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+        }
+        assert_eq!(a.neighbors().len(), MAX_NEIGHBOR_KEYS);
+
+        for n in 100..120 {
+            for iface in 0..2 {
+                assert!(
+                    lazy_emission_is_full(&mut a, iface, n),
+                    "emission {n} on interface {iface}"
+                );
+            }
+        }
+    }
+
+    /// wf-22cc. A request says that somebody could not resolve this node's
+    /// fingerprint. One reply reaches one asker, so the certificate also goes
+    /// out in full until the next beacon would have been due.
+    #[test]
+    fn an_accepted_cert_request_puts_the_full_certificate_back_on_ogms() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        a.spend_cert_announcement();
+        let mut requester = member(&authority, 3, mac(3), 1000);
+        let mut req = [0u8; 512];
+        let req_len = requester
+            .build_cert_request(mac(2), [0; 8], mac(9), &mut req)
+            .unwrap();
+        assert!(!lazy_emission_is_full(&mut a, 0, 1));
+
+        assert_eq!(a.verify_cert_request(&req[..req_len]), Some(mac(3)));
+
+        let every = u32::from(CERT_BEACON_EVERY);
+        for iface in 0..2 {
+            for n in 1..=every {
+                assert!(
+                    lazy_emission_is_full(&mut a, iface, n),
+                    "emission {n} on interface {iface}"
+                );
+            }
+            assert!(
+                !lazy_emission_is_full(&mut a, iface, every + 1),
+                "then fingerprints again"
+            );
+        }
+    }
+
+    /// Only an accepted request counts: a forged one, or a repeat inside the
+    /// rate limit, must not buy full certificates.
+    #[test]
+    fn a_refused_cert_request_leaves_ogms_on_the_fingerprint() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut a = member(&authority, 2, mac(2), 1000);
+        let mut requester = member(&authority, 3, mac(3), 1000);
+        let mut req = [0u8; 512];
+        let req_len = requester
+            .build_cert_request(mac(2), [0; 8], mac(9), &mut req)
+            .unwrap();
+
+        let mut forged = req;
+        forged[req_len - 1] ^= 0xff;
+        a.spend_cert_announcement();
+        assert_eq!(a.verify_cert_request(&forged[..req_len]), None);
+        assert!(!lazy_emission_is_full(&mut a, 0, 1), "a forged request");
+
+        assert_eq!(a.verify_cert_request(&req[..req_len]), Some(mac(3)));
+        a.spend_cert_announcement();
+        assert_eq!(a.verify_cert_request(&req[..req_len]), None);
+        assert!(
+            !lazy_emission_is_full(&mut a, 0, 2),
+            "a rate-limited repeat"
+        );
     }
 }

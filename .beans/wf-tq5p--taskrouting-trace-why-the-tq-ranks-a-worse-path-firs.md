@@ -1,0 +1,36 @@
+---
+# wf-tq5p
+title: 'task(routing): trace why the tq ranks a worse path first for seconds at a time'
+status: todo
+type: task
+priority: normal
+tags:
+    - area::routing
+    - area::sim
+created_at: 2026-12-29T01:00:00Z
+updated_at: 2026-12-29T01:00:00Z
+---
+
+🤖 **ml-engineer**: found while tracing wf-w0xy. After a relay dies, flows deliver less than the links would allow, and the source's originator table points at the TQ rather than at path selection.
+
+**What was measured.** `sim/scenarios/reroute_sweep.py` with adverts alone, seeds 0-39, `--mac-offset` 0, 1000, 5000 and 9000, `main` at 91a4a946. Deliveries are priced from the links with the channel's per-frame noise averaged over. The table was read every 0.5 s by a one-off script that is not committed.
+
+| | reroutes | routes used | same hop penalty, perfect link knowledge |
+|---|---|---|---|
+| did not hold | 30 | 82.3% | 87.1% |
+| held | 73 | 95.1% | 96.8% |
+
+- When the source held a path worth at least 5 points more than the one it used, that path's TQ was no higher in 764 of 822 samples. Selection followed the table.
+- There were 131 such spells, 2 s long at the median. Spells over 20 s make up 7% of the time spent in them.
+
+**Hypothesis, not a result:** the TQ is a noisy estimate, counted from few OGMs, and the ranking flips with it.
+
+**A task, not a bug:** nothing here contradicts the router's spec. Some error is the price of estimating a link from counted OGMs, and nobody has worked out how much. If the trace finds more than that, file the bug.
+
+To do:
+
+1. Work out how much delivery a perfect counter over the same OGM window would give up on these links. That is the floor for this kind of estimate.
+2. Compare the loss above with it. If they match, write that down and close this.
+3. If the router loses more, trace where the TQ goes wrong: the reception window, the relays' own errors carried in the path TQ, or how old the last OGM is.
+
+`Failure.used` and `Failure.attainable` in the sweep give the flow's loss against the best route without the script. The best route there ignores the hop penalty, which costs 1 to 2 points itself.

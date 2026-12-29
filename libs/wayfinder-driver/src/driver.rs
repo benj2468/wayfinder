@@ -686,6 +686,8 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         // stack. What comes back is a pointer, so nothing on this side ever
         // holds the router by value.
         let speeds: Vec<LinkSpeed> = interfaces.iter().map(|i| i.speed()).collect();
+        let fan_out: Vec<Option<FanOut>> = interfaces.iter().map(|i| i.fan_out()).collect();
+        let caps = fan_out.clone();
         let shared = build_off_stack(size_of::<SharedRouter<R>>(), move || {
             let mut router = R::with_capacities(mac);
             // Install each interface's adaptive OGM schedule and participation
@@ -714,9 +716,9 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
                     Duration::ZERO,
                 );
             }
+            wayfinder_driver_core::warn_undersized_links(&router, &caps);
             Arc::new(RwLock::new(SharedRouter::new(router)))
         });
-        let fan_out = interfaces.iter().map(|i| i.fan_out()).collect();
         // Depth one: at most one renewal attempt is ever outstanding, so a
         // second result cannot exist to be queued behind the first.
         let (renewal_tx, renewal_rx) = tokio::sync::mpsc::channel(1);
@@ -1431,7 +1433,7 @@ impl<
                     let router = &mut shared.write().await.router;
                     router.set_auth_time(now, clock.wall(now));
                     (now, LoopOutput {
-                        mesh: plan_host_frame(now, router, snooper, eth, tx_buffer),
+                        mesh: plan_host_frame(now, router, snooper, eth, fan_out, tx_buffer),
                         local: None,
                     })
                 },
@@ -1524,7 +1526,7 @@ impl<
                     // must be serviced here: one left out is a deadline that
                     // wakes the loop and stays due, which is a busy-spin. So
                     // this is the core's own list, not a copy of it.
-                    wayfinder_driver_core::poll_due_all(router, now, tx_buffer, &mut out);
+                    wayfinder_driver_core::poll_due_all(router, now, fan_out, tx_buffer, &mut out);
                     drop(guard);
                     (now, out)
                 }
@@ -2054,6 +2056,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             &mut self.shared.write().await.router,
             &mut self.snooper,
             eth,
+            &self.fan_out,
             &mut self.tx_buffer,
         );
         self.dispatch_output(now, LoopOutput { mesh, local: None })
@@ -2076,6 +2079,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
         let mesh = poll_due_ogms(
             &mut self.shared.write().await.router,
             now,
+            &self.fan_out,
             &mut self.tx_buffer,
         );
         let output = LoopOutput { mesh, local: None };
@@ -2179,6 +2183,7 @@ impl<
                     &mut self.shared.write().await.router,
                     &mut self.snooper,
                     &eth,
+                    &self.fan_out,
                     &mut self.tx_buffer,
                 );
                 self.dispatch_output(self.start.elapsed(), LoopOutput { mesh, local: None })
@@ -2373,10 +2378,11 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
 fn poll_due_ogms<R: RouterOps>(
     router: &mut R,
     now: Duration,
+    fan_out: &[Option<FanOut>],
     tx_buffer: &mut [u8],
 ) -> Vec<OutgoingFrame> {
     let mut out = LoopOutput::none();
-    wayfinder_driver_core::poll_due_ogms(router, now, tx_buffer, &mut out);
+    wayfinder_driver_core::poll_due_ogms(router, now, fan_out, tx_buffer, &mut out);
     out.mesh
 }
 
@@ -2569,10 +2575,12 @@ fn plan_host_frame<R: RouterOps>(
     router: &mut R,
     snooper: &mut McastSnooper,
     eth: &[u8],
+    fan_out: &[Option<FanOut>],
     tx_buffer: &mut [u8],
 ) -> Vec<OutgoingFrame> {
     if snooper.observe(eth) {
         router.set_local_mcast_groups(now, &snooper.groups());
+        wayfinder_driver_core::warn_undersized_links(router, fan_out);
     }
 
     let mut mesh: Vec<OutgoingFrame> = Vec::new();

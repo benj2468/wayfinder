@@ -165,16 +165,26 @@ impl<
             return false;
         };
         let mac = verified.mac;
-        if self.cache_neighbor(NeighborKeys {
+        match self.cache_neighbor(NeighborKeys {
             cert: verified,
             pairwise_key,
             raw_cert: *cert,
             // No OGM of theirs has been verified through this cert yet.
             last_ogm: None,
-        }) == Cached::RefusedLiveIdentity
-        {
-            tracing::trace!(?mac, "auth: dropping cert reply for a contested address");
-            return false;
+            held_until: 0,
+        }) {
+            Cached::Stored => {}
+            Cached::RefusedLiveIdentity => {
+                tracing::trace!(?mac, "auth: dropping cert reply for a contested address");
+                return false;
+            }
+            Cached::RefusedFull => {
+                tracing::trace!(
+                    ?mac,
+                    "auth: dropping cert reply, every cached key is in use"
+                );
+                return false;
+            }
         }
         self.in_flight.swap_remove(pos);
         true
@@ -257,20 +267,29 @@ impl<
             return None;
         }
 
+        // Also after the rate limiter, and after proof of possession: only a
+        // member's own request makes this node spend the airtime. A recorded
+        // one can be replayed once per window, which at worst holds this node
+        // at what it sends with lazy distribution off.
+        self.announce_after_request();
+
         // After the rate limiter, so a flood of these costs one X25519 per
         // window rather than one per frame.
         let Ok(pairwise_key) = self.keypair.pairwise_key(&verified.x_pubkey) else {
             Self::report_misissued_certificate(verified.mac, &verified.ed_pubkey);
             return None;
         };
-        // Cannot be refused: `identity_conflict` was just checked above, and
-        // nothing between here and there mutates the neighbour table.
+        // Not refused over the identity: `identity_conflict` was just checked
+        // above, and nothing between here and there mutates the neighbour
+        // table. A full table may refuse it, and the request is answered all
+        // the same: the answer needs no key of the requester's.
         let _ = self.cache_neighbor(NeighborKeys {
             cert: verified,
             pairwise_key,
             raw_cert: *cert,
             // No OGM of theirs has been verified through this cert yet.
             last_ogm: None,
+            held_until: 0,
         });
         Some(requester)
     }

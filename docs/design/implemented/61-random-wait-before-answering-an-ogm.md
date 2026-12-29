@@ -82,13 +82,10 @@ silence.
 | Certificate and signature | 256 | yes |
 | The same and 4 multicast groups | 284 | yes |
 | The same and 5 multicast groups | 290 | no |
-| Certificate, signature and 1 revocation | 352 | no |
 | Certificate fingerprint and signature (lazy certificates) | 108 | yes |
-| The same and 1 revocation | 204 | yes |
-| The same and 2 revocations | 300 | no |
 
-So a revocation sent with full certificates floods without the wait, and can
-collide as every OGM did before. Its originator repeats it on its next OGMs.
+A relayed OGM carries no revocation (design 68 §3.1), so one that arrived with
+revocations waits like any other.
 
 **A shell has to opt in** with `pace_refloods`, because nothing else sends what
 waits. All three real event loops do, and fold `next_reflood_after` into their

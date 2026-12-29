@@ -138,6 +138,16 @@ impl TrickleTimer {
         }
     }
 
+    /// [`reset`](Self::reset) for a caller with no clock to hand: a timer that
+    /// has backed off is due at once. One still at `i_min` keeps its jittered
+    /// fire, so nodes that start together do not also emit together.
+    pub fn reset_due(&mut self) {
+        if self.interval > self.i_min {
+            self.interval = self.i_min;
+            self.next_fire = Duration::ZERO;
+        }
+    }
+
     /// Time remaining until the next scheduled emission, saturating at zero once
     /// the fire instant has passed.
     pub fn time_until(&self, now: Duration) -> Duration {
@@ -351,5 +361,20 @@ mod tests {
             until >= I_MIN / 2 && until < I_MIN,
             "post-reset fire {until:?}"
         );
+    }
+
+    /// `reset_due` makes a backed-off timer due at once and restarts its
+    /// backoff, but leaves one that has yet to fire at `i_min` as it is.
+    #[test]
+    fn reset_due_fires_only_a_backed_off_timer() {
+        let mut t = TrickleTimer::new(I_MIN, I_MAX, Duration::ZERO, 5);
+        let first = t.next_fire;
+        t.reset_due();
+        assert_eq!(t.next_fire, first);
+
+        t.on_emit(first);
+        t.reset_due();
+        assert!(t.due(first));
+        assert_eq!(t.interval(), I_MIN);
     }
 }

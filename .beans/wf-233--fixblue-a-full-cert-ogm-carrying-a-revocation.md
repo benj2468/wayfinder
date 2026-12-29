@@ -1,10 +1,10 @@
 ---
 # wf-233
 title: 'fix(blue): a full-cert ogm carrying a revocation exceeds ble''s 270 b cap and is never sent'
-status: todo
+status: completed
 type: bug
 created_at: 2026-12-06T17:53:07Z
-updated_at: 2026-12-11T16:59:17Z
+updated_at: 2026-12-25T22:00:00Z
 ---
 
 🤖 **security-engineer**: found while measuring design 27 §10's fragment counts (roadmap S.2).
@@ -39,3 +39,30 @@ By `rules.md` (bugs before features) this is the routing-engineer's next task, a
 ---
 
 _Migrated from GitHub issue #233 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Progress
+
+- Design 45 part 1 is done (its PRs 1 to 3): a node's own adverts are built to
+  fit each link (`poll_due_ogms`, `libs/wayfinder-driver-core/src/lib.rs`), and
+  a revocation that has not crossed a link goes first there
+  (`RevocationList::attach_to_ogm`). Reproduced end to end over `blue`'s own
+  `BleLink` in `libs/wayfinder-test/src/ble_integration_tests.rs`: before, the
+  link refused the adverts and neither of two revocations crossed.
+- Seen once, with the sizing turned off, and not recorded by any test: two
+  full-certificate nodes, a fixed 30 ms interval, a fake advertiser that loses
+  nothing. Six adverts were refused, the neighbour heard nothing for 150 ms,
+  and it kept its route at the same TQ. This does not settle whether a real
+  Trickle interval or a lossy link would lose the route (design 45 §1).
+- Limit: a lazy node with 10 or more joined groups still sends no revocation
+  of its own over BLE (wf-anmm).
+- A record is sent over BLE, not confirmed: beside fast links it may get one
+  transmission, and a lost one is not repeated (design 48 proposes the repair).
+- Left: an advert this node relays. PR 585 trimmed its records for each link and was closed (Ben, 2026-12-26). Design 68 (wf-g5ub) strips every record from a relayed advert instead. Its step 1 finishes this bean.
+
+## Summary of Changes
+
+Design 68 fixes this. A relay drops every `Revoke` record from an OGM it passes on (`passes_a_relay`, `libs/batman/src/wire.rs`), so a full-certificate OGM no longer grows past BLE's 270 B on its way. Each node sends the records only in its own OGMs, on a link where a neighbour lacks one (`libs/wayfinder/src/auth/set_hash.rs`), and only where they fit (design 45 Part 1).
+
+`a_reflooded_ogm_carries_no_revocation` (`libs/wayfinder/src/reflood_tests.rs`) checks both ways a relay sends, and that the result fits BLE. `a_revocation_crosses_a_line_in_each_nodes_own_ogms` (`libs/wayfinder-test/src/integration_tests.rs`) checks that the revocation still reaches the end of a line.
+
+Left for step 4 of wf-g5ub: beside a node's **own** full certificate there is no room for a record on BLE, so the record does not cross a BLE link while the certificates are full ones.

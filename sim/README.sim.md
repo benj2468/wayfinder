@@ -107,9 +107,9 @@ uses all three to kill the relay a flow is crossing on each of 40 fields and
 time the reroute, comparing keep-alive settings on the fields measured under
 every one. It charges every packet lost before the failure, and after each
 reroute's first clean 2 s, to a cause (a loop, a marginal or a strong link,
-the dead relay), and records the best noiseless detour around the victim, so
-a reroute that does not hold says whether the field or the route was to
-blame. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
+the dead relay), and works out what the best route around the victim would
+have delivered, so a reroute that does not hold says whether the field or the
+route was to blame. On 86 of 147 it was the field: no route delivers 90%. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
 fields to one gateway and tries a jammer beside the gateway, beside the
 relay the most gateway-bound paths cross (`relay_load(towards=...)`), at stand-off distances from the gateway and on
 a grid, to find the worst placement and how far from the gateway it still
@@ -148,8 +148,9 @@ only the last three drawn bytes and the number, so there are 2^24 schedules.
   MACs" below means that.
 - A sandbox file with no `mac_seed` runs on the fixed MACs in both engines,
   because the sandbox's own engine numbers them that way.
-- An explicit or credential-derived MAC is kept, so a signed node's schedule
-  still does not follow the seed (wf-zywu).
+- An explicit MAC is kept. So is a signed node's, which comes from its key and
+  so from the mesh root: a scenario that signs draws its `root_seed` from the
+  seed (`captured_device.mesh`), or all its seeds share one schedule.
 
 Do not quote one schedule as a result: on a grid of 132 radios, delivery to HQ was
 99.5% on the fixed MACs and 90 to 96% on five drawn schedules
@@ -726,6 +727,35 @@ Delaying data alone also loses some: the relay's control traffic overtakes the
 held frames, and the next hop refuses their older replay counters. Pass
 `Insider.delaying(ms, None)` to hold every frame, which keeps the order.
 
+`Insider.junk_forwarding()` relays the header of directed data over a payload of
+zeros, or none with `strip=True`, and signs it for the next hop with the
+captured radio's own key (`forge.pairwise_key`, `forge.directed_trailer`).
+`sim.insider_junked(node)` counts the frames. The next hops carry it and the
+destination hands it to its host. With delivery reports on, a signed mesh reads
+it as lost and an open one as delivered.
+
+`sim.replay(node, frame, at_s=...)` has a captured radio send a frame it
+recorded again, numbered and proved with its own key, so that the next hop takes
+it (`inject` of the same bytes is refused). Record with a wiretap:
+
+```python
+tap = sim.wiretap("relay-hq")
+sim.run(until_s=40)
+for i, heard in enumerate(tap.by_source(sim.mac("relay"))):
+    if heard.packet_type == forge.PACKET_UNICAST_TRACKED:
+        sim.replay("relay", heard.raw, at_s=41 + i * 0.1)
+```
+
+`sim.insider_replayed(node)` counts them. The destination's host gets a replayed
+packet a second time: nothing on the mesh removes duplicates of directed data
+(`wf-7yh3`).
+
+`sim/scenarios/delivery_rank_shadow.py` asks what routing by delivery reports
+(design 46) would do about it, on the real router without changing it: which next
+hop each source would pick, and what the route from there would deliver. It also
+runs `ReportDropper`, an insider that drops the reports of flows it does not
+carry, so that honest next hops look bad and it looks good.
+
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps
 routing into the radio; going wholly silent gets it routed around.
@@ -734,6 +764,8 @@ between honest radios against how many are captured (0 to 4), placed at
 random or on the busiest relays (`AttackRanges.placement`), each episode's
 loss paired against the same field streaming the same pairs with nobody
 captured, from an onset where every flow is checked to have a route.
+It also reports how much of the traffic already crossed the captured radios,
+and what would arrive had they gone silent and been routed around.
 
 #### Asking the right question about membership
 
@@ -748,8 +780,9 @@ intruder as admitted.
 
 `Simulation.wormhole(a, b)` models two colluding keyless radios that repeat
 each other's frames verbatim (`wayfinder_sim.wormhole`); pass
-`passes=control_only` for one that swallows the data it attracts. The battery's
-wormhole case is a **GAP**.
+`passes=control_only` for one that swallows the data it attracts. The battery
+holds most wormholes that swallow data (design 36). One that carries part of the
+data is BY DESIGN, and three cases are still a **GAP** (wf-rjwp).
 
 ### Reports
 
@@ -1039,6 +1072,60 @@ Under arrival timing a node also waits a random time before it answers another
 node's OGM, as every driver shell does (design 61): up to 4 ms, 40 ms or 2 s,
 by `Link.speed`. The browser sandbox does the same. Tick timing leaves the wait
 off, since a wait shorter than a tick would be rounded up to one.
+
+### Small meshes joined by Linux gateways
+
+One mesh works best small, so a large or mixed network is better as several,
+joined by IP routing on Linux machines with a node in each (design 65).
+`gateway.JoinedMeshes(sim, meshes, gateways)` plays those machines: hosts send
+IPv4 packets in Ethernet frames, each mesh carries them with the real routing
+code, and `JoinedMeshes.stream` returns the same `Flow` a mesh's own stream
+does. The first gateway is active and the rest stand by. When it dies the next
+takes over after `TAKEOVER_S`, 3.6 s, against 3.0 to 3.2 s measured with real
+Linux gateways and keepalived. The gateways' own keep-alive messages and ARP are
+not modelled. Give each mesh links of its own, or its nodes hear the others' and
+the meshes merge.
+
+**Under water** a link carries sound. `acoustic.AcousticChannel` has a modem's
+range, the absorption that grows with pitch, the sea's noise, and sound's
+1.5 km/s: `ChannelSample.latency_ms` on a `Medium` link is travel time, so
+frames collide where and when they arrive, not when they are sent. Echoes,
+layers of water and Doppler are left out, and Wayfinder has no driver for an
+acoustic modem.
+
+`sim/scenarios/ocean_survey.py` joins six drones on Wi-Fi and six subs on sound
+through Linux buoys, and sinks one buoy half way. Means of 20 seeds:
+
+| | readings to base, before / after | instructions to subs, before / after | adverts' transmit time, all nodes added up, as a share of the time |
+| --- | --- | --- | --- |
+| one mesh | 20% / 32% | 12% / 14% | 77% |
+| one mesh, slow | 83% / 77% | 81% / 76% | 5% |
+| joined, one buoy | 90% / 0% | 88% / 0% | 2% |
+| joined, two buoys | 86% / 89% | 89% / 88% | 2% |
+
+In one mesh the drones' adverts fill the water. Advertising as rarely as the
+subs do fixes most of that, but then the drones' adverts come up to five minutes
+apart too. Two meshes let each side keep its own pace.
+
+`sim/scenarios/valley_rescue.py` joins search teams in two valleys through boxes
+on the ridge, and takes the battery out of the one carrying a call for a minute.
+40 seeds, and the longest silence on the call in each:
+
+| | delivered while it is down | median silence | worst | over 5 s |
+| --- | --- | --- | --- | --- |
+| one gateway | 0% | 68.0 s | 106.0 s | 40 of 40 |
+| two gateways | 91% | 3.7 s | 21.1 s | 9 of 40 |
+| two gateways, keep-alives | 92% | 3.7 s | 42.5 s | 2 of 40 |
+| one mesh | 85% | 7.4 s | 25.7 s | 27 of 40 |
+| one mesh, keep-alives | 94% | 2.0 s | 14.6 s | 8 of 40 |
+
+So a second gateway removes the single point of failure, and most calls are back
+as soon as it takes over. The rest wait for the routing inside a valley, where
+some radios reached the second box through the first. Keep-alives make those
+fewer: a radio notices a dead next hop sooner, and tells the neighbours that
+route through it. The 42.5 s that is left is a loop. Two radios each hold the
+other's old route, and the looping call fills the channel until an advert gets
+through (wf-laeb).
 
 ### Showcase scenarios and the results page
 

@@ -63,6 +63,7 @@ def test_a_forged_ogm_is_rejected_by_an_authenticated_router():
     victim = wf.PyDriver(keypair.derived_mac, [(50, 500)])
     victim.set_epoch_unix(mesh.epoch_unix)
     victim.set_auth(keypair, mesh.enroll(keypair), mesh.trust_anchor)
+    victim.seed_session(bytes([1]) * 32)
 
     ghost = _mac(200)
     for seqno in range(1, 6):
@@ -240,8 +241,8 @@ def _capture_signed_ogm(mesh: Mesh) -> tuple[bytes, wf.PyMac]:
 def test_a_captured_signed_ogm_does_not_route_a_node_with_no_prior_state():
     """The narrowest form of the replay, and the first one found.
 
-    The OGM signature covers `orig ‖ seqno ‖ cert` and binds no freshness — no
-    timestamp, no nonce — so a captured OGM verifies forever, and seqno replay
+    The OGM signature covers `orig ‖ seqno ‖ revocation hash ‖ cert` and binds no
+    freshness — no timestamp, no nonce — so a captured OGM verifies forever, and seqno replay
     protection is per-receiver state that a just-booted or out-of-range node
     does not have. All of that is still true: the replay is still *accepted*.
 

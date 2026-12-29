@@ -1,6 +1,8 @@
 //! The signed revocation record used for active (emergency) purge of a node,
 //! complementing the passive purge provided by short-lived cert expiry.
 
+use blake2::Blake2s256;
+use blake2::Digest;
 use interfaces::frame::Mac;
 use zerocopy::FromBytes;
 use zerocopy::Immutable;
@@ -23,6 +25,29 @@ use crate::key::verify_signature;
 /// nothing; a v2 record read as v1 cancels a legitimate re-admission), which
 /// is why there is no compatibility shim and a v1 record is simply refused.
 pub const REVOKE_VERSION: u8 = 2;
+
+/// Domain separator for [`RevocationRecord::digest`].
+const RECORD_DIGEST_LABEL: &[u8] = b"wf-rev-digest-v1";
+
+/// Domain separator for [`revocation_set_hash`].
+const SET_HASH_LABEL: &[u8] = b"wf-rev-set-v1";
+
+/// A 15-bit hash, never 0, of a set of revocations, for the OGM numbered
+/// `seqno` (design 68 §3.2).
+///
+/// `digests` is the XOR of every record's [`digest`](RevocationRecord::digest),
+/// so the order the records were learned in does not matter. The caller keeps 0
+/// for "no revocation". Two different sets match in about 1 OGM in 32,768;
+/// `seqno` is hashed so that the next OGM does not repeat the match.
+#[must_use]
+pub fn revocation_set_hash(seqno: u32, digests: u32) -> u16 {
+    let mut h = Blake2s256::new();
+    h.update(SET_HASH_LABEL);
+    h.update(seqno.to_be_bytes());
+    h.update(digests.to_be_bytes());
+    let out: [u8; 32] = h.finalize().into();
+    (u16::from_be_bytes([out[0], out[1]]) & 0x7fff).max(1)
+}
 
 /// A mesh root's signed statement that a node's credentials *as of a given
 /// instant* are no longer valid, flooded across the mesh for immediate removal.
@@ -122,6 +147,20 @@ impl RevocationRecord {
     pub fn signed_body(&self) -> &[u8] {
         let body_len = Self::SERIALIZED_LEN - 64;
         &self.as_bytes()[..body_len]
+    }
+
+    /// A 4-byte digest of the signed fields, for [`revocation_set_hash`].
+    ///
+    /// Without the signature: two nodes that hold the same statement under two
+    /// valid signatures agree about who is revoked, and neither takes the
+    /// other's copy.
+    #[must_use]
+    pub fn digest(&self) -> u32 {
+        let mut h = Blake2s256::new();
+        h.update(RECORD_DIGEST_LABEL);
+        h.update(self.signed_body());
+        let out: [u8; 32] = h.finalize().into();
+        u32::from_be_bytes([out[0], out[1], out[2], out[3]])
     }
 
     /// Whether this record cancels `cert` as of `now_unix`.

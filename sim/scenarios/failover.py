@@ -123,11 +123,11 @@ seeds 0-159. The first two headlines are the sweep's, over
 every seed; the rejoin headline, the summary's reroute time and the first two
 charts are this run's."""
 
-SANDBOX_SEED = 8
+SANDBOX_SEED = 4
 """The seed the published sandbox scenario runs on, which is not the lab's.
 The sandbox draws its own random numbers, so the lab's seed carries nothing
 across: on some seeds the sandbox's stream never uses n12 and the kill is a
-bystander. Seed 8 is the one the sandbox's own engine tests pin the story to
+bystander. Seed 4 is the one the sandbox's own engine tests pin the story to
 (`libs/wayfinder-sandbox/tests/presets.rs`, `kill_a_relay`): the stream goes
 team-n12-n01-hq, loses packets at the kill and recovers. The
 page's "Kill a relay" preset is this same scenario

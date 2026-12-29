@@ -1401,8 +1401,9 @@ where
         // authority would send an operator looking for CA state on a machine
         // that has none.
         //
-        // A login names one too, as the address its session key derives: that
-        // key is a free field, and the authority's is public. Anything added to
+        // A login names one too, as the address its session key derives. The
+        // check after this one would pass a client that holds this node's own
+        // key, and it must not get a session under it. Anything added to
         // the enrollment tier in `rpc_table!` that names a MAC or a key needs a
         // line here.
         let names_own_mac = match &request.request {
@@ -1431,6 +1432,31 @@ where
                     message: "this node is the certificate authority; its own address is not \
                               enrollable, and a certificate issued for it would let the holder \
                               sign and route as the mesh's root of trust"
+                        .into(),
+                }),
+            )
+            .await?;
+            continue;
+        }
+        // A login is for a key its caller holds. The handshake proved
+        // `peer_key`, by a signature over this one connection, so the session
+        // key has to be that key and the request needs no proof of its own.
+        // Otherwise an account could take a session under any device's public
+        // key, and ending that session would revoke the device. `x_pubkey` is
+        // vouched for by the same connection.
+        if let Some(ReqKind::AuthenticateUser(login)) = &request.request
+            && login.ed_pubkey != peer_key
+        {
+            tracing::warn!(
+                key = ?peer_key,
+                %peer_addr,
+                "drop: login naming a session key this connection did not prove"
+            );
+            send_response(
+                &mut responses,
+                RespKind::Error(ErrorResponse {
+                    message: "sign in over a connection that presents the session key itself; \
+                              this one was opened with a different key"
                         .into(),
                 }),
             )
@@ -2717,7 +2743,10 @@ mod tests {
 
         let login = || {
             encode_request(Request::AuthenticateUser(
-                wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest::default(),
+                wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest {
+                    ed_pubkey: vec![2u8; 32],
+                    ..Default::default()
+                },
             ))
         };
 
@@ -2841,7 +2870,10 @@ mod tests {
         for request in [
             encode_request(Request::SubmitCsr(SubmitCsrRequest::default())),
             encode_request(Request::AuthenticateUser(
-                wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest::default(),
+                wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest {
+                    ed_pubkey: vec![2u8; 32],
+                    ..Default::default()
+                },
             )),
         ] {
             client.send(request).await.unwrap();
@@ -2895,7 +2927,10 @@ mod tests {
         for n in 0..(LOGIN_BURST as u32 + 5) {
             client
                 .send(encode_request(Request::AuthenticateUser(
-                    wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest::default(),
+                    wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest {
+                        ed_pubkey: admin_kp.ed_pubkey().to_vec(),
+                        ..Default::default()
+                    },
                 )))
                 .await
                 .unwrap();
@@ -5034,6 +5069,55 @@ mod tests {
             let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
             assert_eq!(
                 matches!(&resp.response, Some(Response::Error(e)) if e.message.contains("certificate authority")),
+                refused,
+                "{resp:?}"
+            );
+        }
+
+        drop(client);
+        let _ = server.await;
+    }
+
+    /// A login names its session key in the request, and the handshake proved
+    /// which key this client holds. When the two differ the login is refused
+    /// before the authority sees it, whatever the authority has on file: the
+    /// stand-in here would answer anything that reached it with `Empty`.
+    #[tokio::test]
+    async fn a_login_naming_a_key_the_client_did_not_prove_is_refused() {
+        let ctx = AuthContext {
+            own_key: Some([1u8; 32]), // un-enrolled ⇒ every other key is GrantedEnrollment
+            anchor: None,
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        let (mut client, server) = spawn_authenticated_server([2u8; 32], ctx);
+        client
+            .send(encode_request(Request::Authenticate(AuthenticateRequest {
+                cert: Vec::new(),
+            })))
+            .await
+            .unwrap();
+        let _ack = client.next().await.unwrap().unwrap();
+
+        for (ed_pubkey, refused) in [
+            (vec![3; 32], true),
+            (vec![2; 31], true),
+            (Vec::new(), true),
+            (vec![2; 32], false),
+        ] {
+            client
+                .send(encode_request(Request::AuthenticateUser(
+                    wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest {
+                        ed_pubkey,
+                        ..Default::default()
+                    },
+                )))
+                .await
+                .unwrap();
+            let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
+            assert_eq!(
+                matches!(&resp.response, Some(Response::Error(e)) if e.message.contains("session key")),
                 refused,
                 "{resp:?}"
             );

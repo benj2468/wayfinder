@@ -22,6 +22,7 @@ use wayfinder::batman::wire::BatmanPacketType;
 use wayfinder::wayfinder_auth::Clocked;
 use wayfinder_auth::Authority;
 use wayfinder_auth::Keypair;
+use wayfinder_auth::SessionEntropy;
 
 /// The member seeded `seed`, and its address.
 fn member(authority: &Authority, seed: u8) -> (OgmAuth, Mac) {
@@ -30,6 +31,7 @@ fn member(authority: &Authority, seed: u8) -> (OgmAuth, Mac) {
     let cert = authority.issue_cert(mac, kp.ed_pubkey(), kp.x_pubkey(), 0, u64::MAX);
     let mut auth = OgmAuth::new(kp, cert, authority.trust_anchor());
     auth.set_time(Duration::from_secs(100), Clocked::At(100));
+    auth.seed_session(SessionEntropy::from_random_bytes([seed; 32]));
     (auth, mac)
 }
 
@@ -60,6 +62,12 @@ fuzz_target!(|data: &[u8]| {
 
     let answered = a.answer_challenge(b_mac, data).is_some();
     assert_eq!(answered, data.len() == CHALLENGE_NONCE_LEN);
+
+    // A first answer only starts the neighbour's delivery count, so it is the
+    // second that can be credited (design 36 §4.4).
+    let nonce = b.issue_challenge(a_mac).expect("a is admitted");
+    let first = a.answer_challenge(b_mac, &nonce).expect("b is admitted");
+    assert!(!b.verify_challenge_response(a_mac, &first));
 
     let nonce = b.issue_challenge(a_mac).expect("a is admitted");
     let genuine = a.answer_challenge(b_mac, &nonce).expect("b is admitted");

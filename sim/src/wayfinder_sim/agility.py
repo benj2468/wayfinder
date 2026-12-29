@@ -22,8 +22,10 @@ alarm about the same moment.
 neighbour, visits the channels around the last one that worked, and one from
 the rest of the plan each time round, starting each round with that last one.
 On each it first asks (`probe`) and listens; only if it is jammed out and still
-hears nothing does it repeat the announcement. It settles wherever it hears
-anyone.
+hears nothing does it repeat the announcement. It settles where somebody answers,
+but beside another searcher only on that last channel. Two that settled together
+anywhere else would be a second mesh, and neither would go on looking for the
+first (wf-7bj6).
 
 **Being sure.** A channel comes round every `N` epochs, so finding the mesh on
 some far channel says where it is but not how often it has moved. Such a radio
@@ -38,8 +40,7 @@ radio that is searching or not `sure` follows nothing but an answer to its own
 last question, within `answer_s`. Hearing anything else worth following, it
 asks. A settled radio that is `sure` needs none of this: it only ever goes
 forward. Nor does any other `ChannelState` count as hearing its sender, or a
-jammer could play recordings to hold off the alarm. Hearing anybody ends a
-search, but if nobody there answers within `settle_s` it goes on.
+jammer could play recordings to hold off the alarm.
 
 **Scouting.** A radio that has moved and is missing neighbours it was hearing
 when it left makes short trips to other channels, nearest first, to ask for
@@ -123,17 +124,19 @@ class ChannelState:
     behind it follows; one ahead of it answers with its own. `probe` asks for
     an answer from a receiver at the same epoch too. `sure` is whether the
     sender knows the mesh's epoch. A searcher asking on some channel does not,
-    and nobody who does know follows it. `nonce` is drawn at random in a
+    and nobody who does know follows it. `searching` is whether the sender is only
+    passing through this channel in a search. `nonce` is drawn at random in a
     `probe`, repeated in the answer to it, and 0 in anything else."""
 
     epoch: int
     probe: bool = False
     sure: bool = True
     nonce: int = 0
+    searching: bool = False
 
     def encode(self) -> bytes:
         """Its bytes on the wire, with the group and signature zeroed."""
-        flags = int(self.probe) | int(self.sure) << 1
+        flags = int(self.probe) | int(self.sure) << 1 | int(self.searching) << 2
         head = bytes((_STATE_TYPE, _STATE_VERSION, flags, 0))
         head += self.epoch.to_bytes(4, "big") + self.nonce.to_bytes(8, "big")
         return head.ljust(_STATE_LEN, b"\0")
@@ -148,6 +151,7 @@ class ChannelState:
             probe=bool(body[2] & 1),
             sure=bool(body[2] & 2),
             nonce=int.from_bytes(body[8:16], "big"),
+            searching=bool(body[2] & 4),
         )
 
 
@@ -309,6 +313,11 @@ class ChannelAgent:
     def heard(self, now_s: float, src: Hashable) -> None:
         """A frame that is neighbour `src`'s own and current, on the channel
         the radio is on. Not a `ChannelState`: those are for `heard_state`."""
+        if self.phase is Phase.SEARCHING and self.policy.announce:
+            return  # it may be a searcher's too; the question asked here tells
+        self._found(now_s, src)
+
+    def _found(self, now_s: float, src: Hashable) -> None:
         if self.phase is Phase.SCOUTING:
             return  # not a neighbour on our own channel
         if self.phase is Phase.SEARCHING:
@@ -331,8 +340,15 @@ class ChannelAgent:
             and state.nonce == self._question
             and now_s - self._question_s <= self.policy.answer_s
         )
+        if (
+            answered
+            and state.searching
+            and self.phase is Phase.SEARCHING
+            and (self.epoch - self._base) % len(self.plan)
+        ):
+            return  # both would stop looking for the mesh
         if answered:
-            self.heard(now_s, src)
+            self._found(now_s, src)
         current = self._target if self.phase is Phase.LEAVING else self.epoch
         same_channel = (state.epoch - self.epoch) % len(self.plan) == 0
         lost = not self._told
@@ -391,9 +407,12 @@ class ChannelAgent:
             and now_s >= self._reply_s
         ):
             to = self._target if self.phase is Phase.LEAVING else self.epoch
-            sure = self.sure and self.phase is not Phase.SEARCHING
+            searching = self.phase is Phase.SEARCHING
+            answer = ChannelState(
+                to, sure=self.sure and not searching, searching=searching
+            )
             for nonce in self._askers:
-                out.append(Send(ChannelState(to, sure=sure, nonce=nonce)))
+                out.append(Send(dataclasses.replace(answer, nonce=nonce)))
             self._no_reply()
             self._replied_s = now_s
         self.sent += sum(isinstance(a, Send) for a in out)

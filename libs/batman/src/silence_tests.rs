@@ -48,6 +48,7 @@ fn path(via: u8, tq: u8, seqno: u32, heard_ms: u32, interval_ms: u32) -> Neighbo
     NeighborStats {
         neighbor_ident: mac(via),
         last_tq: tq,
+        last_ttl: 0,
         last_seqno: seqno,
         last_heard: Millis::from_duration(at(heard_ms)),
         interval_estimate_ms: interval_ms,
@@ -69,10 +70,13 @@ fn add_route(engine: &mut BatmanEngine<8>, dest: u8, paths: &[NeighborStats]) {
         best_next_hop: None,
         max_tq: 0,
         advertised_tq: None,
+        advertised_ttl: 0,
+        withheld: 0,
         last_seqno: paths[0].last_seqno,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),
         last_echoed: 0,
+        idle_rounds: crate::NEVER_USED,
     };
     engine.originator_table.insert(mac(dest), record).unwrap();
 }
@@ -369,4 +373,14 @@ fn a_multicast_destination_that_leads_back_leaves_the_list() {
         "5 is reachable only through the sender"
     );
     assert_eq!(engine.mcast_unroutable_dests, before + 1);
+}
+
+/// Our own frame heard back (a repeater, or a forged source) carries no path:
+/// a next hop that is this node leads nowhere.
+#[test]
+fn an_ogm_from_our_own_address_is_not_a_path() {
+    let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(ME)));
+    feed_ogm(&mut engine, ME, 1, Duration::ZERO);
+    assert!(!engine.originator_table.contains_key(&mac(DEST)));
+    assert_eq!(engine.next_hop(Duration::ZERO, mac(DEST)), None);
 }
