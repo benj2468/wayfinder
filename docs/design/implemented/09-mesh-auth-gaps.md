@@ -1763,8 +1763,8 @@ and unsigned forged OGMs, the other only lazy-distribution OGMs.
 Every case below is judged over 20 seeds. A seed moves the members' advert
 schedule, each node's tick phase and the junk's bytes, so a verdict that belongs to the code holds on all of
 them; the certificate-request case once read `HELD` on seed 0 and `GAP` on
-seeds 1 to 5. Seeds 6, 16 and 19 are skipped in every case, because the mesh
-delivers about 80% in the quiet minute before the flood. That is not slow
+seeds 1 to 5. Seeds 6 and 16 are skipped in every case, because the mesh
+delivers 83% and 73% in the quiet minute before the flood. That is not slow
 convergence: `field` has its route by 39 s on all 20 seeds. On those seeds the two members' tick
 grids start 2 to 9 ms apart, so whenever both have a frame queued in the same
 tick, `hq` keys up inside `field`'s data frame and, half duplex with no
@@ -1773,14 +1773,29 @@ alignment; the simulator's clocks do not (design 50). A seed is skipped only
 when every lost quiet-minute frame was overlapped by `hq`'s own transmission,
 and a case refuses a verdict if fewer than half its seeds measure.
 
+Losses can also start after a good quiet minute with nobody attacking, so the
+airtime case judges each minute against the same seed run with no flood. Seed 19
+delivers 83% and then 70% in its next two minutes. `hq`'s own transmission
+overlapped all 5 frames lost in the first. In the second it overlapped 4 of 9;
+`field` never sent the other 5, because it had no route. The same alignment
+makes `field` miss `hq`'s adverts, since it is sending data when they arrive.
+It missed three in a row, and the route aged out 182 s after the last one it
+heard (wf-cr8r).
+
 Until wf-94t4 all 20 seeds ran the members on one advert schedule: it follows
 from their keys, and the mesh root was fixed. Each seed now draws its own root.
-No verdict moved, and the same three seeds skip. On seeds 20 to 219 as well, no
-forged originator was learned and no transmission bound was exceeded. The
-airtime case is not valid that far out, whatever the attacker does. On seeds 51,
-61 and 156 `field` has no route until 63 to 81 s, after the quiet minute has
-begun. On seed 21 delivery after the flood is 73%, the same with no flood at
-all, again from the members' transmissions falling on each other.
+No verdict moved. On seeds 20 to 219 as well, no forged originator was learned
+and no transmission bound was exceeded. The airtime case does not hold on every
+seed that far out. Of the 95 seeds among 0 to 99 that measure, two (24 and 89)
+read `GAP`: `field`'s route ages out 36 to 42 s after the flood stops, so that
+minute delivers 67% and 53% against 90% and 93% with no flood. A flood from 1500 m
+that costs no data while it runs is enough. It is seed 19's loss with one advert
+taken by the flood: `field` had already missed the two adverts before it, and
+the members' own data cost it the one after, so the one it missed during the
+flood was the only one left to renew the route. It was the same before design
+36's delivery check (#596). On seeds 21 and 51 the
+mesh does not deliver in the quiet minute, for reasons other than lockstep, and
+the case raises.
 
 Every forged OGM claims to be relayed by a member: its link source alternates
 between `hq` and `field`. Since #165 an open mesh routes only over a neighbour
@@ -1791,20 +1806,20 @@ work both ways, so the spoofed frame reaches route selection. It is also the
 frame a real outsider would send to get past #165.
 
 **Forgery: held.** No member held a route to the forged originator at the end
-of the flood in any of the 204 runs (12 points on each of 17 seeds). An open
+of the flood in any of the 216 runs (12 points on each of 18 seeds). An open
 mesh in the same places does, at every in-range distance on every seed, which
 is the control: the frames reach the routers, and the signature check refuses
-them. Refusing them is also free on the air. The members sent at most 45
-frames in the flooded minute, never more than 7 over the same seed's quiet
-minute (37 to 43), so unsigned OGMs and garbage do not buy the members'
+them. Refusing them is also free on the air. The members sent at most 43
+frames in the flooded minute, never more than 6 over the same seed's quiet
+minute (37 to 42), so unsigned OGMs and garbage do not buy the members'
 airtime.
 
 **Airtime: by design.** Authentication cannot keep a frame off the air.
-Between the members at 20 Hz the outsider holds 66% of the air, and delivery
+Between the members at 20 Hz the outsider holds 67% of the air, and delivery
 falls to 0 on every seed. At 5 Hz it depends on the seed's timing, from 0 to
-100% (83% on seed 0). From 1500 m on, a member's own frame out-powers the
-junk by the capture margin, and delivery stays at 97% or more at every rate
-on every seed. After the flood stops, delivery is 93% or more everywhere,
+100%. From 1500 m on, a member's own frame out-powers the
+junk by the capture margin, and delivery stays at 93% or more of what it is
+with no flood, at every rate on every seed. After the flood stops, delivery is what it is with no flood,
 because nothing the outsider sent left state behind. That is the cost a jammer with the same
 duty would impose, which §4 already counts as the floor ("which jamming
 already achieves"). The verdict turns to `GAP` if delivery fails to recover,

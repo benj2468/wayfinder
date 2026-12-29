@@ -15,6 +15,14 @@ const LIST_FULL: u16 = 1 << 15;
 /// dropped.
 const SILENT_INTERVALS: u32 = 5;
 
+/// How many offers are followed by a wait of one `i_max`. From the next on,
+/// each wait is twice the one before.
+///
+/// An offer that was lost looks the same as one that did not help. On a busy
+/// LoRa channel about half are lost, and doubling from the first left 2% of
+/// jammed nodes without a revocation for ten minutes (wf-rwt8).
+const SHORT_WAITS: u8 = 6;
+
 /// The longest wait between two offers to a neighbour that still differs, in
 /// seconds. As long an agreement starts its waits again from one `i_max`.
 const LONGEST_WAIT_SECS: u32 = 3600;
@@ -33,7 +41,8 @@ const REPORT_AFTER_SECS: u32 = 600;
 const REPAIR_SHARE: u32 = 8;
 
 /// How many OGMs with records for a repair a link may send ahead of
-/// [`REPAIR_SHARE`]. An honest neighbour's own waits rarely reach this.
+/// [`REPAIR_SHARE`]. An honest neighbour's own waits reach this only where one
+/// offer takes three OGMs or more, and then its later offers wait for the share.
 const REPAIR_BURST: u32 = 16;
 
 /// What a direct neighbour's last hash said, on one link.
@@ -348,11 +357,11 @@ impl<const N: usize> HashRows<N> {
         {
             let wait = link
                 .i_max
-                .checked_shl(row.offers.into())
+                .checked_shl((row.offers + 1).saturating_sub(SHORT_WAITS).into())
                 .map_or(LONGEST_WAIT_SECS, |w| w.min(LONGEST_WAIT_SECS));
             row.next_offer = now.saturating_add(wait);
             // Past this many doublings every wait is the longest one.
-            row.offers = (row.offers + 1).min(12);
+            row.offers = (row.offers + 1).min(SHORT_WAITS + 12);
             if held == 0 {
                 continue;
             }
@@ -757,11 +766,12 @@ mod tests {
     }
 
     /// A neighbour that still differs once nothing is new gets the whole set at
-    /// growing intervals, never faster than one `i_max`, up to one an hour.
+    /// intervals of one `i_max` first, since an offer may be lost, then growing
+    /// ones, up to one an hour.
     ///
     /// On the rows alone, since signing an OGM for each step is slow.
     #[test]
-    fn repair_backs_off_from_one_i_max_to_an_hour() {
+    fn repair_repeats_every_i_max_then_backs_off_to_an_hour() {
         let mut rows = HashRows::<4>::new();
         let mut offers = Vec::new();
         for (seqno, now) in (100..30_000).step_by(10).enumerate() {
@@ -783,9 +793,10 @@ mod tests {
         }
         assert_eq!(offers[0], 100, "the first offer does not wait");
         let gaps: Vec<_> = offers.windows(2).map(|w| w[1] - w[0]).collect();
-        assert_eq!(gaps[..8], [20, 40, 80, 160, 320, 640, 1280, 2560]);
-        assert!(gaps[8..].iter().all(|&gap| gap == 3600), "{gaps:?}");
-        assert!(gaps.len() > 10);
+        assert_eq!(gaps[..6], [20; 6]);
+        assert_eq!(gaps[6..13], [40, 80, 160, 320, 640, 1280, 2560]);
+        assert!(gaps[13..].iter().all(|&gap| gap == 3600), "{gaps:?}");
+        assert!(gaps.len() > 15);
     }
 
     /// The case of #296: a node that heard nothing while the record was new.
@@ -890,8 +901,8 @@ mod tests {
             says(&mut a, 3, 0, i + 2, what);
             sent += carried(&mut a).len();
         }
-        // At 0, 20, 60 and 140 s of the 200.
-        assert_eq!(sent, 4);
+        // At 0, 20, 40, 60, 80, 100, 120 and 160 s of the 200.
+        assert_eq!(sent, 8);
     }
 
     #[test]
