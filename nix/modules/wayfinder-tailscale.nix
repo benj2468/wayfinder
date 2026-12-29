@@ -76,12 +76,14 @@ in
       trustedInterfaces = [ "tailscale0" ];
     };
 
-    # The mesh node's UDP links may name a tunnel address that does not exist
+    # A mesh node's UDP links may name a tunnel address that does not exist
     # until the tunnel is up. Ordering keeps a restart from failing to bind on
     # a race that resolves itself a second later.
-    systemd.services.wayfinder = lib.mkIf config.services.wayfinder.enable {
-      after = [ "tailscaled.service" ];
-      wants = [ "tailscaled.service" ];
-    };
+    systemd.services = lib.mkIf config.services.wayfinder.enable (
+      lib.mapAttrs (_: _: {
+        after = [ "tailscaled.service" ];
+        wants = [ "tailscaled.service" ];
+      }) config.services.wayfinder.nodes
+    );
   };
 }

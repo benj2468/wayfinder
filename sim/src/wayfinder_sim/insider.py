@@ -11,7 +11,9 @@ of data and signs the result for the next hop with the radio's own key.
 
 The filter reads only the BATMAN packet-type byte. It therefore cannot tell a
 frame the node relays from one it originated: a node dropping data drops its
-own data too, or sends it late. A wormhole is not modelled here.
+own data too, or sends it late. `ReportDropper` reads further, into the clear
+header of tracked data and delivery reports, but not who sent the frame last
+either. A wormhole is not modelled here.
 """
 
 from __future__ import annotations
@@ -35,6 +37,16 @@ DATA_PACKET_TYPES = frozenset(
 """The packet types carrying application payloads. Everything else (adverts,
 heartbeats, next-hop proofs, delivery reports, certificate and probe traffic)
 is control."""
+
+TRACKED_PACKET_TYPES = frozenset(
+    {forge.PACKET_UNICAST_TRACKED, forge.PACKET_UNICAST_TRACKED_OPEN}
+)
+"""Data whose arrival the destination reports back (design 46)."""
+
+REPORT_PACKET_TYPES = frozenset(
+    {forge.PACKET_DELIVERY_REPORT, forge.PACKET_DELIVERY_REPORT_OPEN}
+)
+"""The reports it sends."""
 
 
 _DATA_HEADER_LEN = {
@@ -164,6 +176,74 @@ class Insider:
             return None
         payload = b"" if self.junk == "strip" else bytes(len(body) - header_len)
         return body[:header_len] + payload
+
+
+REPORT_COVERS = 64
+"""How many frames one delivery report speaks for: the highest number that
+arrived and the 63 before it."""
+
+SAME_RUN_GAP = 8
+"""How far apart two frames of a flow may be numbered and still count as
+carried in a row: frames lost before they reach the radio leave gaps."""
+
+
+@dataclasses.dataclass(frozen=True)
+class ReportDropper(Insider):
+    """Design 46 §4.2's insider on the reports' way back. It drops a flow's
+    delivery reports unless it carries that flow itself, so every other next
+    hop reads as losing data and it reads as good. It relays the data it is
+    given, less `drop_fraction` of it.
+
+    A flow is known by its (source, destination), read from the clear header.
+    "Carries" means that a report still covers a frame it was given to relay,
+    `REPORT_COVERS` back from the report's newest."""
+
+    drop_types: frozenset[int] | None = DATA_PACKET_TYPES
+    drop_fraction: float = 0.0
+
+    wait_frames: int = 1
+    """How many frames of a flow in a row it must have been given before it
+    passes that flow's reports. A report also confirms frames that went another
+    way and are not judged yet. Waiting lets those time out as lost first."""
+
+    by_number: bool = False
+    """Drop tracked data by its frame number, the first `drop_fraction` of each
+    8, instead of by chance. The source folds its verdicts 8 at a time (design
+    46 §3.4), so a share of up to half never reaches its alarm without other
+    losses. Data that carries no number is still dropped by chance."""
+
+    _carried: dict[bytes, tuple[int, int]] = dataclasses.field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    """By source and destination, the newest frame number given to it and how
+    many it was given in a row. `Simulation.misbehave` starts each radio with
+    its own."""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.wait_frames < 1:
+            raise ValueError(f"wait_frames={self.wait_frames} is less than one frame")
+        if self.by_number and not (self.drop_fraction * 8).is_integer():
+            raise ValueError(f"drop_fraction={self.drop_fraction} is not n / 8")
+
+    def drops(self, frame: bytes, rng: Random) -> bool:
+        header = frame[forge.LINK_HEADER_LEN :]
+        # Type, version, TTL, dest(6), orig(6), epoch(4), then the number: the
+        # same in tracked data and in reports, signed or open.
+        dest, orig = header[3:9], header[9:15]
+        number = int.from_bytes(header[19:23], "big")
+        if len(header) >= 23 and _is_one_of(frame, REPORT_PACKET_TYPES):
+            newest, run = self._carried.get(dest + orig, (0, 0))
+            return run < self.wait_frames or number - newest >= REPORT_COVERS
+        if len(header) >= 23 and _is_one_of(frame, TRACKED_PACKET_TYPES):
+            newest, run = self._carried.get(orig + dest, (number, 0))
+            if run == 0 or abs(number - newest) > SAME_RUN_GAP:
+                self._carried[orig + dest] = (number, 1)
+            elif number > newest:
+                self._carried[orig + dest] = (number, run + 1)
+            if self.by_number:
+                return number % 8 < self.drop_fraction * 8
+        return super().drops(frame, rng)
 
 
 def _is_one_of(frame: bytes, packet_types: frozenset[int] | None) -> bool:
