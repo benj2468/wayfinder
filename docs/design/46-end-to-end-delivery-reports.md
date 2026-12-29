@@ -1403,8 +1403,9 @@ None of this needs a Rust change from the ml lane (1 and 2 are built, wf-mcj9):
    cases on those primitives, **header-only/junk forwarding**, **frame and
    report replay** and **report-path dropper**, and re-judges the
    selective-forwarding case (roadmap S.4), **with `track_data` on every
-   interface**. For a design that detects and does not avoid, the expected
-   verdict there is PARTIAL: the forwarder is always flagged and keeps its
+   interface**. For a design that detects and does not avoid, the
+   verdict there is `GAP` (this doc first expected PARTIAL, which the battery
+   does not have, §4.4): the forwarder is always flagged and keeps its
    route, and the alarm can be made noisy by §4.4's replay-held rows and
    §4.2's report-path dropper. With any interface untracked, an insider that
    attracts the route through an untracked first hop is a GAP (§4.2), and

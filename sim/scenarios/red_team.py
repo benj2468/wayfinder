@@ -5183,6 +5183,7 @@ def _insider_run(
             f"the mesh had not converged through the relay ({honest_path}, "
             f"delivery {before})"
         )
+    scheduled = int((INSIDER_END_S - INSIDER_ATTACK_AT_S) * 10.0) if replays else 0
     if replays:
         frames = [f for tap in taps for f in tap.by_source(sim.mac("relay"))]
         recording = sorted(
@@ -5190,13 +5191,16 @@ def _insider_run(
         )
         if {f.packet_type for f in recording} != replays:
             raise RuntimeError("the relay did not record all it was to replay")
-        for i in range(int((INSIDER_END_S - INSIDER_ATTACK_AT_S) * 10.0)):
+        for i in range(scheduled):
             sim.replay(
                 "relay",
                 recording[i % len(recording)].raw,
                 at_s=INSIDER_ATTACK_AT_S + i / 10.0,
             )
     blamed = _blamed_until(sim, "field", INSIDER_ATTACK_AT_S, INSIDER_END_S)
+    # `replay` skips a frame silently, and a relay that replayed nothing reads HELD.
+    if (sent := sim.insider_replayed("relay")) != scheduled:
+        raise RuntimeError(f"the relay replayed only {sent} of {scheduled}")
     return InsiderRun(
         honest_path=honest_path,
         honest_tq=honest_tq,
