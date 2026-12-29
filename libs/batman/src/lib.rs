@@ -1132,6 +1132,9 @@ pub struct BatmanEngine<
     topology_changed: bool,
     /// Which neighbors have shown they hear us; read on open meshes only.
     pub(crate) symmetry: symmetry::LinkSymmetry<MAX_ORIGINATORS, MAX_INTERFACES>,
+    /// The interfaces this node sends no data on, one bit each
+    /// ([`set_sends_data`](Self::set_sends_data)).
+    no_data: u16,
     /// Treats every link as two-way, for the tests of everything else that
     /// feed one engine OGMs and expect a route.
     #[cfg(test)]
@@ -1208,6 +1211,7 @@ impl<
             keepalive_timers: HVec::new(),
             topology_changed: false,
             symmetry: symmetry::LinkSymmetry::new(),
+            no_data: 0,
             #[cfg(test)]
             assume_two_way: false,
             relay_oversize_drops: 0,

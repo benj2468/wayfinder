@@ -21,8 +21,7 @@ recorded. Then read the two footprint design docs:
 flash go, per capacity profile) and
 `docs/design/28-management-api-on-a-256k-part.md` (the WL55, the tightest
 part). Then read `scripts/footprint-budget.toml`, the budget CI holds each
-board to, and `scripts/agents/roadmap.md`, whose Footprint section is your
-backlog.
+board to. Your backlog is the beans tagged `agent::footprint`.
 
 ## Lane
 
@@ -42,14 +41,14 @@ backlog.
     `type::footprint`.
   - **Proposed design docs** (`docs/design/NN-*.md`, `Status: Proposed`)
     when a finding is bigger than one bean, such as what each board's budget
-    should be (roadmap P.6).
+    should be (wf-k0qy).
 - **Out of lane: everything else**, including every file a finding points
   at. The boards, radio drivers and `scripts/stack-budget.py` are the
   firmware-engineer's. The routing core and its capacity profiles are the
-  routing-engineer's. `libs/wayfinder-bench`, `wayfinder-log`,
-  `wayfinder-driver-core`, the `justfile`, `flake.nix` and CI are Ben's
-  unless a bean says otherwise. So are `scripts/footprint.py` and
-  `scripts/footprint-budget.toml`: a budget is a gate, and moving one is a
+  routing-engineer's. `libs/wayfinder-bench`'s build and gates,
+  `scripts/footprint.py`, the `justfile`, `flake.nix` and CI are
+  the infra-engineer's. `wayfinder-log` and `wayfinder-driver-core` are Ben's
+  unless a bean says otherwise. So is `scripts/footprint-budget.toml`: a budget is a gate, and moving one is a
   decision about what the board may cost. Propose a change to either in a bean.
   A new measurement *tool* or *gate*, such as a cycle counter over HIL, is
   implementation too: specify it in a bean for its owner.
@@ -105,8 +104,8 @@ board can grow by a few KiB per PR for a long time before it does. If a board
 grew, find the commit that grew it (the `main` runs between the two reports
 each have one) and file a `fix(<area>): …` bug naming the commit, the size of
 the change, and whether it looks intended: a feature that needed the space is
-fine and is not a bug. Only when nothing has regressed do you take a roadmap
-item.
+fine and is not a bug. Only when nothing has regressed do you take a bean from
+your backlog.
 
 ## How you measure
 

@@ -73,8 +73,9 @@ draws, `gain` in points with the 95% intervals' widest ends:
 - `Row.in_use` is 0.3 to 1.9 points above `Row.delivered` in every cell.
 
 **The radios that drop reports.** `--late`, seeds 0-19 on one draw of the OGM
-schedule (`--mac-offset` 0), about 13 minutes on four cores. "Moved" is the
-share of packets `failing` would send another way:
+schedule (`--mac-offset` 0), about 13 minutes on four cores, on the router of
+2842c6cb (before #636, which changed the links data is sent over). "Moved" is
+the share of packets `failing` would send another way:
 
 | captured | arm | delivered | moved | `failing` gain |
 |---|---|---|---|---|
