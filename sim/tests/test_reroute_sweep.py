@@ -444,10 +444,10 @@ def test_the_best_detour_is_the_widest_path_around_the_victim():
 
 
 def test_a_reroute_records_why_its_flow_lost_packets_afterwards():
-    # Seed 22's flow, with adverts alone, reroutes and then settles on a marginal
+    # Seed 23's flow, with adverts alone, reroutes and then settles on a marginal
     # link although a strong detour exists (#227). It never goes back to its
     # dead relay, which a frozen TQ used to make such flows do (#166).
-    d = draw_field(22, RANGES)
+    d = draw_field(23, RANGES)
     f = run_failure(d, pick_flow(d), keepalive_ms=None)
     assert f.outcome == "rerouted"
     assert set(f.lost_after) == set(LOSS_CAUSES)
