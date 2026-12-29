@@ -34,7 +34,7 @@ from random import Random
 
 import wayfinder_py as wf
 
-from .channel import ChannelSample
+from .channel import ChannelSample, average_over_noise
 from .mobility import Vec3
 
 __all__ = ["SOUND_SPEED_M_S", "AcousticChannel", "absorption_db_per_km"]
@@ -109,9 +109,12 @@ class AcousticChannel:
         return 1.0 / (1.0 + math.exp(min(exponent, 700.0)))
 
     def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
-        """Delivery at the mean SNR, `change_db` added (`channel.Averaging`)."""
-        return self.delivery_probability(
-            self.mean_snr_db(tx.distance_to(rx)) + change_db
+        """Delivery around the mean SNR, `change_db` added, with the per-frame
+        noise averaged over (`channel.Averaging`)."""
+        return average_over_noise(
+            self.delivery_probability,
+            self.mean_snr_db(tx.distance_to(rx)) + change_db,
+            self.noise_sigma_db,
         )
 
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:

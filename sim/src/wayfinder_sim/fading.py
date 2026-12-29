@@ -28,7 +28,12 @@ from statistics import NormalDist, fmean
 
 import wayfinder_py as wf
 
-from .channel import SPEED_OF_LIGHT_M_S, ChannelSample, FreeSpacePathLoss
+from .channel import (
+    SPEED_OF_LIGHT_M_S,
+    ChannelSample,
+    FreeSpacePathLoss,
+    average_over_noise,
+)
 from .mobility import Vec3
 
 __all__ = [
@@ -251,10 +256,20 @@ class Faded:
 
     def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
         """The share of many frames this path delivers: its shadowing kept,
-        multipath averaged over, and `base`'s per-frame noise left out. What a
+        multipath and `base`'s per-frame noise averaged over. What a
         planner with a map would use, where `evaluate` answers for one frame.
         `change_db` comes off every fade alike: a ridge in front of the radio
         (`channel.Averaging`)."""
+        return self._average(tx, rx, change_db, self.base.noise_sigma_db)
+
+    def noiseless_delivery(self, tx: Vec3, rx: Vec3) -> float:
+        """`average_delivery` with `base`'s per-frame noise left out: the map
+        `randomise.draw_field` checks a field is connected on."""
+        return self._average(tx, rx, 0.0, 0.0)
+
+    def _average(
+        self, tx: Vec3, rx: Vec3, change_db: float, noise_sigma_db: float
+    ) -> float:
         distance_m = tx.distance_to(rx)
         if self.max_range_m is not None and distance_m > self.max_range_m:
             return 0.0
@@ -262,7 +277,10 @@ class Faded:
             self.base.mean_rssi_dbm(distance_m) + self.shadow_db(tx, rx) + change_db
         )
         fades = _fade_quantiles_db(self.fading.rician_k_db)
-        return sum(self.delivery_probability(mean_dbm + f) for f in fades) / len(fades)
+        return sum(
+            average_over_noise(self.delivery_probability, mean_dbm + f, noise_sigma_db)
+            for f in fades
+        ) / len(fades)
 
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         sample = self.base.evaluate(tx, rx, t_s, rng)

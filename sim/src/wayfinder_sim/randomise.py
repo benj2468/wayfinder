@@ -350,12 +350,19 @@ class FieldDraw:
 
     def delivery_at(self, a: str, b: str, t_s: float) -> float:
         """The noiseless delivery probability of the link between radios `a`
-        and `b` at `t_s`: what a planner with a map would expect of it, with
-        the per-frame noise left out. On a faded field that is
-        `Faded.average_delivery`: its shadows count and its echoes are averaged
-        over."""
+        and `b` at `t_s`: with the per-frame noise left out, which is the map
+        the field was drawn to be connected on. On a faded field its shadows
+        count and its echoes are averaged over. For the share of frames that
+        arrive, ask `average_delivery`."""
         pos = self._positions(t_s)
         return _delivery(pos[a], pos[b], self.radio)
+
+    def average_delivery(self, a: str, b: str, t_s: float) -> float:
+        """The share of frames the link between radios `a` and `b` delivers
+        with both where they stand at `t_s`, per-frame noise included
+        (`Simulation.average_delivery`, before there is a simulation)."""
+        pos = self._positions(t_s)
+        return self.radio.average_delivery(pos[a], pos[b])
 
     def reaches(
         self,
@@ -722,7 +729,7 @@ def _delivery(a: Vec3, b: Vec3, radio: FreeSpacePathLoss | Faded) -> float:
     """A link's noiseless delivery probability: at its mean RSSI, or averaged
     over its multipath if it has any."""
     if isinstance(radio, Faded):
-        return radio.average_delivery(a, b)
+        return radio.noiseless_delivery(a, b)
     return radio.delivery_probability(radio.mean_rssi_dbm(a.distance_to(b)))
 
 

@@ -79,7 +79,7 @@ Many flows are `unhealthy`: 9-15 of 39 deliver under 90% before anything
 fails (12-13 with adverts alone), although the picked route's weakest
 noiseless link is about 0.95 or better on 37 of them (seed 28: 0.92; seed 1:
 0.49 to 0.69). Noiseless is the catch: the channel's per-frame noise takes a link
-at 0.96 down to about 0.8 at its worst (`frame_delivery`). Each run traces every
+at 0.96 down to about 0.8 at its worst (`FieldDraw.average_delivery`). Each run traces every
 packet (`Flow.fate`) and charges each one lost in that window to one of
 `LOSS_CAUSES` (`Failure.lost_before`). With adverts alone, the 160-192 packets
 lost went: 100-119 to fading on strong links, 55-77 on marginal links (under
@@ -128,7 +128,6 @@ from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import Protocol
 
 import wayfinder_py as wf
-from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.randomise import (
     CONNECTED_DELIVERY,
     FieldDraw,
@@ -264,25 +263,6 @@ def loss_causes(
     return counts
 
 
-_JITTER_Z = tuple(statistics.NormalDist().inv_cdf((i + 0.5) / 40) for i in range(40))
-"""Forty equally likely per-frame deviations, in standard deviations."""
-
-
-def frame_delivery(draw: FieldDraw, a: str, b: str, t_s: float) -> float:
-    """The share of frames the link between `a` and `b` delivers at `t_s`,
-    with the channel's per-frame noise averaged over. `FieldDraw.delivery_at`
-    leaves that noise out, so on a sharp waterfall it reads a good link too
-    high."""
-    radio = draw.radio
-    assert isinstance(radio, FreeSpacePathLoss), "RANGES draws no fading"
-    at_a, at_b = (draw.mobilities[draw.names.index(n)].position(t_s) for n in (a, b))
-    mean_dbm = radio.mean_rssi_dbm(at_a.distance_to(at_b))
-    return statistics.fmean(
-        radio.delivery_probability(mean_dbm + z * radio.noise_sigma_db)
-        for z in _JITTER_Z
-    )
-
-
 def route_delivery(
     draw: FieldDraw, path: Sequence[str] | None, t_s: float, *, dead: str
 ) -> float:
@@ -292,7 +272,7 @@ def route_delivery(
     if path is None or dead in path:
         return 0.0
     return math.prod(
-        frame_delivery(draw, a, b, t_s) for a, b in itertools.pairwise(path)
+        draw.average_delivery(a, b, t_s) for a, b in itertools.pairwise(path)
     )
 
 
@@ -323,7 +303,7 @@ def attainable_delivery(
 ) -> float:
     """What a flow from `src` to `dst` would deliver from `start_s` to `END_S`
     if it always took the best route through any radios but `without`: the mean
-    of `best_route_delivery` over `frame_delivery`, read every
+    of `best_route_delivery` over `FieldDraw.average_delivery`, read every
     `ATTAINABLE_STEP_S` because radios move. No route choice can be
     expected to beat it."""
     names = [n for n in draw.names if n not in without]
@@ -332,7 +312,7 @@ def attainable_delivery(
         best_route_delivery(
             names,
             functools.partial(
-                frame_delivery, draw, t_s=start_s + i * ATTAINABLE_STEP_S
+                draw.average_delivery, t_s=start_s + i * ATTAINABLE_STEP_S
             ),
             src,
             dst,

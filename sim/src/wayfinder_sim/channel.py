@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Callable
 from random import Random
+from statistics import NormalDist, fmean
 from typing import Protocol, cast, runtime_checkable
 
 import wayfinder_py as wf
@@ -37,6 +39,7 @@ __all__ = [
     "PerfectWire",
     "RadioModel",
     "TerrainMasked",
+    "average_over_noise",
     "averaging",
     "knife_edge_loss_db",
     "with_gain",
@@ -78,8 +81,8 @@ class Averaging(Protocol):
     `evaluate` answers for one frame, and on a faded link that is the
     multipath of one instant, gone a fraction of a second later. A label, a
     plan or a connectivity check wants what lasts instead: distance, terrain,
-    the horizon and shadowing kept, multipath averaged over, and the per-frame
-    measurement noise (`FreeSpacePathLoss.noise_sigma_db`) left out. Every
+    the horizon and shadowing kept, multipath and the per-frame noise
+    (`FreeSpacePathLoss.noise_sigma_db`) averaged over. Every
     channel in this module and `fading.Faded` is one; `Simulation.
     average_delivery` refuses a channel that is not, rather than fall back on
     one sample (wf-lb7e).
@@ -91,6 +94,22 @@ class Averaging(Protocol):
         such as `TerrainMasked` passes its loss in, so each fade the inner
         model averages over is taken down by it."""
         ...
+
+
+_NOISE_Z = tuple(NormalDist().inv_cdf((i + 0.5) / 40) for i in range(40))
+"""Forty equally likely per-frame deviations, in standard deviations."""
+
+
+def average_over_noise(
+    delivers: Callable[[float], float], signal_db: float, sigma_db: float
+) -> float:
+    """The mean of `delivers` over frames whose signal is spread normally
+    around `signal_db` by `sigma_db`. The noise is part of the channel and not
+    of the reading: `evaluate` decides each frame's fate with it, so on a good
+    link it takes delivery down (wf-c02w)."""
+    if sigma_db == 0.0:
+        return delivers(signal_db)
+    return fmean(delivers(signal_db + z * sigma_db) for z in _NOISE_Z)
 
 
 @runtime_checkable
@@ -211,13 +230,16 @@ class FreeSpacePathLoss:
         return 1.0 / (1.0 + math.exp(-self.delivery_steepness * (rssi_dbm - midpoint)))
 
     def average_delivery(self, tx: Vec3, rx: Vec3, change_db: float = 0.0) -> float:
-        """Delivery at the mean signal, `change_db` added, and nothing beyond
-        `max_range_m`. The per-frame noise is measurement error, so it is left
-        out, as `fading.Faded` leaves it out."""
+        """Delivery around the mean signal, `change_db` added, with the
+        per-frame noise averaged over, and nothing beyond `max_range_m`."""
         distance_m = tx.distance_to(rx)
         if self.max_range_m is not None and distance_m > self.max_range_m:
             return 0.0
-        return self.delivery_probability(self.mean_rssi_dbm(distance_m) + change_db)
+        return average_over_noise(
+            self.delivery_probability,
+            self.mean_rssi_dbm(distance_m) + change_db,
+            self.noise_sigma_db,
+        )
 
     def evaluate(self, tx: Vec3, rx: Vec3, t_s: float, rng: Random) -> ChannelSample:
         distance_m = tx.distance_to(rx)
