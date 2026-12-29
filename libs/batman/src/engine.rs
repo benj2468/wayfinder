@@ -213,12 +213,12 @@ impl<
     ) -> Option<&'a NeighborStats> {
         let seed_ms = self.seed_interval_ms();
         let now_ms = Millis::from_duration(now);
-        let eligible = record
-            .paths
-            .iter()
-            .filter(|p| Some(p.neighbor_ident) != not_via)
-            .filter(|p| !Self::path_stale(now_ms, p, seed_ms))
-            .filter(|p| self.selectable(now, p.neighbor_ident));
+        let usable = |p: &NeighborStats| {
+            Some(p.neighbor_ident) != not_via
+                && !Self::path_stale(now_ms, p, seed_ms)
+                && self.selectable(now, p.neighbor_ident)
+        };
+        let eligible = record.paths.iter().filter(|p| usable(p));
         let current = record.best_next_hop;
         let in_use = eligible.clone().find(|p| {
             Some(p.neighbor_ident) == current
@@ -234,7 +234,10 @@ impl<
             }
         });
         let bound = record.advertised_tq.filter(|_| holds);
-        let allowed = eligible.clone().filter(|p| {
+        let allowed = |p: &NeighborStats| {
+            if !usable(p) {
+                return false;
+            }
             if Some(p.neighbor_ident) == current {
                 return true;
             }
@@ -251,8 +254,8 @@ impl<
                     // not (design 66).
                     advertised == 0 && p.last_ttl > record.advertised_ttl
                 }
-        });
-        self.best_ranked(now, allowed, current, seed_ms)
+        };
+        self.best_ranked(now, record, &allowed, seed_ms)
     }
 
     /// Note that this node has a packet to send toward `destination`, its own
@@ -294,14 +297,14 @@ impl<
         detour
     }
 
-    /// The best of `eligible`, the one ranking every selection shares: a
-    /// neighbor this node [can send data to](Self::sends_no_data_to), then one
-    /// that has not missed its keep-alives, then a path that is not
-    /// [late](Self::path_late), then the highest
-    /// [`effective_tq`](Self::effective_tq), and between paths where that is 0,
+    /// The best of `record`'s paths that `keep` admits, by the one ranking every
+    /// selection shares: a neighbor this node
+    /// [can send data to](Self::sends_no_data_to), then one that has not missed
+    /// its keep-alives, then a path that is not [late](Self::path_late), then the
+    /// highest [`effective_tq`](Self::effective_tq), and between paths where that is 0,
     /// the one whose OGM has come the fewest hops (design 66), with refused
-    /// neighbors placed as [`rank`](Self::rank) says. A tie goes to `current`,
-    /// the next hop in use, and failing that to the later path.
+    /// neighbors placed as [`rank`](Self::rank) says. A tie goes to the next hop
+    /// in use, and failing that to the later path.
     ///
     /// Lateness only orders. A late path is still chosen when nothing better
     /// is left, so it never costs a route (design 34).
@@ -310,13 +313,18 @@ impl<
     /// [silent](Self::path_silent) does not count as one data can be sent on.
     /// Nodes whose links to the originator all stopped sending would otherwise
     /// hold each other's old offers, a loop, until those age out.
+    ///
+    /// `keep` is `dyn` so that the ranking is compiled once, not once per
+    /// caller: about 1.1 KB of a board's flash.
     fn best_ranked<'a>(
         &self,
         now: core::time::Duration,
-        eligible: impl Iterator<Item = &'a NeighborStats> + Clone,
-        current: Option<Mac>,
+        record: &'a OriginatorRecord,
+        keep: &dyn Fn(&NeighborStats) -> bool,
         seed_ms: u32,
     ) -> Option<&'a NeighborStats> {
+        let current = record.best_next_hop;
+        let eligible = record.paths.iter().filter(|p| keep(p));
         eligible.clone().max_by_key(|p| {
             (
                 self.rank(now, p, eligible.clone(), seed_ms),
@@ -758,11 +766,8 @@ impl<
     pub fn next_hop_unproven_ok(&self, now: core::time::Duration, destination: Mac) -> Option<Mac> {
         let seed_ms = self.seed_interval_ms();
         let record = self.originator_table.get(&destination)?;
-        let eligible = record
-            .paths
-            .iter()
-            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
-        self.best_ranked(now, eligible, record.best_next_hop, seed_ms)
+        let fresh = |p: &NeighborStats| !Self::path_stale(Millis::from_duration(now), p, seed_ms);
+        self.best_ranked(now, record, &fresh, seed_ms)
             .map(|p| p.neighbor_ident)
     }
 
