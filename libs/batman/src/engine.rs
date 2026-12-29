@@ -120,6 +120,30 @@ use crate::wire::find_tvlv;
 use crate::wire::groups_left_out;
 use crate::wire::write_mcast;
 
+/// How good a path is, as [`BatmanEngine::rank`] judges it. The greatest wins.
+///
+/// **The order of the fields is the ranking.** The derived `Ord` compares them
+/// from top to bottom, and a later field only decides between paths equal in
+/// every earlier one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PathRank {
+    /// Data can be sent to the neighbor.
+    gets_data: bool,
+    /// 2 for a path in good order, 1 for one through a refused neighbor that is
+    /// alive, 0 for the rest.
+    tier: u8,
+    /// The neighbor has not missed its keep-alives.
+    alive: bool,
+    /// No packet has come back by this path since its last OGM.
+    not_looped: bool,
+    /// The path's next OGM is not overdue.
+    on_time: bool,
+    /// The TQ after what this node knows of the link.
+    tq: u8,
+    /// The TTL of the path's last OGM where `tq` is 0, and 0 otherwise.
+    ttl: u8,
+}
+
 /// Whether any record holds a path through `neighbor`.
 fn has_path_through<'a>(
     mut records: impl Iterator<Item = &'a OriginatorRecord>,
@@ -360,14 +384,14 @@ impl<
         path: &NeighborStats,
         others: impl Iterator<Item = &'a NeighborStats> + Clone,
         seed_ms: u32,
-    ) -> (bool, u8, bool, bool, bool, u8, u8) {
+    ) -> PathRank {
         let now_ms = Millis::from_duration(now);
         let gets_data = self.no_data == 0
             || (!self.sends_no_data_to(path.neighbor_ident)
                 && !Self::path_silent(now_ms, path, seed_ms));
         let alive = !self.keepalive_missed(now, path.neighbor_ident);
-        let straight = !Self::looped(path);
-        let no_loop = straight || others.clone().any(|p| self.refused(p.neighbor_ident));
+        let not_looped = !Self::looped(path);
+        let no_loop = not_looped || others.clone().any(|p| self.refused(p.neighbor_ident));
         let on_time = !self.path_late(now_ms, path, others, seed_ms);
         let tier = if self.refused(path.neighbor_ident) {
             u8::from(alive)
@@ -382,7 +406,15 @@ impl<
         };
         let tq = self.effective_tq(now, path);
         let ttl = if tq == 0 { path.last_ttl } else { 0 };
-        (gets_data, tier, alive, straight, on_time, tq, ttl)
+        PathRank {
+            gets_data,
+            tier,
+            alive,
+            not_looped,
+            on_time,
+            tq,
+            ttl,
+        }
     }
 
     /// Whether some node on the path that a copy with `tq` and `ttl` describes

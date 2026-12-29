@@ -1,7 +1,7 @@
 ---
 # wf-9rkd
 title: 'refactor(batman): name the fields of a path''s rank'
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
@@ -24,3 +24,7 @@ Return a private struct instead:
 Do it after #622 merges, because that PR changes the same lines.
 
 **Done when** no routing test needs a change, and the STM32WL55 image is no larger (it has a few hundred bytes of its flash budget left).
+
+## Summary of Changes
+
+`rank` returns a private struct, `PathRank`, with the seven values as named and documented fields in the order they had. The derived `Ord` compares them in that order, so the choice of route is the same. No test changed.
