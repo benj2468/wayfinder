@@ -5151,6 +5151,61 @@ mod tests {
         }
     }
 
+    /// The same for a neighbour this node cannot use at all, because it has not
+    /// proven itself or, on an open mesh, has not shown that it hears us.
+    #[test]
+    fn a_number_is_reflooded_once_a_usable_neighbour_brings_it() {
+        for authenticated in [true, false] {
+            let mut engine = BatmanEngine::<4>::new(mac(1));
+            engine.set_require_proof(authenticated);
+            for neighbor in [3, 4] {
+                if authenticated {
+                    engine.note_proven(core::time::Duration::ZERO, mac(neighbor), 0);
+                } else {
+                    engine.note_exempt(mac(neighbor), 0);
+                }
+            }
+
+            for seqno in 1..4 {
+                let at = u64::from(seqno);
+                let unusable = ogm_via(2, 2, seqno, 255);
+                assert_eq!(reflood_claim(&mut engine, at, &unusable), None);
+                let relayed = ogm_via(2, 3, seqno, 200);
+                assert_eq!(
+                    reflood_claim(&mut engine, at, &relayed),
+                    Some((Some(mac(3)), 190))
+                );
+                let again = ogm_via(2, 4, seqno, 180);
+                assert_eq!(reflood_claim(&mut engine, at, &again), None);
+            }
+        }
+    }
+
+    /// A dead route is still owed to the neighbour that routes through us when
+    /// one this node cannot use brought the number before its echo did.
+    #[test]
+    fn a_dead_route_is_owed_after_an_unusable_neighbour_brought_the_number() {
+        let secs = core::time::Duration::from_secs;
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.set_require_proof(true);
+        engine.note_proven(secs(0), mac(2), 0);
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+        feed(&mut engine, 0, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &ogm_via(3, 2, 1, 200));
+        engine.note_proven(secs(10), mac(2), 0);
+        assert!(engine.keepalive_missed(secs(10), mac(2)));
+
+        let unusable = ogm_via(3, 3, 2, 255);
+        assert_eq!(reflood_claim(&mut engine, 10, &unusable), None);
+        let echo = ogm_via_stamped(3, 4, 2, 170, mac(1));
+        assert_eq!(
+            reflood_claim(&mut engine, 10, &echo),
+            Some((Some(mac(2)), 0))
+        );
+        assert_eq!(reflood_claim(&mut engine, 10, &echo), None);
+    }
+
     /// An echo from a neighbour that holds no path to `orig` withdraws nothing,
     /// so it changes no route and resets nothing.
     #[test]
