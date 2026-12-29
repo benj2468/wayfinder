@@ -1,15 +1,15 @@
 ---
 # wf-82
 title: 'fix(bench): wayfinder-bench fails to link in the clangStdenv devShell (alloca -flto vs ld.bfd)'
-status: todo
+status: completed
 type: task
 priority: low
 tags:
-    - 'area::infra'
-    - 'effort::S'
-    - 'type::test-ci'
+    - area::infra
+    - effort::S
+    - type::test-ci
 created_at: 2026-10-01T05:06:57Z
-updated_at: 2026-11-27T15:10:45Z
+updated_at: 2026-12-28T03:17:35Z
 ---
 
 `just bench-smoke` (and any `cargo bench -p wayfinder-bench`) fails to link in the default devShell on main:
@@ -38,3 +38,10 @@ ld.bfd: .../liballoca-*.rlib: error adding symbols: file format not recognized
 ---
 
 _Migrated from GitHub issue #82 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+
+## Summary of Changes
+
+- #582 had already fixed the link failure, in `flake.nix`'s devShell.
+- CI's `test-alloc-gate` job (`.github/workflows/ci.yml`) now runs every
+  criterion benchmark once, so a fixture that stops converging fails the run.

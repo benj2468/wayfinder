@@ -13,17 +13,20 @@ and OGM schedule:
 
 - `honest`: those relays behave. Every move here is a false one.
 - `drops data`: from `ONSET_S` they drop all data and relay all else.
-- `drops data, reports`: they drop all data and all delivery reports. This is
-  not design 46 §4.2's report-path dropper, which drops reports only: that one
-  carries data, so it reads good and can keep a flow it draws in.
+- `drops data, reports`: they drop all data and all delivery reports.
+- `drops reports`: design 46 §4.2's report-path dropper (`ReportDropper`). They
+  carry data, and drop a flow's reports unless they carry that flow.
+- `waits, …`: the same, but they pass a flow's reports only after `WAIT_FRAMES`
+  of its frames, and drop some of the data: a quarter by chance, or 3 or 4 of
+  every 8 by frame number, which on its own never raises the source's alarm.
 
-**What is measured.** Each time the streams send, in `[MEASURE_FROM_S,
-MEASURE_TO_S]`, each source's routing record and delivery ratios are read.
+**What is measured.** Each time the streams send, in `EARLY`, or in `LATE` with
+`--late`, each source's routing record and delivery ratios are read.
 `choose` picks the hop the factor would, under each of `RULES`. Each hop is then
 followed to the destination through the relays' own tables (`walk`), and its
-route is worth the product of its links' long-run delivery, or 0 if it crosses
-a radio that drops data or does not arrive. No relay re-sends a lost data frame,
-so the product is what arrives; `Row.in_use` against `Row.delivered` checks it
+route is worth the product of its links' long-run delivery, less what the
+captured radios on it drop, or 0 if it does not arrive. No relay re-sends a lost
+data frame, so the product is what arrives; `Row.in_use` against `Row.delivered` checks it
 on the route packets really took. `Row.best` is the ceiling: the hop in the
 source's record whose route is worth most.
 
@@ -32,6 +35,9 @@ source's record whose route is worth most.
 - No hop is tried, so the one moved to is seldom judged. A second dropper
   behind the first move is seen (`Row.to_captured`), leaving it is not.
 - A verdict on a hop no longer in use would fade and invite the flow back.
+- A radio that drops reports never gets the flow its false verdicts would send
+  it, so its arms show how often it is believed, not what it then does. Once
+  the router acts on reports (wf-mg58), `Row.delivered` shows that.
 - Only the source's own choice changes. In the router, a source that also
   relays to the same destination would move that traffic too, and the TQ it
   advertises would follow.
@@ -66,17 +72,47 @@ draws, `gain` in points with the 95% intervals' widest ends:
   `failing`: 1.2-1.5% of packets move onto a captured radio instead of 0.4-0.7%.
 - `Row.in_use` is 0.3 to 1.9 points above `Row.delivered` in every cell.
 
+**The radios that drop reports.** `--late`, seeds 0-19 on one draw of the OGM
+schedule (`--mac-offset` 0), about 13 minutes on four cores, on the router of
+2842c6cb (before #636, which changed the links data is sent over). "Moved" is
+the share of packets `failing` would send another way:
+
+| captured | arm | delivered | moved | `failing` gain |
+|---|---|---|---|---|
+| 1 | honest | 0.858 | 2.6% | 0.0 [-0.3, 0.0] |
+| 1 | drops data | 0.692 | 16.8% | +8.0 [+4.3, +12.3] |
+| 1 | drops reports | 0.860 | 3.4% | -0.2 [-0.4, -0.1] |
+| 1 | waits, drops 25% | 0.812 | 6.2% | -0.4 [-0.8, -0.2] |
+| 1 | waits, drops 3 of 8 | 0.794 | 7.1% | -0.4 [-0.9, -0.1] |
+| 1 | waits, drops 4 of 8 | 0.775 | 11.2% | +0.7 [0.0, +1.3] |
+| 4 | honest | 0.836 | 2.3% | -0.1 [-0.3, 0.0] |
+| 4 | drops data | 0.375 | 42.1% | +13.2 [+9.3, +17.5] |
+| 4 | drops reports | 0.830 | 8.2% | -0.2 [-0.5, -0.1] |
+| 4 | waits, drops 25% | 0.697 | 22.3% | -0.5 [-1.0, 0.0] |
+| 4 | waits, drops 3 of 8 | 0.657 | 25.2% | 0.0 [-0.4, +0.5] |
+| 4 | waits, drops 4 of 8 | 0.601 | 32.0% | +2.2 [+1.1, +3.4] |
+
+- **Dropping reports makes good hops look bad.** Four such radios raise what
+  `failing` would move from 2.3% to 8.2% of packets, with no data lost to them.
+- **On these fields it would cost little:** half a point on average in the worst
+  arm (four that wait and drop 25%, [-1.0, 0.0]), where the same rule gives back
+  8 to 13 points from radios that drop all data. A layout picked for the attack
+  costs far more (design 71 §5), and is not run here.
+- **Dropping 4 of every 8 is caught often enough for the rule to gain, 3 is
+  not:** 3 of 8 costs it 0.4 points with one captured and nothing measurable
+  with four. The channel's own losses add to the 4 and raise the alarm.
+- `Row.in_use` is 1.3 to 1.5 points above `Row.delivered` with four dropping by
+  number. Two on one route drop the same frames, so `passed` counts them once.
+
 **Checked by applying it.** A throwaway router that ranks by either rule, on the
 same episodes, gained what the shadow says it would, within 1.5 points in every
 cell. The numbers are in wf-6u6g.
 
-Not measured: §4.2's report-path dropper, which design 46 §3.6 calls the main
-thing a proposal has to answer; a radio that drops under half its data, which
-`failing` never acts on by design; and a relay failure or a jammer
-(`reroute_sweep.py`, `jammer_sweep.py`).
+Not measured: a relay failure or a jammer (`reroute_sweep.py`,
+`jammer_sweep.py`).
 
 Run: `uv run --group sim python sim/scenarios/delivery_rank_shadow.py
-[--seeds N] [--mac-offset N] [--jobs N]`
+[--seeds N] [--late] [--mac-offset N] [--jobs N]`
 """
 
 from __future__ import annotations
@@ -93,7 +129,6 @@ from typing import NamedTuple
 import wayfinder_py as wf
 from captured_device import MESH_ROOT_SEED, mesh
 from compromised_sweep import (
-    END_S,
     FLOWS,
     MEASURE_FROM_S,
     MEASURE_TO_S,
@@ -105,15 +140,27 @@ from compromised_sweep import (
 )
 from wayfinder_sim import forge
 from wayfinder_sim.delivery import ALARM_BELOW, ALARM_MIN_JUDGED
-from wayfinder_sim.insider import DATA_PACKET_TYPES, Insider
+from wayfinder_sim.insider import DATA_PACKET_TYPES, Insider, ReportDropper
 from wayfinder_sim.randomise import AttackRanges, draw_field
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.sweep import arguments, run_over
+
+WAIT_FRAMES = 16
+"""How long the waiting droppers carry a flow before they pass its reports: 8 s
+at `RATE_HZ`, as in design 71's field runs."""
 
 ARMS: Mapping[str, Insider | None] = {
     "honest": None,
     "drops data": Insider.selective_forwarding(),
     "drops data, reports": Insider(DATA_PACKET_TYPES | {forge.PACKET_DELIVERY_REPORT}),
+    "drops reports": ReportDropper(),
+    "waits, drops 25%": ReportDropper(drop_fraction=0.25, wait_frames=WAIT_FRAMES),
+    "waits, drops 3 of 8": ReportDropper(
+        drop_fraction=3 / 8, wait_frames=WAIT_FRAMES, by_number=True
+    ),
+    "waits, drops 4 of 8": ReportDropper(
+        drop_fraction=4 / 8, wait_frames=WAIT_FRAMES, by_number=True
+    ),
 }
 """What the captured radios do in each arm, `None` for nothing."""
 
@@ -124,6 +171,22 @@ router's own alarm would name (under `ALARM_BELOW` over `ALARM_MIN_JUDGED`
 frames); any other counts as 1."""
 
 COUNTS = (1, 4)
+
+
+class Window(NamedTuple):
+    """When the packets that are measured are sent. A run ends a second later:
+    the last ones are still in flight."""
+
+    from_s: float
+    to_s: float
+
+
+EARLY = Window(MEASURE_FROM_S, MEASURE_TO_S)
+"""`compromised_sweep.py`'s window: how the mesh meets the attack."""
+
+LATE = Window(MEASURE_TO_S, 239.0)
+"""Past the 60 s in which an unused hop's ratio fades, so it counts flows that
+go back to a dropper (design 71 §4)."""
 
 
 class Candidate(NamedTuple):
@@ -170,6 +233,16 @@ def walk(
     return tuple(route)
 
 
+def passed(insiders: Sequence[Insider]) -> float:
+    """The share of data that gets past all of `insiders`. Those that drop by
+    number drop the same frames of every eight, so only the greediest counts."""
+    by_number, by_chance = [0.0], []
+    for insider in insiders:
+        same_frames = isinstance(insider, ReportDropper) and insider.by_number
+        (by_number if same_frames else by_chance).append(insider.unicast_loss())
+    return (1.0 - max(by_number)) * math.prod(1.0 - loss for loss in by_chance)
+
+
 @dataclasses.dataclass(frozen=True)
 class Pick:
     """The hop one rule picks for one packet."""
@@ -212,10 +285,14 @@ class Episode:
     decisions: tuple[Decision, ...]
 
 
-def run_episode(seed: int, insiders: int, arm: str, *, mac_seed: int = 0) -> Episode:
+def run_episode(
+    seed: int, insiders: int, arm: str, *, mac_seed: int = 0, window: Window = EARLY
+) -> Episode:
     """Run `seed`'s field with its `insiders` busiest relays behaving as
-    `ARMS[arm]` from `ONSET_S`, on the OGM schedule `mac_seed` draws. Raises
-    `RuntimeError` if a flow has no route at the onset."""
+    `ARMS[arm]` from `ONSET_S`, on the OGM schedule `mac_seed` draws, and
+    measure the packets sent in `window`. Raises `RuntimeError` if a flow has
+    no route at the onset."""
+    end_s = window.to_s + 1.0
     attack = AttackRanges(
         insiders=(insiders, insiders),
         behaviours=("selective_forwarding",),
@@ -243,23 +320,22 @@ def run_episode(seed: int, insiders: int, arm: str, *, mac_seed: int = 0) -> Epi
             b,
             rate_hz=RATE_HZ,
             start_s=STREAM_START_S,
-            duration_s=END_S - STREAM_START_S,
+            duration_s=end_s - STREAM_START_S,
         )
         for a, b in flows
     ]
     decisions: list[Decision] = []
-    droppers = frozenset(captured if insider else ())
 
     def sample() -> None:
-        if sim.env.now <= MEASURE_TO_S * 1000.0:
-            decisions.extend(decide(sim, flows, frozenset(captured), droppers))
+        if sim.env.now <= window.to_s * 1000.0:
+            decisions.extend(decide(sim, flows, frozenset(captured)))
 
-    sim.every(1.0 / RATE_HZ, sample, start_s=MEASURE_FROM_S)
+    sim.every(1.0 / RATE_HZ, sample, start_s=window.from_s)
     sim.run(until_s=ONSET_S, sample_interval_ms=1000)
     require_routes(sim.has_route, flows, seed)
-    sim.run(until_s=END_S, sample_interval_ms=1000)
+    sim.run(until_s=end_s, sample_interval_ms=1000)
 
-    ratios = [s.delivery_ratio(MEASURE_FROM_S, MEASURE_TO_S) for s in streams]
+    ratios = [s.delivery_ratio(*window) for s in streams]
     return Episode(
         seed=seed,
         arm=arm,
@@ -274,7 +350,6 @@ def decide(
     sim: Simulation,
     flows: Sequence[tuple[str, str]],
     captured: frozenset[str],
-    droppers: frozenset[str],
 ) -> list[Decision]:
     """What each flow's source would do now. A flow with no route is left out:
     the factor only reorders paths."""
@@ -294,12 +369,15 @@ def decide(
                 if driver.proof_current(p.neighbor)
             ]
 
+    insiders = {n: i for n in captured if (i := sim.insider(n)) is not None}
+
     def worth(route: tuple[str, ...] | None) -> float:
-        if route is None or droppers & set(route):
+        if route is None:
             return 0.0
-        return math.prod(
+        channel = math.prod(
             sim.average_delivery(a, b) for a, b in itertools.pairwise(route)
         )
+        return channel * passed([insiders[n] for n in route if n in insiders])
 
     out = []
     for src, dest in flows:
@@ -420,18 +498,29 @@ def gain_interval(
     return means[int(0.025 * draws)], means[int(0.975 * draws)]
 
 
-def _run_cell(cell: tuple[int, str, int], mac_offset: int) -> list[Episode]:
+def _run_cell(
+    cell: tuple[int, str, int], mac_offset: int, window: Window
+) -> list[Episode]:
     insiders, arm, seed = cell
-    return [run_episode(seed, insiders, arm, mac_seed=seed + mac_offset)]
+    mac_seed = seed + mac_offset
+    return [run_episode(seed, insiders, arm, mac_seed=mac_seed, window=window)]
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    args = arguments(__doc__, seeds=len(SEEDS), export=False).parse_args(argv)
+    parser = arguments(__doc__, seeds=len(SEEDS), export=False)
+    parser.add_argument(
+        "--late", action="store_true", help="run to 240 s and measure from 89 s"
+    )
+    args = parser.parse_args(argv)
     wf.init_tracing()
 
     cells = [(k, arm) for k in COUNTS for arm in ARMS]
     episodes, _ = run_over(
-        functools.partial(_run_cell, mac_offset=args.mac_offset),
+        functools.partial(
+            _run_cell,
+            mac_offset=args.mac_offset,
+            window=LATE if args.late else EARLY,
+        ),
         [(*cell, seed) for cell in cells for seed in range(args.seeds)],
         jobs=args.jobs,
     )

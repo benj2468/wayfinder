@@ -1485,6 +1485,40 @@ mod mcast_membership {
             "g2 membership should have been pruned"
         );
     }
+
+    /// An OGM that says it left its groups out changes nothing, and is passed on
+    /// still saying so. The next one without the mark prunes again.
+    #[test]
+    fn groups_left_out_of_an_ogm_are_kept() {
+        const LINK_HDR: usize = 14;
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        let mut hear = |seqno, groups: &[Mac], version| {
+            let mut bytes = ogm_with_groups(5, seqno, groups);
+            let sig = BatmanTvlvHdr {
+                tvlv_type: TvlvType::OgmSig.as_u8(),
+                version: 1,
+                len: 0,
+            };
+            bytes.extend_from_slice(sig.as_bytes());
+            let ogm = &mut bytes[LINK_HDR..];
+            let (hdr, tail) = BatmanOgmPacket::mut_from_prefix(ogm).unwrap();
+            hdr.tvlv_len = (tail.len() as u16).to_be();
+            if version == crate::wire::OGM_SIG_GROUPS_LEFT_OUT {
+                let len = crate::wire::leave_groups_out(ogm).unwrap();
+                bytes.truncate(LINK_HDR + len);
+            }
+            let mut buf = [0u8; 256];
+            let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+            let frame = parse_link_frame(&bytes);
+            engine.handle_rx(core::time::Duration::ZERO, frame, None, &mut reply, &mut ());
+            let passed_on = crate::wire::groups_left_out(&buf);
+            (engine.mcast_listeners(group(1)).count(), passed_on)
+        };
+        let left_out = crate::wire::OGM_SIG_GROUPS_LEFT_OUT;
+        assert_eq!(hear(1, &[group(1)], 1), (1, false));
+        assert_eq!(hear(2, &[group(1)], left_out), (1, true));
+        assert_eq!(hear(3, &[group(2)], 1), (0, false));
+    }
 }
 
 #[cfg(test)]
