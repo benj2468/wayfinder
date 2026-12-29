@@ -1,7 +1,8 @@
 # 71: Route around a next hop that delivery reports say fails
 
-**Status:** Proposed. Merging this accepts the recommendations in §8. Nothing here
-is built; every number comes from a throwaway router (§9).
+**Status:** Implemented (`wf-mg58`). Merging #621 accepted the recommendations in
+§8. Every number up to §10 comes from a throwaway router (§9). §11 has how the
+shipped code differs and what was measured on it.
 
 **Scope:** next-hop selection in `libs/batman` (`rank`, `select_path`), and the
 verdicts `libs/wayfinder` already keeps (`delivery.rs`, `tracked.rs`). **Not
@@ -321,6 +322,8 @@ the hop now used. `debug!` on a changed bit, with the destination and the hop.
 
 ## 8. Decisions
 
+All four were accepted as recommended when #621 merged.
+
 1. **Rank a failing hop last, using the alarm as it is, with the loop rule.**
    Recommended. It gives back 5 to 10 points where captured relays drop data. Where
    nobody is captured it costs no measurable delivery, and 6 to 18% more radio sends
@@ -416,3 +419,46 @@ Failing tests to start from:
 Afterwards, run §4 and §5 again on the built router: the fields, the shared relay,
 the waiting dropper and the one that drops by number. `delivery_rank_shadow.py` stops
 at 90 s and lacks those arms. The ml-engineer adds them in `sim/`.
+
+## 11. As built
+
+What differs from §3 and §10:
+
+- **The engine is told one hop at a time.** `note_failing(now, dest, hop, failing)`
+  takes the place of `set_failing` and its closure, because the ledger is borrowed
+  while it tells its changes.
+- **The ledger tells changes per destination.** It told a recovery only once a hop
+  failed for nobody. It now also says when a hop is cleared for one destination,
+  or when that verdict is lost to eviction.
+- **Four places drop a path, not three.** The fourth is a revoked neighbour.
+- **`next_hop_unproven_ok` ranks the same way.** It finds routes for certificates
+  and shares the ranking, and a relay that drops data may drop those too.
+- **#622 added "no packet came back by it" to the ranking**, above "on time". A
+  failing hop still ranks above a path that a packet has come back by.
+
+**The ranking is compiled once now, not twice.** That more than pays for the rule on
+the boards, which never use it. RAM and the deepest stack chain do not grow.
+It costs a host about 50 ns for each unicast frame it forwards on an open mesh
+(`rx/unicast_forward`, 232 to 285 ns). With tags on, or in the whole host cycle, it
+does not show (`rx/unicast_forward_authed` -3%, `host/unicast_forward` -0.4 to +4%).
+
+**Delivery on the built router**, against `main` at `8e1fdd17`. The fields of
+`delivery_rank_shadow.py`, 25 to 89 s, seeds 0-19 on one OGM schedule, 95% intervals
+over seeds:
+
+| captured | what they do | before | with the rule | change, points |
+|---|---|---|---|---|
+| 1 | nothing | 0.861 | 0.859 | -0.2 [-0.6, +0.2] |
+| 1 | drop data | 0.702 | 0.742 | +4.0 [+1.1, +7.1] |
+| 1 | drop data and reports | 0.699 | 0.739 | +4.0 [+1.9, +6.3] |
+| 1 | the waiting dropper (16 frames, 25%) | 0.818 | 0.815 | -0.4 [-0.9, +0.1] |
+| 4 | nothing | 0.836 | 0.836 | +0.1 [-0.4, +0.6] |
+| 4 | drop data | 0.360 | 0.434 | +7.4 [+4.2, +11.0] |
+| 4 | drop data and reports | 0.360 | 0.424 | +6.5 [+3.3, +10.5] |
+| 4 | the waiting dropper (16 frames, 25%) | 0.690 | 0.684 | -0.6 [-1.5, +0.3] |
+
+The rest of §4 and §5 is not measured again yet (`wf-izh1`).
+
+**When both hops fail, the worst one can win.** §5's "every hop reads bad" returns
+the usual order. In one run of `delivery_reports.py` that put a flow back on a relay
+that drops everything for 42 s, while the other hop still delivered (`wf-7rb2`).

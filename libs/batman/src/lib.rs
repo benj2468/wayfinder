@@ -860,6 +860,10 @@ pub struct OriginatorRecord {
     /// gave its route up, brought them. At most [`SINK_AFTER_OGMS`], and 0 once
     /// one is re-flooded.
     pub withheld: u8,
+    /// The [`paths`](Self::paths) whose neighbor data to this originator is not
+    /// arriving through, one bit per slot (design 71). A copy of what the router
+    /// knows, set by [`BatmanEngine::note_failing`].
+    pub failing: u8,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.
@@ -901,6 +905,37 @@ pub struct OriginatorRecord {
     ///
     /// Counted in OGMs rather than time because one byte then holds it.
     pub idle_rounds: u8,
+}
+
+impl OriginatorRecord {
+    /// Whether data to this originator is [not arriving](Self::failing) through
+    /// `neighbor`.
+    fn is_failing(&self, neighbor: Mac) -> bool {
+        self.failing != 0
+            && self
+                .paths
+                .iter()
+                .position(|p| p.neighbor_ident == neighbor)
+                .is_some_and(|slot| self.failing >> slot & 1 == 1)
+    }
+
+    /// Drop every path that `keep` refuses, and what [`failing`](Self::failing)
+    /// says of it. Paths are only ever dropped here, or the bits left would
+    /// describe their neighbors.
+    fn retain_paths(&mut self, keep: &dyn Fn(&NeighborStats) -> bool) {
+        let was = self.failing;
+        let (mut slot, mut kept) = (0, 0);
+        self.failing = 0;
+        self.paths.retain(|p| {
+            let stays = keep(p);
+            if stays {
+                self.failing |= (was >> slot & 1) << kept;
+                kept += 1;
+            }
+            slot += 1;
+            stays
+        });
+    }
 }
 
 /// [`OriginatorRecord::idle_rounds`] of an originator this node has not sent

@@ -609,7 +609,8 @@ enum AlarmKind {
   ALARM_KIND_MISISSUED_CERTIFICATE = 15;
   // Data this node sent through a neighbour did not arrive, or the reports
   // about it did not come back. Raised against that neighbour, though the loss
-  // may be further on or on the way back. The node keeps routing through it.
+  // may be further on or on the way back. On an authenticated mesh the node uses
+  // any other next hop in good order instead, for that destination.
   ALARM_KIND_DATA_NOT_DELIVERED = 16;
   // This node has no boot epoch, because the record of the last one could not
   // be read or the next could not be stored. It routes as usual, but does not

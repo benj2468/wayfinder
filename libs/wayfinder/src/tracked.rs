@@ -275,12 +275,15 @@ impl<
         Some((next_hop, len))
     }
 
-    /// Raise or clear the alarm of every first hop whose verdicts changed it.
+    /// Raise or clear the alarm of every first hop whose verdicts changed it, and
+    /// tell the engine, which ranks a failing one last (design 71). Not on an open
+    /// mesh, where anybody can forge a report.
     fn tell_delivery_alarms(&mut self, now: Duration) {
         if TRACKED_DESTS == 0 {
             return;
         }
         let subject = |hop: Mac| Subject::Node(NodeId::new(hop.as_bytes()));
+        let trusted = self.auth.is_some();
         self.sent_ledger.take_alarms(now, |alarm| match alarm {
             HopAlarm::Failing {
                 dest,
@@ -296,12 +299,34 @@ impl<
                     NodeId::new(dest.as_bytes()),
                     u32::from(ratio) * 100 / 255
                 );
+                if trusted {
+                    self.batman.note_failing(now, dest, first_hop, true);
+                }
+            }
+            HopAlarm::Cleared { dest, first_hop } => {
+                if trusted {
+                    self.batman.note_failing(now, dest, first_hop, false);
+                }
             }
             HopAlarm::Recovered { first_hop } => {
                 debug!(?first_hop, "data is being delivered again");
                 wayfinder_alarm::clear(AlarmKind::DataNotDelivered, &subject(first_hop));
             }
         });
+    }
+
+    /// Tell the engine which next hops are failing for the originator of `ogm`,
+    /// which it has just handled: that may have added a path, and a relay must not
+    /// clear its record by keeping silent until its old one is gone.
+    pub(crate) fn mark_failing_paths(&mut self, now: Duration, ogm: &[u8]) {
+        if TRACKED_DESTS == 0 || self.auth.is_none() {
+            return;
+        }
+        if let Ok((ogm, _)) = batman::wire::BatmanOgmPacket::ref_from_prefix(ogm) {
+            for hop in self.sent_ledger.failing_hops(ogm.orig) {
+                self.batman.note_failing(now, ogm.orig, hop, true);
+            }
+        }
     }
 
     /// Take back `packet`, a tracked data packet that was built and then could
@@ -569,7 +594,9 @@ impl<
         if TRACKED_DESTS != 0 {
             self.sent_ledger.clear();
             // At once, because a revoked node never polls again. With no rows
-            // left, the time is not read.
+            // left, the ledger does not read the time. The engine's selection
+            // would, but it is told nothing with auth gone, and is reset with a
+            // new one.
             self.tell_delivery_alarms(Duration::ZERO);
         }
         if REPORTING_SOURCES != 0 {
@@ -1256,7 +1283,9 @@ mod tests {
             }
         }
 
-        /// The destination's next advert reaches the source through `relays`.
+        /// The destination's next advert reaches the source through `relays`, in
+        /// that order. The poorer one goes first: once the source has passed the
+        /// number on, it may no longer move to an offer that is worse (design 47).
         fn advert(&mut self, now: u64, relays: &[u8]) {
             self.seqno += 1;
             let (mut ogm, mut len) = crate::auth::testutil::bare_ogm(mac(4), self.seqno);
@@ -1291,7 +1320,7 @@ mod tests {
         /// Lose enough through the better relay for the alarm, at 15 s.
         fn lose_through_the_better_one(&mut self) {
             for second in 1..=15 {
-                self.advert(second * 1_000, &[2, 3]);
+                self.advert(second * 1_000, &[3, 2]);
                 if second == 5 {
                     assert_eq!(self.next_hop(5_000), Some(mac(2)));
                     for _ in 0..16 {
@@ -1317,12 +1346,12 @@ mod tests {
         mesh.source.batman.purge_stale(at(40_000));
         let paths = |mesh: &TwoRelays| mesh.source.originator_table().next().unwrap().paths.len();
         assert_eq!(paths(&mesh), 1, "the relay's path is gone");
-        mesh.advert(41_000, &[2, 3]);
+        mesh.advert(41_000, &[3, 2]);
         assert_eq!(paths(&mesh), 2);
         assert_eq!(mesh.next_hop(41_000), Some(mac(3)));
 
         for second in 42..=200 {
-            mesh.advert(second * 1_000, &[2, 3]);
+            mesh.advert(second * 1_000, &[3, 2]);
         }
         drain(&mut mesh.source, 200_000);
         assert_eq!(mesh.next_hop(200_000), Some(mac(2)), "the alarm has faded");

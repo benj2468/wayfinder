@@ -1749,11 +1749,11 @@ impl<
     /// counter, rather than restarting it or proving nothing until it reboots
     /// (design 51 §4.3).
     fn drop_auth(&mut self) {
-        self.forget_deliveries();
         if let Some(mut auth) = self.auth.take() {
             self.dropped_revocations_generation = auth.revocations_generation();
             self.nonce_session = auth.take_session();
         }
+        self.forget_deliveries();
     }
 
     /// Seed the node's next-hop nonce session with this boot's entropy.
@@ -2256,6 +2256,9 @@ impl<
             .batman
             .handle_rx(now, frame, local_quality, &mut reply, out);
         self.report_full_table();
+        if packet_type == Some(BatmanPacketType::Ogm) {
+            self.mark_failing_paths(now, &frame.payload);
+        }
         trace!(
             reply_dst = ?reply.dst,
             reply_protocol = %format_args!("0x{:04x}", reply.protocol),

@@ -750,9 +750,11 @@ for i, heard in enumerate(tap.by_source(sim.mac("relay"))):
 packet a second time: nothing on the mesh removes duplicates of directed data
 (`wf-7yh3`).
 
-`sim/scenarios/delivery_rank_shadow.py` asks what routing by delivery reports
-(design 46) would do about it, on the real router without changing it: which next
-hop each source would pick, and what the route from there would deliver. It also
+With tracking on, a signed source leaves such a radio once its delivery reports
+say that most of its data is lost (design 71).
+`sim/scenarios/delivery_rank_shadow.py` asked what that would be worth before the
+router did it: which next hop each source would pick, and what the route from there
+would deliver. It also
 runs `ReportDropper`, an insider that drops the reports of flows it does not
 carry, so that honest next hops look bad and it looks good.
 
