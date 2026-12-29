@@ -3,6 +3,7 @@
 use core::time::Duration;
 use std::sync::Arc;
 
+use interfaces::frame::LinkFrame;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -14,6 +15,7 @@ use wayfinder_alarm::SharedBoard;
 use wayfinder_alarm::with_board;
 use wayfinder_server::PolledServer;
 use wayfinder_tick_driver::Driver;
+use zerocopy::FromBytes;
 
 use crate::auth::PyKeypair;
 use crate::auth::PyMembershipCert;
@@ -162,6 +164,20 @@ impl PyDriver {
         self.last_now = Duration::try_from_secs_f64(now_ms / 1000.0)
             .map_err(|e| PyValueError::new_err(format!("now_ms {now_ms}: {e}")))?;
         with_board(&self.alarms, || self.inner.tick(self.last_now));
+        Ok(())
+    }
+
+    /// Take back `frame`, one [`poll_egress`](Self::poll_egress) returned that
+    /// will not be sent, so this node does not count it as lost by the
+    /// neighbour it was for. Raises `MalformedFrameError` if `frame` doesn't
+    /// parse as an on-wire link frame.
+    fn void_sent(&mut self, frame: &[u8]) -> PyResult<()> {
+        let frame = LinkFrame::ref_from_bytes(frame).map_err(|_| {
+            MalformedFrameError::new_err("frame does not parse as a well-formed on-wire link frame")
+        })?;
+        if let Some(auth) = self.inner.router_mut().auth_mut() {
+            auth.void_directed_sent(frame.dst, &frame.payload);
+        }
         Ok(())
     }
 
@@ -370,6 +386,18 @@ impl PyDriver {
             .auth()
             .map(|auth| auth.neighbors().iter().map(|n| PyMac(n.cert.mac)).collect())
             .unwrap_or_default()
+    }
+
+    /// The conditions this node has raised and not cleared, each as its kind
+    /// and what it is about (a node as colon-separated hex), both as the node
+    /// logs them.
+    fn alarms(&self) -> Vec<(&'static str, String)> {
+        self.alarms
+            .snapshot()
+            .alarms
+            .iter()
+            .map(|a| (a.kind.as_str(), a.subject.to_string()))
+            .collect()
     }
 
     /// Whether `mac` currently holds a valid next-hop proof — it answered a

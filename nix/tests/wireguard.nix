@@ -31,7 +31,7 @@ let
       services.wayfinder = {
         enable = true;
         packetCapture = false;
-        config = {
+        nodes.wayfinder.config = {
           local_egress = {
             type = "Tap";
             device_name = "wayfinder0";

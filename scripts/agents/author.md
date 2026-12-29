@@ -92,17 +92,20 @@ the principal**, who still makes the only verdict.
 
    1. **Beans assigned to your role:** open beans on `origin/main` tagged
       `agent::<your role>` (for example `beans list --json --ready --tag
-      agent::ml`). Ben tags a bean to say "this, next"; an untagged feature
-      bean is not yours yet, and a GitHub issue never is. Take the oldest.
-      When the bean points to an accepted design doc, the doc is the spec, and
-      the bean says which part of it to build.
-   2. **Your backlog** (your role file says where it is).
+      agent::ml`). Ben tags a bean to say "this is yours to build"; an
+      untagged feature bean is not yours yet, and a GitHub issue never is.
+      Take the highest priority, and the oldest of those. When the bean points
+      to an accepted design doc, the doc is the spec, and the bean says which
+      part of it to build.
+   2. **Standing work**, if your role file names any.
+
+   If neither has anything, finish with `RESULT: noop`.
 
    Cut the task to one PR's worth of work, meaning a reviewer can read it in
    about 20 minutes. Then:
    - Before writing code, write down why the change is needed: the evidence
      that the problem happens (a failing test, a measurement, a bug, Ben's
-     bean or roadmap item) and what is lost if it is not done. If you
+     bean) and what is lost if it is not done. If you
      cannot, the principal will close the PR (`verdict=reject`), so pick
      another task. That reasoning opens the PR description.
    - Write the failing test(s) and commit them on their own.
@@ -115,8 +118,6 @@ the principal**, who still makes the only verdict.
    - If the task came from a bean, mark it `completed` on this branch only if
      this PR finishes it, and write `Completes <id>` in the description;
      otherwise write `Part of <id>` (`rules.md`, Work tracking).
-   - Tick a roadmap item only if this PR finishes it. Ask Ben for that in the
-     PR description, because `scripts/agents/` is not yours to edit.
    - Leave no open questions. Make each decision the PR raises and give the
      reasoning, or take it out of scope with a bean filed on this branch.
      For a decision that is Ben's to make, write the options and your

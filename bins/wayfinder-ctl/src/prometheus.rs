@@ -202,6 +202,8 @@ fn render_metrics(page: &mut Page, metrics: &NodeMetrics) {
         proofs_swept,
         unjudged_cert_admissions,
         staging_drops,
+        revocation_mismatch_neighbors,
+        revocation_repairs,
     } = metrics;
 
     page.gauge(
@@ -218,6 +220,11 @@ fn render_metrics(page: &mut Page, metrics: &NodeMetrics) {
         "wayfinder_unverified_neighbors",
         "Neighbors heard that have not shown they hear this node back. Staying above zero means a one-way link.",
         [(Labels::new(), unverified_neighbor_count)],
+    );
+    page.gauge(
+        "wayfinder_revocation_mismatch_neighbors",
+        "Neighbors whose set of revocations has differed for ten minutes or longer. One of the two may still accept a revoked member.",
+        [(Labels::new(), revocation_mismatch_neighbors)],
     );
 
     // A table with no capacity is one this node does not have: the certificate
@@ -304,6 +311,11 @@ fn render_metrics(page: &mut Page, metrics: &NodeMetrics) {
             "wayfinder_staging_drops_total",
             "Frames dropped because the board's outgoing buffer was full. Climbing means it has more to send than it can.",
             staging_drops,
+        ),
+        (
+            "wayfinder_revocation_repairs_total",
+            "Times the whole set of revocations was sent again to a neighbor that still differed.",
+            revocation_repairs,
         ),
     ] {
         page.counter(name, help, [(Labels::new(), value)]);

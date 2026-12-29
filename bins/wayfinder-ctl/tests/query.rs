@@ -179,6 +179,8 @@ impl RouterReads for Mock {
             untaggable_drop_rate: 2.25,
             seqno_resyncs: 7,
             staging_drops: 9,
+            revocation_mismatch_neighbors: 23,
+            revocation_repairs: 29,
             ogm_refloods_suppressed: 11,
             ogm_echoes_dropped: 13,
             ogm_tails_malformed: 5,
@@ -653,6 +655,8 @@ async fn metrics_query_renders_json_from_server() {
     assert_eq!(parsed["broadcast_seqno_refusals"], 19);
     assert_eq!(parsed["unverified_neighbor_count"], 4);
     assert_eq!(parsed["proofs_swept"], 3);
+    assert_eq!(parsed["revocation_mismatch_neighbors"], 23);
+    assert_eq!(parsed["revocation_repairs"], 29);
 }
 
 #[tokio::test]
@@ -676,6 +680,11 @@ async fn metrics_query_renders_human_from_server() {
     assert!(out.contains("untaggable_drop_rate: 2.25"), "got: {out}");
     assert!(out.contains("seqno_resyncs: 7"), "got: {out}");
     assert!(out.contains("staging_drops: 9"), "got: {out}");
+    assert!(
+        out.contains("revocation_mismatch_neighbors: 23"),
+        "got: {out}"
+    );
+    assert!(out.contains("revocation_repairs: 29"), "got: {out}");
     assert!(out.contains("ogm_refloods_suppressed: 11"), "got: {out}");
     assert!(out.contains("proofs_swept: 3"), "got: {out}");
 }

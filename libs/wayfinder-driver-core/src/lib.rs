@@ -69,9 +69,12 @@ use tracing::trace;
 use tracing::warn;
 use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
 use wayfinder::EgressInterface;
+use wayfinder::auth::CHALLENGE_NONCE_LEN;
 use wayfinder::auth::DIRECTED_TRAILER_LEN;
 use wayfinder::auth::FANOUT_TRAILER_LEN;
+use wayfinder::auth::fit_relayed_ogm;
 use wayfinder::batman::MAX_MCAST_DESTS;
+use wayfinder::batman::wire::BatmanNextHopChallengePacket;
 use wayfinder::batman::wire::BatmanPacketType;
 use wayfinder::batman::wire::McastAuthForm;
 use wayfinder::batman::wire::McastPacketView;
@@ -339,6 +342,31 @@ fn required_proof(payload: &[u8]) -> RequiredProof {
     }
 }
 
+/// `frame` without the bytes an Ethernet card added to reach its 60-byte
+/// minimum.
+///
+/// The trailer is found from the end of the frame, so padding behind it makes
+/// a genuine tag fail. Only a next-hop challenge needs this: every other tagged
+/// packet is long enough not to be padded, or carries a body of its own length.
+/// (An echo with a 1 or 2-byte body is still lost: nothing in it says where the
+/// body ends.) A challenge's size is fixed, so whatever follows is not part of
+/// it, and the tag still covers everything that is kept.
+fn without_padding(frame: &LinkFrame) -> &LinkFrame {
+    const CHALLENGE_LEN: usize =
+        size_of::<BatmanNextHopChallengePacket>() + CHALLENGE_NONCE_LEN + DIRECTED_TRAILER_LEN;
+    let excess = frame.payload.len().saturating_sub(CHALLENGE_LEN);
+    if excess == 0
+        || frame.payload.first().copied() != Some(BatmanPacketType::NextHopChallenge.as_u8())
+    {
+        return frame;
+    }
+    let bytes = frame.as_bytes();
+    bytes
+        .get(..bytes.len() - excess)
+        .and_then(|bytes| LinkFrame::ref_from_bytes(bytes).ok())
+        .unwrap_or(frame)
+}
+
 /// Verify and strip the authentication trailer from a directed data-plane frame
 /// when auth is enabled, returning the frame to route on: the original frame
 /// (auth off, or a sub-type that carries no pairwise tag), a shorter *view*
@@ -357,6 +385,7 @@ fn strip_directed<'a, R: RouterOps>(router: &mut R, frame: &'a LinkFrame) -> Opt
     if frame.protocol.get() != DEFAULT_BATMAN_ETHER_TYPE {
         return Some(frame);
     }
+    let frame = without_padding(frame);
     let proof = required_proof(&frame.payload);
     let trailer_len = proof.trailer_len();
     match proof {
@@ -920,6 +949,42 @@ fn flush_mcast_groups<R: RouterOps>(
     }
 }
 
+/// Emit the OGM of `len` bytes in `tx_buffer`, which has just been emitted for
+/// every link at once, again for each link it is too long for, made to fit
+/// ([`fit_relayed_ogm`]). [`plan_dispatch`] keeps the first copy off
+/// those links.
+fn fit_reflood_to_capped_links<R: RouterOps>(
+    router: &R,
+    len: usize,
+    fan_out: &[Option<FanOut>],
+    tx_buffer: &mut [u8],
+    sink: &mut impl MeshSink,
+) {
+    // Shortened in place, so one of two capped links may get the other's shorter
+    // copy. Any copy can be used, and a node with two such links is rare.
+    let mut short = len;
+    for idx in 0..fan_out.len() {
+        let limit = ogm_limit(fan_out, idx, usize::MAX);
+        if len <= limit || !router.link_may_tx(idx, Some(BatmanPacketType::Ogm)) {
+            continue;
+        }
+        let Some(fitted) = fit_relayed_ogm(&mut tx_buffer[..short], limit) else {
+            trace!(
+                iface_idx = idx,
+                len, limit, "drop: relayed ogm over link cap"
+            );
+            continue;
+        };
+        short = fitted;
+        let _ = sink.emit(OutgoingFrame {
+            dst: Mac::BROADCAST,
+            protocol: DEFAULT_BATMAN_ETHER_TYPE,
+            payload: &tx_buffer[..short],
+            egress: Egress::Iface(idx),
+        });
+    }
+}
+
 /// Process one received link-layer frame, folding the carrier's physical-layer
 /// `metrics` into the engine's link-quality table and planning any resulting
 /// re-flood/forward (to `sink.emit`) and local delivery (to
@@ -949,6 +1014,7 @@ pub fn handle_mesh_frame<R: RouterOps>(
     // *incoming* frame's length. That trim is right while a relay only
     // decrements a TTL and wrong the moment an outgoing frame is a different
     // size, which a shrinking destination list always is.
+    let mut reflooded = None;
     let (groups, ttl, overflowed) = {
         let mut collector = McastCollector::new(sink);
         let rx =
@@ -959,6 +1025,11 @@ pub fn handle_mesh_frame<R: RouterOps>(
             "frame decoded"
         );
         if let Some(f) = rx.forward {
+            if rx.pin_egress_iface.is_none()
+                && f.payload.first() == Some(&BatmanPacketType::Ogm.as_u8())
+            {
+                reflooded = Some(f.payload.len());
+            }
             // The single forwarded frame, unchanged in size from the one that
             // caused it; a staging refusal is the shell's to log.
             let _ = collector.sink.emit(OutgoingFrame {
@@ -983,6 +1054,10 @@ pub fn handle_mesh_frame<R: RouterOps>(
         }
         (collector.groups, collector.ttl, collector.overflowed)
     };
+
+    if let Some(len) = reflooded {
+        fit_reflood_to_capped_links(router, len, fan_out, tx_buffer, sink);
+    }
 
     if overflowed {
         // Never silent: losing a destination group without a trace is the
@@ -1022,8 +1097,9 @@ fn ogm_limit(fan_out: &[Option<FanOut>], idx: usize, buffer: usize) -> usize {
 }
 
 /// Warn about each link too small to carry this node's own OGMs, on which
-/// [`poll_due_ogms`] stays silent. A cap is configuration, so a shell calls
-/// this once, when it knows its links. The embedded shell does not: a board's
+/// [`poll_due_ogms`] stays silent. A cap is configuration, but the size of an
+/// OGM goes with the groups the node has joined, so a shell calls this when it
+/// knows its links and when those change. The embedded shell does not: a board's
 /// caps are constants well above the floor, and the check costs it 370 B of
 /// flash. Nor does the tick shell, whose caller sets the caps after
 /// construction.
@@ -1049,7 +1125,7 @@ pub fn warn_undersized_links<R: RouterOps>(router: &R, fan_out: &[Option<FanOut>
 /// entry's frame size bounds what authentication may attach (design 45 §3.1).
 /// An interface with no entry, or `None`, gets the whole `tx_buffer`. One whose
 /// link cannot carry even the bare OGM emits nothing; [`warn_undersized_links`]
-/// says so at startup.
+/// says so.
 pub fn poll_due_ogms<R: RouterOps>(
     router: &mut R,
     now: Duration,
@@ -1091,13 +1167,15 @@ pub fn poll_due_ogms<R: RouterOps>(
 }
 
 /// Emit every re-flood and echo whose random wait is over (design 61), each out the one
-/// interface it waited for.
+/// interface it waited for. A re-flood too long for that interface's link, by
+/// its entry in `fan_out`, is made to fit ([`fit_relayed_ogm`]).
 ///
 /// Stops when `sink` has no room. What is left stays due, so a shell that folds
 /// [`RouterOps::next_reflood_after`] into its sleep comes straight back for it.
 pub fn poll_due_refloods<R: RouterOps>(
     router: &mut R,
     now: Duration,
+    fan_out: &[Option<FanOut>],
     tx_buffer: &mut [u8],
     sink: &mut impl MeshSink,
 ) {
@@ -1105,13 +1183,23 @@ pub fn poll_due_refloods<R: RouterOps>(
     while sink.has_room()
         && let Some((idx, f)) = router.poll_reflood(now, tx_buffer)
     {
+        // The frame is at the start of `tx_buffer`, where it can be changed.
+        let (dst, protocol, len) = (f.dst, f.protocol, f.payload.len());
+        let limit = ogm_limit(fan_out, idx, tx_buffer.len());
+        let Some(len) = fit_relayed_ogm(&mut tx_buffer[..len], limit) else {
+            trace!(
+                iface_idx = idx,
+                len, limit, "drop: relayed ogm over link cap"
+            );
+            continue;
+        };
         // `poll_reflood` has consulted this link's `tx_ogm`. There is room, so
         // a refusal is a frame the shell cannot hold at any time, and it logs
         // that itself.
         let _ = sink.emit(OutgoingFrame {
-            dst: f.dst,
-            protocol: f.protocol,
-            payload: f.payload,
+            dst,
+            protocol,
+            payload: &tx_buffer[..len],
             egress: Egress::Iface(idx),
         });
     }
@@ -1518,7 +1606,7 @@ pub fn poll_due_all<R: RouterAuthOps>(
     poll_due_challenges(router, now, tx_buffer, sink);
     poll_due_pings(router, now, tx_buffer, sink);
     poll_due_deliveries(router, now, tx_buffer, sink);
-    poll_due_refloods(router, now, tx_buffer, sink);
+    poll_due_refloods(router, now, fan_out, tx_buffer, sink);
 }
 
 /// A set of mesh-interface indices, as a bitmask.
@@ -1685,12 +1773,21 @@ pub fn plan_dispatch<'a, R: RouterOps>(
         // Otherwise let the router's metric-driven egress choice decide.
         Egress::Auto => match router.get_egress_interface(now, dst) {
             Some(EgressInterface::All) => {
-                for idx in 0..num_interfaces {
+                for (idx, link) in fan_out.iter().enumerate() {
                     // Per-link transmit gate: skip a link that does not send
                     // this traffic class (an OGM re-flood onto a `tx_ogm`-off
                     // link, or any broadcast onto a listen-only link).
                     if !router.link_may_tx(idx, pkt_type) {
                         trace!(iface_idx = idx, "drop: tx gate disabled on this link");
+                        continue;
+                    }
+                    // A re-flood too long for this link was emitted again for
+                    // it alone (`fit_reflood_to_capped_links`).
+                    if pkt_type == Some(BatmanPacketType::Ogm)
+                        && link.is_some_and(|link| {
+                            LINK_FRAME_HEADER_LEN + send_len > link.max_frame_len
+                        })
+                    {
                         continue;
                     }
                     targets.insert(idx);
@@ -1757,6 +1854,8 @@ pub fn plan_dispatch<'a, R: RouterOps>(
 /// Only the `Tag` form counts. `NonceTag` (a proof response) and `Fanout`
 /// (one transmission, several audiences) are left out, as the receiving side
 /// leaves them out of `accepted`, so the form is re-read from the body here.
+/// Of the tagged frames the ledger counts only those carrying data, which it
+/// decides itself, by one rule for both ends.
 ///
 /// Kept out of line on purpose. Inlined, the ledger's table scans made
 /// `plan_dispatch` large enough that the compiler stopped inlining its egress
@@ -1772,7 +1871,7 @@ fn note_directed_sent<R: RouterOps>(router: &mut R, dst: Mac, protocol: u16, bod
         return;
     }
     if let Some(auth) = router.auth_mut() {
-        auth.note_directed_sent(dst);
+        auth.note_directed_sent(dst, body);
     }
 }
 
@@ -2183,6 +2282,40 @@ mod tests {
             &inner[..],
             "trailer stripped, inner intact"
         );
+    }
+
+    /// An Ethernet card pads a frame to its 60-byte minimum, and a raw-L2 link
+    /// hands the padding up. A next-hop challenge is shorter than that: read
+    /// with its padding, the tag is looked for in the wrong place, no neighbor
+    /// ever proves itself, and a mesh with auth on has no routes.
+    #[test]
+    fn strip_directed_ignores_the_padding_of_a_short_ethernet_frame() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut router = CentralRouter::new(mac(1));
+        router.set_auth(member_auth(&authority, 1, mac(1)));
+        let mut peer = member_auth(&authority, 2, mac(2));
+        let ogm_from_peer = signed_ogm_bytes(&mut peer, mac(2), 1);
+        assert_eq!(
+            router.auth_mut().unwrap().verify_ogm(&ogm_from_peer),
+            OgmVerdict::Verified
+        );
+        let ogm_from_router = signed_ogm_bytes(router.auth_mut().unwrap(), mac(1), 1);
+        assert_eq!(peer.verify_ogm(&ogm_from_router), OgmVerdict::Verified);
+
+        let body_len = size_of::<BatmanNextHopChallengePacket>() + CHALLENGE_NONCE_LEN;
+        let mut tagged = vec![0x5A; body_len + DIRECTED_TRAILER_LEN];
+        tagged[0] = BatmanPacketType::NextHopChallenge.as_u8();
+        let (body, trailer) = tagged.split_at_mut(body_len);
+        peer.tag_directed(mac(1), body, trailer)
+            .expect("peer tags to a verified neighbor");
+        let body = body.to_vec();
+
+        let mut link = frame_bytes(mac(1), mac(2), DEFAULT_BATMAN_ETHER_TYPE, &tagged);
+        assert!(link.len() < 60, "a challenge is short enough to be padded");
+        link.resize(60, 0);
+        let stripped = strip_directed(&mut router, LinkFrame::ref_from_bytes(&link).unwrap())
+            .expect("a padded challenge is kept");
+        assert_eq!(&stripped.payload[..], &body[..], "without its padding");
     }
 
     /// A next-hop proof *response* must go back out exactly the interface its
@@ -2903,12 +3036,12 @@ mod tests {
         let (mut router, due) = router_with_two_waiting();
         let mut tx = [0u8; 256];
         let mut sink = OnePlace::default();
-        poll_due_refloods(&mut router, due, &mut tx, &mut sink);
+        poll_due_refloods(&mut router, due, &[], &mut tx, &mut sink);
         assert_eq!(sink.0.mesh.len(), 1);
         assert_eq!(router.next_reflood_after(due), Some(Duration::ZERO));
 
         let mut sink = OnePlace::default();
-        poll_due_refloods(&mut router, due, &mut tx, &mut sink);
+        poll_due_refloods(&mut router, due, &[], &mut tx, &mut sink);
         assert_eq!(sink.0.mesh.len(), 1);
         assert_eq!(router.next_reflood_after(due), None);
     }
@@ -3900,8 +4033,14 @@ mod tests {
     /// directed sub-types this change now demands a trailer on — so this
     /// doubles as coverage that an honest proof exchange still completes.
     fn prove_peer(router: &mut CentralRouter, peer: &mut OgmAuth) {
-        use wayfinder::batman::wire::BatmanNextHopChallengePacket;
         use wayfinder::batman::wire::BatmanNextHopResponsePacket;
+
+        // A neighbour's first answer only starts its delivery count (design 36
+        // §4.4). The second, below, is the one that is credited.
+        let auth = router.auth_mut().expect("auth is on");
+        let nonce = auth.issue_challenge(mac(2)).expect("a live neighbour");
+        let first = peer.answer_challenge(mac(1), &nonce).expect("live");
+        assert!(!auth.verify_challenge_response(mac(2), &first));
 
         let mut chal = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
         let (target, challenge) = router
@@ -4907,12 +5046,51 @@ mod tests {
         router
     }
 
-    /// Every OGM `router` emits in its first `secs` seconds under `caps`.
+    /// `router` hears OGM number `seqno` of node 3 on every one of `interfaces`.
+    /// Node 3 holds no revocation, so it lacks all of the router's.
+    fn hear_a_neighbor(router: &mut CentralRouter, interfaces: usize, seqno: u32, now: Duration) {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut peer = member_auth(&authority, 3, mac(3));
+        let header = BatmanOgmPacket {
+            packet_type: BatmanPacketType::Ogm.as_u8(),
+            version: wayfinder::batman::wire::BATMAN_VERSION,
+            // Not relayed, so the router sends only its own.
+            ttl: 1,
+            flags: 0,
+            seqno: seqno.to_be(),
+            orig: mac(3),
+            reserved: 0,
+            tq: 255,
+            tvlv_len: 0,
+        };
+        let mut ogm = [0u8; 512];
+        ogm[..core::mem::size_of::<BatmanOgmPacket>()].copy_from_slice(header.as_bytes());
+        let len = peer
+            .augment_ogm(0, &mut ogm, core::mem::size_of::<BatmanOgmPacket>())
+            .expect("augment");
+        let link = frame_bytes(
+            Mac::BROADCAST,
+            mac(3),
+            DEFAULT_BATMAN_ETHER_TYPE,
+            &ogm[..len],
+        );
+        let mut tx = [0u8; 1500];
+        for idx in 0..interfaces {
+            let frame = LinkFrame::ref_from_bytes(&link).unwrap();
+            let _ = router.handle_frame(now, idx, frame, &mut tx, &mut ());
+        }
+    }
+
+    /// Every OGM `router` emits in its first `secs` seconds under `caps`, with
+    /// one neighbour on every interface that never takes a revocation in.
     fn ogms_for(router: &mut CentralRouter, caps: &[Option<FanOut>], secs: u64) -> Vec<Captured> {
         let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
         let mut sink = CaptureSink::default();
         for step in 0..secs * 10 {
             let now = Duration::from_millis(step * 100);
+            if step % 10 == 0 {
+                hear_a_neighbor(router, caps.len(), step as u32 + 1, now);
+            }
             poll_due_ogms(router, now, caps, &mut tx, &mut sink);
         }
         sink.mesh
@@ -4934,8 +5112,9 @@ mod tests {
             .filter(move |ogm| ogm.egress == Egress::Iface(idx))
     }
 
-    /// Full certificates: a capped link gets every OGM, without the record it
-    /// has no room for, and an uncapped one carries the record (wf-233).
+    /// Full certificates leave no room for the record on a capped link, so every
+    /// second OGM there gives up its certificate for one. An uncapped link
+    /// carries both (wf-233).
     #[test]
     fn an_ogm_with_a_pending_revocation_fits_a_capped_link() {
         let mut router = signed_router(2, 1, false);
@@ -4944,13 +5123,17 @@ mod tests {
         assert!(on(&ogms, 1).count() >= 5);
         for ogm in on(&ogms, 1) {
             assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
-            assert_eq!(revocations_in(ogm), []);
         }
+        let first: Vec<_> = on(&ogms, 1)
+            .take(4)
+            .map(|o| revocations_in(o).len())
+            .collect();
+        assert_eq!(first, [1, 0, 1, 0]);
         assert_eq!(revocations_in(on(&ogms, 0).next().unwrap()), [mac(20)]);
     }
 
-    /// Lazy certificates leave room for one record, so successive OGMs carry
-    /// one each.
+    /// The certificate's fingerprint leaves room for one record, so the OGMs
+    /// that have one carry one each, in turn.
     #[test]
     fn a_lazy_ogm_on_a_capped_link_carries_what_fits() {
         let mut router = signed_router(1, 2, true);
@@ -4960,9 +5143,9 @@ mod tests {
             assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
         }
         let carried: Vec<_> = ogms.iter().map(revocations_in).collect();
-        let first = carried.iter().position(|macs| !macs.is_empty()).unwrap();
-        assert_eq!(carried[first], [mac(20)]);
-        assert_eq!(carried[first + 1], [mac(21)]);
+        let mut with_records = carried.iter().filter(|macs| !macs.is_empty());
+        assert_eq!(with_records.next().unwrap(), &[mac(20)]);
+        assert_eq!(with_records.next().unwrap(), &[mac(21)]);
     }
 
     /// Faster links share the flood budget, and must not spend it before a
@@ -5002,6 +5185,40 @@ mod tests {
         assert!(router.next_broadcast_after(Duration::from_millis(9_900)) > Duration::ZERO);
     }
 
+    /// A Linux node's profile has room for 64 groups, more than a BLE frame does.
+    /// What counts is how many it has joined.
+    #[test]
+    fn a_host_sized_router_is_heard_on_ble() {
+        type HostRouter = wayfinder::router_for!(wayfinder::host);
+        // A host-sized router does not fit a test thread's stack.
+        std::thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn(|| {
+                let mut router = std::boxed::Box::new(HostRouter::with_capacities(mac(2)));
+                let i_min = Duration::from_secs(1);
+                router.configure_interface_ogm(0, i_min, i_min, Duration::ZERO);
+                let caps = [Some(FanOut::broadcast(BLE_CAP))];
+                let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
+                for (joined, heard) in [(0, true), (39, true), (40, false)] {
+                    let groups: Vec<Mac> =
+                        (0..joined).map(|n| Mac([1, 0, 0x5e, 0, 0, n])).collect();
+                    router.set_local_mcast_groups(Duration::ZERO, &groups);
+                    let mut sink = CaptureSink::default();
+                    for s in 0..5 {
+                        let now = Duration::from_secs(u64::from(joined) + s);
+                        poll_due_ogms(&mut *router, now, &caps, &mut tx, &mut sink);
+                    }
+                    assert_eq!(!sink.mesh.is_empty(), heard, "{joined} groups");
+                    for ogm in &sink.mesh {
+                        assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// No cap, and a cap as large as the buffer, change no byte.
     #[test]
     fn an_uncapped_interface_is_built_as_before() {
@@ -5015,5 +5232,273 @@ mod tests {
         );
         assert_eq!(revocations_in(&uncapped[0]).len(), 4);
         assert_eq!(uncapped, roomy);
+    }
+
+    /// What an OGM carries: the certificate or its fingerprint, and the groups or
+    /// the mark that they were left out.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Carries {
+        certificate: bool,
+        groups: bool,
+    }
+
+    fn carries(ogm: &Captured) -> Carries {
+        use wayfinder::batman::wire::TvlvType;
+        use wayfinder::batman::wire::find_tvlv;
+        use wayfinder::batman::wire::groups_left_out;
+        let tail = &ogm.payload[core::mem::size_of::<BatmanOgmPacket>()..];
+        let has = |record| find_tvlv(tail, record).is_some();
+        assert_ne!(has(TvlvType::Cert), has(TvlvType::CertFp));
+        assert!(!(has(TvlvType::Mcast) && groups_left_out(&ogm.payload)));
+        Carries {
+            certificate: has(TvlvType::Cert),
+            groups: !groups_left_out(&ogm.payload),
+        }
+    }
+
+    const WHOLE: Carries = Carries {
+        certificate: true,
+        groups: true,
+    };
+    const ONLY_CERTIFICATE: Carries = Carries {
+        certificate: true,
+        groups: false,
+    };
+    const ONLY_GROUPS: Carries = Carries {
+        certificate: false,
+        groups: true,
+    };
+
+    fn joined(groups: u8) -> Vec<Mac> {
+        (0..groups).map(|n| Mac([1, 0, 0x5e, 0, 0, n])).collect()
+    }
+
+    /// With two joined groups a full-certificate OGM is over BLE's cap before
+    /// anything is attached. It carries the certificate or the groups there, a
+    /// good share of each, and both on a link with room.
+    #[test]
+    fn an_own_ogm_too_long_for_a_link_carries_the_certificate_or_the_groups() {
+        for groups in [2, 16] {
+            let mut router = signed_router(2, 0, false);
+            router.set_local_mcast_groups(Duration::ZERO, &joined(groups));
+            let ogms = ogms_for(&mut router, &[None, Some(FanOut::broadcast(BLE_CAP))], 40);
+
+            assert!(on(&ogms, 0).all(|ogm| carries(ogm) == WHOLE));
+            let mut certificates = 0;
+            let on_ble: Vec<_> = on(&ogms, 1).collect();
+            for ogm in &on_ble {
+                assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
+                match carries(ogm) {
+                    ONLY_CERTIFICATE => certificates += 1,
+                    other => assert_eq!(other, ONLY_GROUPS),
+                }
+            }
+            let share = certificates * 100 / on_ble.len();
+            assert!((30..=70).contains(&share), "{share}% of {}", on_ble.len());
+        }
+    }
+
+    /// With lazy certificates the few OGMs that carry one keep it, since all the
+    /// others name the groups.
+    #[test]
+    fn a_lazy_announcement_too_long_for_a_link_keeps_the_certificate() {
+        let mut router = signed_router(1, 0, true);
+        router.set_local_mcast_groups(Duration::ZERO, &joined(4));
+        let ogms = ogms_for(&mut router, &[Some(FanOut::broadcast(BLE_CAP))], 40);
+        let got: Vec<_> = ogms.iter().map(carries).collect();
+        assert_eq!(
+            got[..4],
+            [
+                ONLY_CERTIFICATE,
+                ONLY_CERTIFICATE,
+                ONLY_CERTIFICATE,
+                ONLY_GROUPS
+            ]
+        );
+        assert!(
+            got.iter()
+                .all(|c| [ONLY_CERTIFICATE, ONLY_GROUPS].contains(c))
+        );
+    }
+
+    /// From 10 groups on, a revocation has no room beside them even with the
+    /// fingerprint. Every second OGM leaves them out for it, until every record
+    /// has crossed (wf-anmm).
+    #[test]
+    fn a_revocation_crosses_a_capped_link_from_a_node_in_many_groups() {
+        for (lazy, groups) in [(true, 10), (true, 16), (false, 16)] {
+            let case = std::format!("lazy: {lazy}, {groups} groups");
+            let mut router = signed_router(1, 2, lazy);
+            router.set_local_mcast_groups(Duration::ZERO, &joined(groups));
+            let ogms = ogms_for(&mut router, &[Some(FanOut::broadcast(BLE_CAP))], 40);
+
+            for n in [20, 21] {
+                assert!(ogms.iter().any(|o| revocations_in(o) == [mac(n)]), "{case}");
+            }
+            for pair in ogms.windows(2) {
+                assert!(LINK_FRAME_HEADER_LEN + pair[0].payload.len() <= BLE_CAP);
+                assert!(pair.iter().any(|o| revocations_in(o).is_empty()), "{case}");
+            }
+            assert!(ogms.iter().any(|o| carries(o).groups), "{case}");
+        }
+    }
+
+    /// The address of a node in `groups` groups, and full-certificate OGMs of its.
+    fn origin_in(groups: u8) -> (Mac, Vec<Captured>) {
+        let mut origin = signed_router(1, 0, false);
+        origin.set_local_mcast_groups(Duration::ZERO, &joined(groups));
+        let sent = ogms_for(&mut origin, &[None], 20);
+        assert!(sent.iter().all(|ogm| carries(ogm) == WHOLE));
+        // Its certificate gives it this address.
+        (origin.self_ident(), sent)
+    }
+
+    /// What a relay sends on an uncapped link and on BLE when it passes on the
+    /// `nth` OGM of `origin`, and whether that OGM waited first.
+    fn relayed(origin: &(Mac, Vec<Captured>), nth: usize, lazy: bool) -> (Vec<Captured>, bool) {
+        let (origin_mac, sent) = origin;
+        let mut relay = CentralRouter::new(mac(9));
+        relay.set_lazy_cert_distribution(lazy);
+        for idx in 0..2 {
+            relay.configure_interface_ogm(
+                idx,
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::ZERO,
+            );
+        }
+        relay.pace_refloods();
+        let caps = [None, Some(FanOut::broadcast(BLE_CAP))];
+        let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
+        let mut sink = CaptureSink::default();
+        // Only a known neighbour that has echoed the relay's own OGM is relayed.
+        let own = relay.poll(Duration::ZERO, 0, &mut tx).unwrap();
+        let own = BatmanOgmPacket::read_from_prefix(own.payload).unwrap().0;
+        relay.on_interface_emitted(0, Duration::ZERO);
+        let echo = wayfinder::batman::wire::BatmanOgmEchoPacket {
+            packet_type: BatmanPacketType::OgmEcho.as_u8(),
+            version: wayfinder::batman::wire::BATMAN_VERSION,
+            orig: mac(9),
+            seqno: own.seqno,
+        };
+        for payload in [&sent[0].payload, echo.as_bytes(), &sent[nth].payload] {
+            let link = frame_bytes(
+                Mac::BROADCAST,
+                *origin_mac,
+                DEFAULT_BATMAN_ETHER_TYPE,
+                payload,
+            );
+            handle_mesh_frame(
+                Duration::ZERO,
+                &mut relay,
+                0,
+                LinkFrame::ref_from_bytes(&link).unwrap(),
+                LinkMetrics::default(),
+                &mut tx,
+                &caps,
+                &mut sink,
+            );
+        }
+        let is_ogm = |f: &Captured| f.payload[0] == BatmanPacketType::Ogm.as_u8();
+        let waited = !sink.mesh.iter().any(is_ogm);
+        poll_due_refloods(
+            &mut relay,
+            Duration::from_secs(1),
+            &caps,
+            &mut tx,
+            &mut sink,
+        );
+        sink.mesh.retain(is_ogm);
+        (sink.mesh, waited)
+    }
+
+    /// One group makes a relayed full-certificate OGM too long for BLE (wf-xw0d).
+    /// The relay leaves out the certificate or the groups there, both for an OGM
+    /// that waited and for one too long to wait. Both kinds verify: with the
+    /// certificate at a node that never heard of the origin, and with the
+    /// fingerprint at one that holds the certificate.
+    #[test]
+    fn a_relayed_ogm_too_long_for_a_link_carries_the_certificate_or_the_groups() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        for (groups, waits) in [(1, true), (4, true), (5, false), (16, false)] {
+            let origin = origin_in(groups);
+            let mut far = member_auth(&authority, 3, mac(3));
+            let mut certificates = 0;
+            for nth in 1..=12 {
+                let case = std::format!("{groups} groups, OGM {nth}");
+                let (sent, waited) = relayed(&origin, nth, false);
+                assert_eq!(waited, waits, "{case}");
+                let elsewhere = if waits {
+                    Egress::Iface(0)
+                } else {
+                    Egress::Auto
+                };
+                let whole: Vec<_> = sent.iter().filter(|f| f.egress == elsewhere).collect();
+                assert_eq!(whole.len(), 1, "{case}");
+                assert_eq!(carries(whole[0]), WHOLE, "{case}");
+
+                let on_ble: Vec<_> = on(&sent, 1).collect();
+                assert_eq!(on_ble.len(), 1, "{case}");
+                assert!(LINK_FRAME_HEADER_LEN + on_ble[0].payload.len() <= BLE_CAP);
+                let check = |far: &mut OgmAuth| {
+                    let verdict = far.verify_ogm(&on_ble[0].payload);
+                    assert_eq!(verdict, OgmVerdict::Verified, "{case}");
+                };
+                match carries(on_ble[0]) {
+                    ONLY_CERTIFICATE => {
+                        certificates += 1;
+                        check(&mut member_auth(&authority, 3, mac(3)));
+                    }
+                    other => assert_eq!(other, ONLY_GROUPS, "{case}"),
+                }
+                assert_eq!(far.verify_ogm(&whole[0].payload), OgmVerdict::Verified);
+                check(&mut far);
+            }
+            assert!((3..=9).contains(&certificates), "{certificates} of 12");
+        }
+    }
+
+    /// What the relay itself does with its certificate says nothing about how
+    /// often the origin sends one, so it takes turns all the same.
+    #[test]
+    fn a_lazy_relay_passes_on_the_groups_too() {
+        let origin = origin_in(1);
+        let kinds: Vec<_> = (1..=12)
+            .map(|nth| carries(on(&relayed(&origin, nth, true).0, 1).next().unwrap()))
+            .collect();
+        assert!(kinds.contains(&ONLY_CERTIFICATE) && kinds.contains(&ONLY_GROUPS));
+    }
+
+    /// The copy that goes out on every link at once skips one it does not fit,
+    /// which is sent its own. Otherwise that link would refuse it, and count an
+    /// error each time.
+    #[test]
+    fn a_flooded_ogm_is_not_planned_for_a_link_it_does_not_fit() {
+        let (sent, _) = relayed(&origin_in(5), 1, false);
+        let whole = sent.iter().find(|f| f.egress == Egress::Auto).unwrap();
+        let mut buf = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
+        let len = whole.payload.len();
+        buf[..len].copy_from_slice(&whole.payload);
+        let plan = plan_dispatch(
+            &mut router_with_interfaces(2),
+            Duration::ZERO,
+            whole.dst,
+            whole.protocol,
+            Egress::Auto,
+            len,
+            &mut buf,
+            &[None, Some(FanOut::broadcast(BLE_CAP))],
+        )
+        .unwrap();
+        assert_eq!(plan.targets.iter().collect::<Vec<_>>(), [0]);
+    }
+
+    /// An OGM that fits goes on unchanged.
+    #[test]
+    fn a_relayed_ogm_that_fits_keeps_its_certificate() {
+        let (sent, _) = relayed(&origin_in(0), 1, false);
+        assert_eq!(sent.len(), 2);
+        assert!(sent.iter().all(|ogm| carries(ogm) == WHOLE));
+        assert_eq!(sent[0].payload, sent[1].payload);
     }
 }

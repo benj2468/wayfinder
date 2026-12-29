@@ -116,6 +116,7 @@ passed in.
   full-cert OGM is 270 B with nothing attached, so a multicast TVLV alone
   takes it over. Nothing the relay may remove is left in it: the certificate
   and signature are the originator's. §3.6 says what to do instead.
+  *Done since, in §3.7.*
 - **Raising BLE's ceiling** (§8, alternative A).
 - **#235** (`RenewReq` is 283 B). That frame is directed and built once. Its
   fix is to shrink the request (design 24 revision, security lane).
@@ -159,7 +160,8 @@ budget. So with BLE's 256 B payload limit:
   sure that across successive OGMs it is a different record each time. This
   holds up to 9 joined multicast groups. The multicast TVLV takes 4 B plus
   6 B per group, so with 10 the OGM would be 98 + 64 + 96 = 258 B, and a lazy
-  node with 10 to 16 groups sends none of its revocations over BLE (wf-anmm).
+  node with 10 to 16 groups sends none of its revocations over BLE. §3.7 fixes
+  that.
 
 With a 512 B cap (498 B payload), a full-cert OGM carries two records and a
 lazy one all four.
@@ -334,19 +336,22 @@ declares.
 
   `size_of::<BatmanOgmPacket>()` (18 B)
   + `size_of::<BatmanTvlvHdr>()` (4 B)
-  + `LOCAL_MCAST × 6 B`
+  + 6 B per joined group, and no TVLV header with none
 
-That is 118 B of payload, or a 132 B frame cap, at the default profile of 16
-groups. A profile that shrinks `LOCAL_MCAST` lowers it. `RouterOps` gains
-`ogm_floor()`, computed from the router's own profile constants, so the
-floor always matches the engine it guards.
+That is 118 B of payload, or a 132 B frame cap, for the 16 groups a node of the
+default profile can join. `RouterOps` gains `ogm_floor()`, computed from the
+groups joined now, so the floor always matches what the engine writes.
+
+*Corrected 2026-12-27 (wf-ogmf).* The floor first counted every group the profile
+has room for. The `host` profile holds 64, so every `wayfinder-tap` had a floor of
+406 B, sent no OGM over BLE at all, and said so in a `warn!`.
 
 **Who enforces it:** `poll_due_ogms`, which is in this design's scope. The
 engine is not touched. When `limit < router.ogm_floor()`, it does not call
 `poll` for that interface. It still calls `on_interface_emitted`, so the
 Trickle timer advances and the due-set shrinks, exactly as for a `tx_ogm`-off
-link today. No medium in the tree declares a cap under 132 B, so this is a
-configuration error and not a run-time state. A bounds check inside the
+link today. No medium in the tree declares a cap under 132 B, so only a Linux
+node in many groups gets there: 40 of them over BLE. A bounds check inside the
 engine would be the belt-and-braces version. It is the routing engineer's
 change to make, and this design does not need it.
 
@@ -354,7 +359,7 @@ change to make, and this design does not need it.
 OGM interval:
 - **Below the floor:** `poll_due_ogms` logs each skip at `trace!` as
   `"drop: link cap below ogm floor"`. The host shell also logs one `warn!` at
-  startup for an interface whose cap is below `ogm_floor()`
+  startup, and when the joined groups change, for an interface whose cap is below `ogm_floor()`
   (`warn_undersized_links`). The other two shells do not:
   - embedded: a board's caps are constants well above the floor, and the check
     costs 370 B of flash;
@@ -379,6 +384,10 @@ interface and both lengths.
 
 ### 3.6 Full-cert on legacy BLE: say so at startup
 
+> **Superseded by design 68 §3.4.** A full-cert node now sends its certificate's
+> fingerprint in every second OGM while it owes a revocation that does not fit
+> beside the certificate. So revocations do cross BLE, and the startup warning is gone.
+
 After Parts 1 and 2, full-cert distribution on a legacy BLE link has:
 - 10 B of headroom on a forwarded OGM;
 - 0 B on a forwarded OGM that also carries a multicast TVLV.
@@ -395,6 +404,78 @@ distribution "the intended shape for a constrained link like this one".
 A warning, not a refusal: a two-node bench pair with no multicast and no
 revocations works, and refusing to start would break it for no gain. The
 boards have no BLE mesh link configured by default and need nothing.
+
+### 3.7 Certificate and groups in turn (added 2026-12-27)
+
+An OGM that is too long for its link with everything in it leaves something out
+there, on the node that sends it and on every relay (`wf-xw0d`, `wf-anmm`):
+
+- **The certificate and the groups do not both fit:** about every second OGM
+  carries the certificate and no groups, and the others the groups and the
+  certificate's fingerprint. Which one goes by the sequence number modulo 19, so
+  all relays choose alike and none keeps state. A link that meets only every
+  second or eighth number still gets both kinds, never more than four of one in a
+  row (`keeps_certificate`).
+- **With lazy distribution** a node's own announcements and beacons always keep the
+  certificate, since the OGMs between them name the groups. A node whose key cache
+  is full wants its certificate on every OGM (`wf-22cc`), so there the two take
+  turns. A relay always takes turns: it can't tell how often the originator sends its
+  certificate. A lazy node's certificate therefore crosses such a relay on about half
+  of its beacons.
+- **A revocation is owed and does not fit:** every second OGM carries the
+  fingerprint (design 68 §3.4), and leaves its groups out too if it must.
+
+An OGM without a multicast record says "in no group", and receivers drop the
+groups at once. So one that left them out says so, with version 2 in its `OgmSig`
+record header, and receivers keep the groups they know. A record of its own would
+not do: a relayed OGM with a full certificate is 270 B, BLE's whole frame. The mark
+is no more signed than the groups are. An attacker that sets it on every copy keeps
+old groups in place for as long as it goes on, as it can already by forging the list.
+That wastes multicast airtime and gives no access.
+
+**Cost.** A change of groups takes one more OGM on average to cross such a link, and
+a newcomer hears of them and of the certificate that much later. A node in more
+than 25 groups never fits them beside a signature on BLE, so nodes behind that link
+send its multicast traffic as if it had joined none, and nothing says so
+(`wf-g25b`). A relay's fingerprint can prompt certificate requests, also in a mesh with
+full certificates. The budget of design 39 holds those to a burst and then one per 30 s
+per node.
+
+Turns on a relay delay the first routes of a mesh with lazy certificates. With 10 in a
+row and one group each, all pairs had a route after 131 s (median of 200 runs), against
+87 s if the relay kept every certificate. But then the groups of a node that sends its
+certificate each time would never cross.
+
+**Old and new nodes together.** A node from before this reads an OGM that left its
+groups out as "in no group", so it drops the originator's groups on about every second
+OGM. Update all nodes together.
+
+**Measured** in the simulator, 300 s, 10% loss, a BLE hop between two halves of a mesh.
+"Routes" is the share of pairs across the hop that have one, over the last 200 s:
+
+| Mesh | Groups each | Certificates | Routes before | Routes now | BLE airtime now, extended adverts |
+| --- | --- | --- | --- | --- | --- |
+| 10 in a row | 0 | full | 99.9% | 99.9% | 0.22% |
+| 10 in a row | 1 | full | 20.0% | 99.2% | 0.19% |
+| 10 in a row | 4 | full | 0% | 99.8% | 0.17% |
+| 10 in a row | 4 | lazy | 22.3% | 97.9% | 0.15% |
+| 2 × 12 in range | 0 | full | 100% | 100% | 0.65% |
+| 2 × 12 in range | 4 | full | 0% | 100% | 0.53% |
+| 2 × 12 in range | 4 | lazy | 43.0% | 99.7% | 0.43% |
+| 2 × 12 in range, 8 key slots | 0 | full | 66% | 66% | 0.57% |
+| 2 × 12 in range, 8 key slots | 4 | full | 0% | 65% | 0.51% |
+
+The last two rows are the case design 68 §8 left open: relays that swap another node's
+certificate for its fingerprint, among nodes whose key caches are full (#594). There a
+run mostly has all its routes or none, whether or not the nodes are in groups, so what
+limits it is the cache (`wf-22cc`) and not the swap. The last row is 96 runs, the one
+above it 24.
+
+A mesh in no group sends the same bytes as before. One in groups now uses BLE for
+adverts that BLE used to refuse. With full certificates that is still less than one in
+no group uses, and with lazy ones a little more (0.43% against 0.39%). Only swapping
+the certificate for its fingerprint was tried first: 34% of routes in the second row,
+because the far side has no route yet to ask for the certificate over.
 
 ## 4. Correctness and edge cases
 

@@ -1,7 +1,7 @@
 # NixOS module for running a Wayfinder mesh node (`wayfinder-tap`) as a
 # systemd service. Exposed as `nixosModules.default` in the repo's
 # `flake.nix`; import it into a `nixosSystem`'s `modules` and set
-# `services.wayfinder.enable = true` plus `services.wayfinder.config`. See
+# `services.wayfinder.enable = true` plus a node in `services.wayfinder.nodes`. See
 # `nix/tests/simple.nix` for a complete worked example (also runnable as a
 # smoke test: `nix build .#wayfinder-simple`).
 #
@@ -26,7 +26,7 @@
 # of that setup wayfinder itself deliberately does not own, since (unlike a
 # TAP device) it does not create or address that interface. Only the
 # addressing/DHCP side lives here; `interface` must match the `interface`
-# named in `services.wayfinder.config.local_egress` for the two to describe
+# named in that node's `config.local_egress` for the two to describe
 # the same NIC.
 {
   lib,
@@ -37,7 +37,6 @@
 with pkgs;
 let
   wayfinderCfg = config.services.wayfinder;
-  configFile = writeText "wayfinder-config.json" (builtins.toJSON wayfinderCfg.config);
 
   # Which configured egress/link kinds actually need privilege, and which
   # privilege. A node's capabilities follow from what it was asked to carry:
@@ -52,21 +51,35 @@ let
     "RawL2"
     "RawIp"
   ];
-  egressKind = wayfinderCfg.config.local_egress.type or null;
-  linkKinds = map (link: link.type or "") (wayfinderCfg.config.links or [ ]);
-  usesKind = kind: egressKind == kind || lib.elem kind linkKinds;
-  derivedRawNetworkAccess = lib.any usesKind rawNetKinds;
-
-  # The WireGuard tunnel a `Tap` egress can carry, or null. An empty block turns
-  # it on with the binary's defaults.
-  wireguard = wayfinderCfg.config.local_egress.wireguard or null;
+  derivedRawNetworkAccess =
+    nodeConfig:
+    let
+      egressKind = nodeConfig.local_egress.type or null;
+      linkKinds = map (link: link.type or "") (nodeConfig.links or [ ]);
+      usesKind = kind: egressKind == kind || lib.elem kind linkKinds;
+    in
+    lib.any usesKind rawNetKinds;
 in
 {
 
   imports = [
     ./wayfinder-tailscale.nix
     ./wayfinder-headscale.nix
-  ];
+  ]
+  ++
+    map
+      (
+        option:
+        lib.mkRemovedOptionModule [ "services" "wayfinder" option ] ''
+          Set it on a node, `services.wayfinder.nodes.<name>.${option}`. Call the
+          node `wayfinder` to keep the state this machine already has in
+          /var/lib/wayfinder; under any other name it starts with a new identity.
+        ''
+      )
+      [
+        "config"
+        "rawNetworkAccess"
+      ];
 
   options.services.wayfinder = with lib; {
     enable = mkEnableOption "the wayfinder mesh node service";
@@ -76,35 +89,13 @@ in
       default = [ ];
       example = [ "eth1" ];
       description = ''
-        Interface names to open the management API port
-        (`config.server.addr`) and dashboard port (`web.listen`) on, via
+        Interface names to open every node's management API port
+        (its `config.server.addr`) and dashboard port (`web.listen`) on, via
         `networking.firewall.interfaces.<name>.allowedTCPPorts`. Ports are
         parsed straight out of those two addresses, so name only interfaces
         those services are actually meant to be reachable from — e.g. the
         same physical NIC named in `ethernetAccess.interface`, not a
         mesh-facing link.
-      '';
-    };
-
-    rawNetworkAccess = mkOption {
-      type = types.bool;
-      default = derivedRawNetworkAccess;
-      defaultText = literalMD "true when `config` names a `Tap`/`RawL2Egress` egress or a `RawL2`/`RawIp` link";
-      description = ''
-        Whether the node service is granted `CAP_NET_RAW`/`CAP_NET_ADMIN` and
-        access to `/dev/net/tun`.
-
-        Derived from `config` by default — true exactly when a `Tap` or
-        `RawL2Egress` egress, or a `RawL2`/`RawIp` link, is configured. A node
-        carrying only UDP/LoRa/BLE links needs neither capability — including
-        the cloud certificate authority, which has no egress and one `UdpMulti`
-        link over its tunnel — and with this false the unit additionally runs
-        under systemd's filesystem and privilege hardening.
-
-        Set it explicitly only to override that derivation — e.g. for a carrier
-        added at runtime through `SetConfig` that the startup config does not
-        name. Turning it off for a node that does need it fails at startup, when
-        the device or socket cannot be created.
       '';
     };
 
@@ -138,43 +129,124 @@ in
       '';
     };
 
-    # A freeform attrset rather than a typed submodule because it's just
-    # serialized straight to JSON and handed to `wayfinder-tap --config` — the
-    # binary owns the schema (see `bins/wayfinder-tap`), not this module.
-    config = mkOption {
-      type = types.submodule {
-        freeformType = types.attrsOf types.json;
-      };
+    nodes = mkOption {
       default = { };
-      description = ''
-        `wayfinder-tap` node configuration, serialized to JSON and passed via
-        `--config`. Same schema as the YAML config the binary accepts
-        directly: `local_egress`, `server`, `links`, and optionally
-        `provider`/`require_auth`/`lazy_cert_distribution` for mesh
-        segregation (see `libs/wayfinder-auth`).
-
-        For a segregated mesh (`require_auth = true`), identity/membership
-        certs can be wired in two ways: statically, via an `auth = { seed_path
-        = ...; cert_path = ...; trust_anchor_path = ...; }` block whose files
-        must exist on disk before `wayfinder.service` starts (provision them
-        with your secrets tooling of choice — this module does not); or at
-        runtime, against the *already-running* node's management API via
-        `wayfinder-ctl auth set --seed <seed> --cert <cert> --trust-anchor
-        <anchor>` (a oneshot service or activation script gated on
-        `wayfinder.service` being up).
-
-        A node that also sets `provider` may give `auth` only its `seed_path`:
-        holding the mesh root key, it derives its own certificate and the trust
-        anchor at startup rather than being provisioned copies of what it can
-        compute. Every other node needs both files, since a certificate it
-        issued to itself would attest to nothing.
+      example = literalExpression ''
+        {
+          mesh-a.config = {
+            local_egress = {
+              type = "Tap";
+              device_name = "mesh-a";
+              ip_address = "10.1.0.1";
+            };
+            server = {
+              type = "Tls";
+              addr = "127.0.0.1:7700";
+            };
+            links = [ { type = "RawL2"; interface = "wlan1"; ethertype = 51966; } ];
+          };
+        }
       '';
+      description = ''
+        The mesh nodes on this machine. Each is a separate node with its own
+        identity, so one machine can be in several meshes. They run only when
+        `enable` is set.
+
+        Node `<name>` is the service `<name>`, and its state is in
+        `/var/lib/<name>`. Renaming a node therefore gives it a new, empty
+        directory and so a new identity, unless you move the old one. Do not
+        pick the name of another service on the machine.
+
+        That directory is mounted over `/var/lib/wayfinder` for the service, so
+        paths in `config` are the same whatever the node is called:
+        `/var/lib/wayfinder/node.cert` there is `/var/lib/<name>/node.cert` on
+        the machine. Tools run outside the service need the second form, such as
+        `wayfinder-ctl --identity /var/lib/<name>/identity.seed`.
+
+        Give each node its own TAP device name and management port.
+
+        To route IP between meshes, also set
+        `boot.kernel.sysctl."net.ipv4.ip_forward" = 1`. It is not set here
+        because it makes the machine forward between all its interfaces, not
+        only between the meshes. `nix/tests/mesh-router.nix` is a complete
+        example.
+      '';
+      type = types.attrsOf (
+        types.submodule (
+          { config, ... }:
+          {
+            options = {
+              rawNetworkAccess = mkOption {
+                type = types.bool;
+                default = derivedRawNetworkAccess config.config;
+                defaultText = literalMD "true when `config` names a `Tap`/`RawL2Egress` egress or a `RawL2`/`RawIp` link";
+                description = ''
+                  Whether the node service is granted `CAP_NET_RAW`/`CAP_NET_ADMIN` and
+                  access to `/dev/net/tun`.
+
+                  Derived from `config` by default — true exactly when a `Tap` or
+                  `RawL2Egress` egress, or a `RawL2`/`RawIp` link, is configured. A node
+                  carrying only UDP/LoRa/BLE links needs neither capability — including
+                  the cloud certificate authority, which has no egress and one `UdpMulti`
+                  link over its tunnel — and with this false the unit additionally runs
+                  under systemd's filesystem and privilege hardening.
+
+                  Set it explicitly only to override that derivation — e.g. for a carrier
+                  added at runtime through `SetConfig` that the startup config does not
+                  name. Turning it off for a node that does need it fails at startup, when
+                  the device or socket cannot be created.
+                '';
+              };
+
+              # A freeform attrset rather than a typed submodule because it's just
+              # serialized straight to JSON and handed to `wayfinder-tap --config` — the
+              # binary owns the schema (see `bins/wayfinder-tap`), not this module.
+              config = mkOption {
+                type = types.submodule {
+                  freeformType = types.attrsOf types.json;
+                };
+                default = { };
+                description = ''
+                  `wayfinder-tap` node configuration, serialized to JSON and passed via
+                  `--config`. Same schema as the YAML config the binary accepts
+                  directly: `local_egress`, `server`, `links`, and optionally
+                  `provider`/`require_auth`/`lazy_cert_distribution` for mesh
+                  segregation (see `libs/wayfinder-auth`).
+
+                  For a segregated mesh (`require_auth = true`), identity/membership
+                  certs can be wired in two ways: statically, via an `auth = { seed_path
+                  = ...; cert_path = ...; trust_anchor_path = ...; }` block whose files
+                  must exist on disk before the node's service starts (provision them
+                  with your secrets tooling of choice — this module does not); or at
+                  runtime, against the *already-running* node's management API via
+                  `wayfinder-ctl auth set --seed <seed> --cert <cert> --trust-anchor
+                  <anchor>` (a oneshot service or activation script gated on
+                  the node's service being up).
+
+                  A node that also sets `provider` may give `auth` only its `seed_path`:
+                  holding the mesh root key, it derives its own certificate and the trust
+                  anchor at startup rather than being provisioned copies of what it can
+                  compute. Every other node needs both files, since a certificate it
+                  issued to itself would attest to nothing.
+                '';
+              };
+
+              logLevel = mkOption {
+                type = types.str;
+                default = wayfinderCfg.logLevel;
+                defaultText = literalExpression "config.services.wayfinder.logLevel";
+                description = "`RUST_LOG` filter for this node.";
+              };
+            };
+          }
+        )
+      );
     };
 
     logLevel = mkOption {
       type = types.str;
       default = "info";
-      description = "`RUST_LOG` filter for the dashboard service.";
+      description = "Default `RUST_LOG` filter for the nodes and the dashboard.";
     };
 
     web = {
@@ -297,7 +369,15 @@ in
 
       identityPath = mkOption {
         type = types.str;
-        default = "/var/lib/wayfinder/identity.seed";
+        default =
+          let
+            names = lib.attrNames wayfinderCfg.nodes;
+          in
+          if lib.length names == 1 then
+            "/var/lib/${lib.head names}/identity.seed"
+          else
+            throw "services.wayfinder.web.identityPath must be set, because this machine does not have exactly one node";
+        defaultText = literalMD "`/var/lib/<name>/identity.seed`, when the machine has exactly one node";
         description = ''
           The Ed25519 seed the dashboard proves possession of in the management
           TLS handshake. Against a local, un-enrolled node this is the node's
@@ -344,7 +424,7 @@ in
         example = "eth1";
         description = ''
           The physical NIC to address and serve DHCP on. Must match the
-          `interface` named in `services.wayfinder.config.local_egress` when
+          `interface` named in a node's `config.local_egress` when
           that is set to a `RawL2Egress` mechanism — this module only
           addresses the interface, it does not tell wayfinder to use it.
         '';
@@ -387,9 +467,9 @@ in
       let
         portOf = addr: lib.toInt (lib.last (lib.splitString ":" addr));
         ports =
-          lib.optional (wayfinderCfg.config.server.addr or null != null) (
-            portOf wayfinderCfg.config.server.addr
-          )
+          lib.concatMap (
+            node: lib.optional (node.config.server.addr or null != null) (portOf node.config.server.addr)
+          ) (lib.attrValues wayfinderCfg.nodes)
           ++ lib.optional wayfinderCfg.web.enable (portOf wayfinderCfg.web.listen);
       in
       {
@@ -401,11 +481,21 @@ in
 
     # The other nodes' packets reach the tunnel through the TAP, where the
     # default firewall drops them: replies get in, but a node that has sent
-    # nothing first can never be reached. WireGuard answers only known keys.
-    (lib.mkIf (wayfinderCfg.enable && wireguard != null) {
-      networking.firewall.interfaces.${wayfinderCfg.config.local_egress.device_name}.allowedUDPPorts = [
-        (wireguard.port or 51820)
-      ];
+    # nothing first can never be reached. WireGuard answers only known keys. An
+    # empty `wireguard` block turns the tunnel on with the binary's defaults.
+    (lib.mkIf wayfinderCfg.enable {
+      networking.firewall.interfaces = lib.mkMerge (
+        lib.mapAttrsToList (
+          _: node:
+          let
+            egress = node.config.local_egress or { };
+            wireguard = egress.wireguard or null;
+          in
+          lib.optionalAttrs (wireguard != null) {
+            ${egress.device_name}.allowedUDPPorts = [ (wireguard.port or 51820) ];
+          }
+        ) wayfinderCfg.nodes
+      );
     })
 
     (lib.mkIf (wayfinderCfg.enable || wayfinderCfg.web.enable) {
@@ -485,21 +575,23 @@ in
           RestartSec = "5s";
 
           # The same user as the node, so the identity seed under
-          # /var/lib/wayfinder is readable without loosening its mode.
+          # /var/lib is readable without loosening its mode.
           User = "wayfinder";
           Group = "wayfinder";
 
           Environment = [ "RUST_LOG=${wayfinderCfg.web.logLevel}" ];
         };
 
-        # Ordered after the node when one runs here, so the first poll has
+        # Ordered after the nodes when any run here, so the first poll has
         # something to reach. Only `after`, not `requires`: the dashboard
         # reconnects on its own, and a node restart should not take the
         # dashboard down with it.
         after = [
           "network-online.target"
         ]
-        ++ lib.optional wayfinderCfg.enable "wayfinder.service";
+        ++ lib.optionals wayfinderCfg.enable (
+          map (name: "${name}.service") (lib.attrNames wayfinderCfg.nodes)
+        );
         wants = [ "network-online.target" ];
 
         wantedBy = [ "multi-user.target" ];
@@ -520,9 +612,11 @@ in
       # reachable by the `wayfinder` user; a CA (or a UDP/LoRa/BLE node) never
       # opens it, and widening a device node for a service that does not use it
       # is exactly the kind of grant that outlives its reason.
-      services.udev.extraRules = lib.mkIf wayfinderCfg.rawNetworkAccess ''
-        KERNEL=="tun", GROUP="wayfinder", MODE="0660", OPTIONS+="static_node=net/tun"
-      '';
+      services.udev.extraRules =
+        lib.mkIf (lib.any (node: node.rawNetworkAccess) (lib.attrValues wayfinderCfg.nodes))
+          ''
+            KERNEL=="tun", GROUP="wayfinder", MODE="0660", OPTIONS+="static_node=net/tun"
+          '';
 
       # A wayfinder node makes credential decisions against the wall clock —
       # certificate validity windows, invitation expiry, lockouts, revocation
@@ -576,24 +670,25 @@ in
       services.chrony.extraConfig = "rtcsync";
 
       systemd.tmpfiles.settings = {
-        "10-wayfinder" = {
-          "/var/lib/wayfinder" = {
+        "10-wayfinder" = lib.mapAttrs' (
+          name: _:
+          lib.nameValuePair "/var/lib/${name}" {
             d = {
               mode = "0755";
               user = "wayfinder";
               group = "wayfinder";
             };
-          };
-        };
+          }
+        ) wayfinderCfg.nodes;
       };
 
-      systemd.services.wayfinder = {
+      systemd.services = lib.mapAttrs (name: node: {
         enable = true;
-        description = "Wayfinder Systemd Service";
+        description = "Wayfinder mesh node (${name})";
 
         serviceConfig = {
           Type = "notify";
-          ExecStart = "${wayfinder-tap}/bin/wayfinder-tap --config ${configFile}";
+          ExecStart = "${wayfinder-tap}/bin/wayfinder-tap --config ${writeText "wayfinder-config.json" (builtins.toJSON node.config)}";
 
           Restart = "always";
           RestartSec = "5s";
@@ -602,11 +697,11 @@ in
           Group = "wayfinder";
 
           Environment = [
-            "RUST_LOG=${wayfinderCfg.logLevel}"
+            "RUST_LOG=${node.logLevel}"
           ];
         }
         // (
-          if wayfinderCfg.rawNetworkAccess then
+          if node.rawNetworkAccess then
             {
               CapabilityBoundingSet = [
                 "CAP_NET_RAW"
@@ -679,13 +774,19 @@ in
               # blocks writes.
               ReadWritePaths = [ "/var/lib/wayfinder" ];
             }
-        );
+        )
+        # The binary's default paths are all under `/var/lib/wayfinder`, the
+        # identity seed included. Mounting each node's own directory there keeps
+        # it off another node's identity, whatever its config leaves out.
+        // lib.optionalAttrs (name != "wayfinder") {
+          BindPaths = [ "/var/lib/${name}:/var/lib/wayfinder" ];
+        };
 
         after = [ "network-online.target" ];
         wants = [ "network-online.target" ];
 
         wantedBy = [ "multi-user.target" ];
-      };
+      }) wayfinderCfg.nodes;
     })
 
     (lib.mkIf wayfinderCfg.ethernetAccess.enable {

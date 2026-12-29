@@ -130,6 +130,31 @@ def test_router_snapshot_rejects_an_unresolvable_mac() -> None:
         generate.router_snapshot(sim, "a")
 
 
+def test_router_snapshot_reads_the_ledger_per_destination_and_first_hop() -> None:
+    """A ratio belongs to one (destination, first hop) pair: a hop that loses
+    traffic for d says nothing about its path to c."""
+    b, c, d = FakeMac("b"), FakeMac("c"), FakeMac("d")
+    driver = FakeDriver(
+        records=[
+            FakeRecord(d, b, [FakePath(b), FakePath(c)]),
+            FakeRecord(c, b, [FakePath(b)]),
+        ],
+        links=[FakeLink(b), FakeLink(c)],
+        delivery=[(d, b, 0.25, 40), (d, c, None, 3)],
+    )
+
+    snapshot = generate.router_snapshot(
+        _SimWithRouter(driver, {b: "b", c: "c", d: "d"}), "a"
+    )
+
+    to_d, to_c = snapshot.originators
+    assert [(p.delivery, p.delivery_judged) for p in to_d.paths] == [
+        (0.25, 40),
+        (None, 3),
+    ]
+    assert [(p.delivery, p.delivery_judged) for p in to_c.paths] == [(None, 0)]
+
+
 def test_router_snapshot_keeps_an_originator_with_no_usable_path() -> None:
     """`best_next_hop` is `None` when the router knows paths to an originator
     but none is selectable yet: on an open mesh, a relay heard only one way

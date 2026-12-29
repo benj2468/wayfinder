@@ -611,7 +611,7 @@ links:
   certificate. It requires a trust anchor (`auth` configured); without one it
   is refused at startup.
 - **`psk`**: `key_file`, never an inline key, because
-  `services.wayfinder.config` lands in the world-readable Nix store.
+  a node's `config` lands in the world-readable Nix store.
   `nix/modules/wayfinder.nix` gains `LoadCredential=` — not a capability. In
   Docker, `key_file` points at a mounted secret (`/run/secrets/…`). This is an
   operator-side input, like `auth.seed_path` (`libs/wayfinder/src/config.rs:

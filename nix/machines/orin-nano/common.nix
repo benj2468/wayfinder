@@ -22,7 +22,7 @@
       enable = true;
       interface = "enP8p1s0";
     };
-    config = {
+    nodes.wayfinder.config = {
       local_egress = {
         type = "RawL2Egress";
         interface = "enP8p1s0";
