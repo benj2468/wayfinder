@@ -5267,6 +5267,43 @@ mod tests {
         assert_eq!(engine.next_hop(now, mac(2)), Some(mac(4)));
     }
 
+    /// A newer number heard from an unusable neighbour sends nothing, so our
+    /// neighbours still route on the last offer and it must go on binding
+    /// selection, until too many numbers are owed to know which it belongs to.
+    #[test]
+    fn a_number_that_is_not_passed_on_keeps_the_bound_of_the_last_reflood() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.set_require_proof(true);
+        for neighbor in [3, 4] {
+            engine.note_proven(core::time::Duration::ZERO, mac(neighbor), 0);
+        }
+        feed(&mut engine, 1, &ogm_via(2, 3, 1, 200));
+        let relayed = ogm_via(2, 3, 2, 200);
+        assert_eq!(
+            reflood_claim(&mut engine, 2, &relayed),
+            Some((Some(mac(3)), 190))
+        );
+        let sent = ogm_via(2, 1, 2, 190);
+        let now = core::time::Duration::from_secs(2);
+        engine.note_reflooded(now, &LinkFrame::ref_from_prefix(&sent).unwrap().0.payload);
+        feed(&mut engine, 2, &ogm_via(2, 4, 2, 190));
+
+        let record = engine.originator_table.get_mut(&mac(2)).unwrap();
+        let path = record.paths.iter_mut().find(|p| p.neighbor_ident == mac(3));
+        path.unwrap().last_tq = 100;
+
+        // The originator itself, heard one way.
+        let last_kept = 2 + u32::from(crate::MAX_UNFLOODED);
+        for seqno in 3..=last_kept {
+            feed(&mut engine, 2, &ogm_via(2, 2, seqno, 255));
+            assert_eq!(engine.next_hop(now, mac(2)), Some(mac(3)), "{seqno}");
+            assert_eq!(engine.lookup_route(mac(2)), Some(mac(3)), "{seqno}");
+        }
+        feed(&mut engine, 2, &ogm_via(2, 2, last_kept + 1, 255));
+        assert_eq!(engine.next_hop(now, mac(2)), Some(mac(4)));
+        assert_eq!(engine.lookup_route(mac(2)), Some(mac(4)));
+    }
+
     /// A number still owed when its originator is evicted is owed after it is
     /// learned again.
     #[test]
