@@ -558,8 +558,11 @@ _ci-rust dir cmd:
 # body and the steady-state loop share one coroutine. Splitting bring-up from
 # the run loop is the fix; raising this percentage is not, and a third increase
 # should be spent on that instead.
+#
+# Built with a firmware key, as `stack-budget-esp32` is and for its reason:
+# without one the image has no update path, and `footprint` measures this image.
 [doc("Check the nRF52840-DK image's stack budget.")]
-stack-budget-nrf52840: (_ci-rust "bins/wayfinder-nrf52840" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18")
+stack-budget-nrf52840: (_ci-rust "bins/wayfinder-nrf52840" "WAYFINDER_FIRMWARE_KEY=\"${WAYFINDER_FIRMWARE_KEY:-" + dummy_firmware_key + "}\" cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18")
 
 [doc("Check the nRF52840 dongle image's stack budget.")]
 stack-budget-nrf52840-dongle: (_ci-rust "bins/wayfinder-nrf52840-dongle" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 --task-poll-pct 18")
@@ -595,8 +598,9 @@ clean-embedded: clean-esp32 clean-esp32s3
 build-nrf52840:
     cd bins/wayfinder-nrf52840 && cargo build --locked
 
-# The profile and the compiler that are actually flashed, and so the image
-# `stack-budget-nrf52840` reads. `build-nrf52840` stays on `debug` because that
+# The profile and the compiler that are actually flashed, as in
+# `stack-budget-nrf52840`, which adds a dummy firmware key when the environment
+# has none. `build-nrf52840` stays on `debug` because that
 # is what CI's cross-compile check wants -- a fast type-and-link check of the
 # bare-metal target.
 [doc("Build the nRF52840-DK firmware in release, as flashed.")]

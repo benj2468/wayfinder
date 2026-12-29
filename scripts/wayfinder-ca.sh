@@ -135,7 +135,7 @@ vpn_settings() {
 mesh_settings() {
     # shellcheck disable=SC2016
     (cd "$REPO_ROOT" && nix eval --raw \
-        ".#nixosConfigurations.wayfinder-ca.config.services.wayfinder.config.links" \
+        ".#nixosConfigurations.wayfinder-ca.config.services.wayfinder.nodes.wayfinder.config.links" \
         --apply 'ls: if ls == [ ] then "" else
                    let l = builtins.head ls; in "${(l.name or "udpm0")} ${l.bind_addr}"' 2>/dev/null)
 }
@@ -798,7 +798,7 @@ cmd_verify() {
         # relay between two spokes.
         check_skipped "this deployment configures no mesh link on the CA." \
             "Nothing below applies. If that is unexpected, the link is declared in" \
-            "nix/machines/wayfinder-ca/common.nix and rendered into services.wayfinder.config."
+            "nix/machines/wayfinder-ca/common.nix and rendered into the node's config."
     else
         verify_mesh_link "$ip" "$link_name" "$bind_addr"
     fi

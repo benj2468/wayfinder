@@ -447,6 +447,89 @@ pub fn stamp_prev_sender(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize
     Some(written)
 }
 
+/// The `version` of an [`TvlvType::OgmSig`] record in an OGM whose multicast
+/// groups were left out, because it would not fit a link with them.
+///
+/// An OGM with no [`TvlvType::Mcast`] record says that its originator is in no
+/// group. This one says nothing about them, so a receiver keeps those it knows.
+/// It is a version and not a record of its own because over BLE a relayed OGM
+/// with a full certificate has not one byte to spare. No more signed than the
+/// groups themselves are.
+pub const OGM_SIG_GROUPS_LEFT_OUT: u8 = 2;
+
+/// Where the first record of `tvlv_type` in `ogm`, a whole OGM with its header,
+/// starts, and how long its value is. `None` if there is none, or a record
+/// before it claims more bytes than there are.
+fn locate_tvlv(ogm: &[u8], tvlv_type: TvlvType) -> Option<(usize, usize)> {
+    let mut at = core::mem::size_of::<BatmanOgmPacket>();
+    loop {
+        let (hdr, rest) = BatmanTvlvHdr::ref_from_prefix(ogm.get(at..)?).ok()?;
+        let len = u16::from_be(hdr.len) as usize;
+        if len > rest.len() {
+            return None;
+        }
+        if hdr.tvlv_type == tvlv_type.as_u8() {
+            return Some((at, len));
+        }
+        at += TVLV_HDR_LEN + len;
+    }
+}
+
+/// Take `n` bytes out of `ogm` at `at`, and off the TVLV length in its header.
+/// Returns the OGM's new length.
+fn cut(ogm: &mut [u8], at: usize, n: usize) -> Option<usize> {
+    ogm.copy_within(at.checked_add(n)?.., at);
+    let (hdr, _) = BatmanOgmPacket::mut_from_prefix(ogm).ok()?;
+    hdr.tvlv_len = u16::from_be(hdr.tvlv_len).saturating_sub(n as u16).to_be();
+    Some(ogm.len() - n)
+}
+
+/// Replace the certificate in `ogm`, a whole OGM with its header, with its
+/// `fingerprint`, and return the OGM's new length.
+///
+/// `None`, with `ogm` unchanged, if it carries no certificate.
+pub fn put_fingerprint(ogm: &mut [u8], fingerprint: &[u8; 8]) -> Option<usize> {
+    let (at, len) = locate_tvlv(ogm, TvlvType::Cert)?;
+    let saved = len.checked_sub(fingerprint.len())?;
+    let (hdr, rest) = BatmanTvlvHdr::mut_from_prefix(ogm.get_mut(at..)?).ok()?;
+    hdr.tvlv_type = TvlvType::CertFp.as_u8();
+    hdr.len = (fingerprint.len() as u16).to_be();
+    rest.get_mut(..fingerprint.len())?
+        .copy_from_slice(fingerprint);
+    cut(ogm, at + TVLV_HDR_LEN + fingerprint.len(), saved)
+}
+
+/// Take the multicast groups out of `ogm`, a whole OGM with its header, and mark
+/// its signature record with [`OGM_SIG_GROUPS_LEFT_OUT`]. Returns the OGM's new
+/// length.
+///
+/// `None`, with `ogm` unchanged, if it names no groups or is not signed.
+pub fn leave_groups_out(ogm: &mut [u8]) -> Option<usize> {
+    locate_tvlv(ogm, TvlvType::Mcast)?;
+    let (sig, _) = locate_tvlv(ogm, TvlvType::OgmSig)?;
+    let (hdr, _) = BatmanTvlvHdr::mut_from_prefix(ogm.get_mut(sig..)?).ok()?;
+    hdr.version = OGM_SIG_GROUPS_LEFT_OUT;
+    cut_groups(ogm)
+}
+
+/// Take the multicast groups out of `ogm`, a whole OGM with its header that is not
+/// signed yet, and return its new length. Whoever signs it has to mark the
+/// signature record with [`OGM_SIG_GROUPS_LEFT_OUT`].
+///
+/// `None`, with `ogm` unchanged, if it names no groups.
+pub fn cut_groups(ogm: &mut [u8]) -> Option<usize> {
+    let (groups, len) = locate_tvlv(ogm, TvlvType::Mcast)?;
+    cut(ogm, groups, TVLV_HDR_LEN + len)
+}
+
+/// Whether the originator of `ogm`, a whole OGM with its header, is in groups it
+/// does not name ([`OGM_SIG_GROUPS_LEFT_OUT`]).
+pub fn groups_left_out(ogm: &[u8]) -> bool {
+    locate_tvlv(ogm, TvlvType::OgmSig)
+        .and_then(|(at, _)| BatmanTvlvHdr::ref_from_prefix(ogm.get(at..)?).ok())
+        .is_some_and(|(hdr, _)| hdr.version == OGM_SIG_GROUPS_LEFT_OUT)
+}
+
 /// The neighbour the forwarder of this OGM heard it from, if it said — the
 /// value of the **first** [`TvlvType::PrevSender`] record in `tail`.
 ///
@@ -1240,6 +1323,62 @@ mod tests {
         let len = stamp_prev_sender(&with, &mut out, mac(5)).unwrap();
         assert_eq!(out[..len], expected[..expected_len]);
         assert_eq!(stamped_len(&with), Some(len));
+    }
+
+    /// A whole OGM with these records.
+    fn ogm_with(records: &[(TvlvType, &[u8])]) -> Vec<u8> {
+        let tail = tvlv_region(records);
+        let mut ogm = vec![0u8; core::mem::size_of::<BatmanOgmPacket>()];
+        let hdr = BatmanOgmPacket::mut_from_bytes(&mut ogm).unwrap();
+        hdr.tvlv_len = (tail.len() as u16).to_be();
+        ogm.extend_from_slice(&tail);
+        ogm
+    }
+
+    /// What follows a record that shrinks or goes moves up, and every length
+    /// says so.
+    #[test]
+    fn an_ogm_is_shortened_in_place() {
+        let mcast = (TvlvType::Mcast, &[9u8, 9, 9][..]);
+        let cert = (TvlvType::Cert, &[7u8; 20][..]);
+        let fp = (TvlvType::CertFp, &[5u8; 8][..]);
+        let sig = (TvlvType::OgmSig, &[8u8; 12][..]);
+
+        let whole = ogm_with(&[mcast, cert, sig]);
+        assert!(!groups_left_out(&whole));
+
+        let mut got = whole.clone();
+        let len = put_fingerprint(&mut got, &[5; 8]).unwrap();
+        assert_eq!(got[..len], ogm_with(&[mcast, fp, sig]));
+
+        let mut got = whole;
+        let len = leave_groups_out(&mut got).unwrap();
+        assert!(groups_left_out(&got[..len]));
+        let sig_at = len - 12 - TVLV_HDR_LEN;
+        assert_eq!(got[sig_at + 1], OGM_SIG_GROUPS_LEFT_OUT);
+        got[sig_at + 1] = 1;
+        assert_eq!(got[..len], ogm_with(&[cert, sig]));
+    }
+
+    /// An OGM with nothing to take out, or cut short, is left as it was.
+    #[test]
+    fn an_ogm_that_cannot_be_shortened_is_unchanged() {
+        let mcast = (TvlvType::Mcast, &[9u8, 9, 9][..]);
+        let sig = (TvlvType::OgmSig, &[8u8; 12][..]);
+        let mut cut_short = ogm_with(&[mcast, sig]);
+        cut_short.pop();
+        for ogm in [
+            ogm_with(&[]),
+            ogm_with(&[sig]),
+            ogm_with(&[mcast]),
+            cut_short,
+            vec![1; 5],
+        ] {
+            let mut got = ogm.clone();
+            assert_eq!(put_fingerprint(&mut got, &[5; 8]), None);
+            assert_eq!(leave_groups_out(&mut got), None);
+            assert_eq!(got, ogm);
+        }
     }
 
     /// The enum's discriminants are the documented on-the-wire bytes.

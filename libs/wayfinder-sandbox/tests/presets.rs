@@ -268,19 +268,30 @@ mod jam_the_gateway {
         }
     }
 
+    /// `n01` and `n10` sit at the edge of the jammer's reach, so a run of lost
+    /// adverts empties one of their tables for a few seconds now and then: over
+    /// seeds 0-999 the worst node was cut off for 29% of the samples. A jammer
+    /// 2 dB stronger cuts one off for about half of them, and 3 dB for all.
     #[test]
     fn the_jammer_cuts_the_gateway_and_no_one_else() {
         let s = preset("jam-the-gateway");
         let j = &s.jammers[0];
-        let mid = ((j.on_s + j.off_s.unwrap()) / 2.0) as u64;
+        // By 20 s in, `hq`'s last neighbour has expired.
+        let (from, to) = (j.on_s as u64 + 20, j.off_s.unwrap() as u64);
         for seed in SEEDS {
             let mut e = engine(&s, seed);
-            let snap = at(&mut e, mid);
-            for n in &snap.nodes {
+            let snaps = trace(&mut e, from, to);
+            for (i, n) in s.nodes.iter().enumerate() {
+                let cut = snaps.iter().filter(|x| x.nodes[i].neighbours == 0).count();
                 if n.name == "hq" {
-                    assert_eq!(n.neighbours, 0, "seed {seed}: hq still hears someone");
+                    assert_eq!(cut, snaps.len(), "seed {seed}: hq still hears someone");
                 } else {
-                    assert!(n.neighbours > 0, "seed {seed}: {} is cut off too", n.name);
+                    assert!(
+                        cut * 3 <= snaps.len(),
+                        "seed {seed}: {} is cut off too, for {cut} of {} s",
+                        n.name,
+                        snaps.len()
+                    );
                 }
             }
         }

@@ -145,11 +145,16 @@ def mesh(root_seed: bytes, mac_seed: int) -> Mesh:
 
 
 def build_simulation(
-    seed: int = 0, *, joiners: bool = True, mac_seed: int | None = None
+    seed: int = 0,
+    *,
+    joiners: bool = True,
+    mac_seed: int | None = None,
+    track_data: bool = False,
 ) -> Simulation:
     """The authenticated field grid, plus (with `joiners`) the outsiders and
     the new member, all on one shared radio channel. `mac_seed` draws the run's
-    OGM schedule; unset, it follows `seed`."""
+    OGM schedule; unset, it follows `seed`. `track_data` turns delivery reports
+    on across the grid."""
     if mac_seed is None:
         mac_seed = seed
     grid = [
@@ -157,6 +162,7 @@ def build_simulation(
             node_name(r, c),
             mobility=Static(Vec3(c * SPACING_M, r * SPACING_M, 2.0)),
             credential=Credential(),
+            track_data=track_data,
         )
         for r in range(ROWS)
         for c in range(COLS)

@@ -108,6 +108,8 @@ const ORIG_OFF: usize = 8;
 const TVLV_LEN_OFF: usize = OGM_HDR - 2;
 /// Length of an Ed25519 signature.
 const SIG_LEN: usize = 64;
+/// Length of a certificate's fingerprint.
+const CERT_FP_LEN: usize = 8;
 
 /// Domain-separation prefix bound into the OGM signature so a signature can
 /// never be confused with one over any other message type.  `v2` covers the
@@ -1047,9 +1049,9 @@ pub struct OgmAuth<
     /// **Not** carried across a re-auth: a new `OgmAuth` holds a certificate
     /// its neighbours may not, so it announces it.
     cert_announcements: [CertAnnouncement; crate::MAX_INTERFACES],
-    /// Per interface, whether its last OGM carried the certificate's
-    /// fingerprint to make room for a revocation (design 68 §3.4).
-    cert_gave_way: [bool; crate::MAX_INTERFACES],
+    /// Per interface, whether its last OGM left out what it otherwise carries,
+    /// to make room for a revocation (design 68 §3.4).
+    gave_way: [bool; crate::MAX_INTERFACES],
     /// The mesh address of the certificate authority this node renews against,
     /// or `None` when its credential was installed without one.
     ///
@@ -1286,6 +1288,7 @@ mod set_hash;
 pub use delivery::DeliveryCounts;
 pub use end_to_end::DATA_TAG_LEN;
 pub use end_to_end::EndToEndVerdict;
+pub use ogm::fit_relayed_ogm;
 pub use paths::Paths;
 pub use renewal::RENEWAL_POLL_INTERVAL;
 
@@ -1325,7 +1328,7 @@ impl<
             cert_req_budget: CertReqBudget::full(),
             cert_req_budget_denied_rate: crate::RateEstimator::default(),
             cert_announcements: [CertAnnouncement::armed(); crate::MAX_INTERFACES],
-            cert_gave_way: [false; crate::MAX_INTERFACES],
+            gave_way: [false; crate::MAX_INTERFACES],
             renewal_authority: None,
             outstanding_renewal: None,
             renew_req_rate: HVec::new(),
