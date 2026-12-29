@@ -118,6 +118,31 @@ def test_a_relay_captured_mid_episode_loses_the_label_from_its_onset() -> None:
     assert oracle.best_next_hops(after, "d")["a"] == "c"
 
 
+def test_the_source_sees_a_selective_forwarder_in_its_delivery_column() -> None:
+    """The signal the OGM columns lack: the relay a's stream crosses drops all
+    data from 4 s and keeps its TQ, and a's own row for it says so."""
+    nodes = [Node(n, trickle=(50, 500), track_data=True) for n in ("a", "b", "c", "d")]
+    sim = Simulation(nodes, diamond("a", "b", "c", "d", PerfectWire()), seed=0)
+    for relay in ("b", "c"):
+        sim.misbehave(relay, Insider.selective_forwarding(), at_s=4.0)
+    sim.stream("a", "d", rate_hz=20.0, start_s=1.0, duration_s=60.0)
+
+    def seen() -> list[tuple[float | None, int]]:
+        to_d = next(
+            o
+            for o in generate.router_snapshot(sim, "a").originators
+            if o.originator == "d"
+        )
+        return [(p.delivery, p.delivery_judged) for p in to_d.paths]
+
+    sim.env.run(until=3900)
+    assert all(ratio in (None, 1.0) for ratio, _ in seen())
+    assert any(ratio == 1.0 and judged > 0 for ratio, judged in seen())
+
+    sim.env.run(until=15000)
+    assert min(ratio for ratio, _ in seen() if ratio is not None) < 0.5
+
+
 def test_episode_rows_sweeps_a_real_simpy_clock() -> None:
     """The sweep steps `sim.env` directly, so the one thing a fake cannot
     check is that SimPy accepts those steps — sub-second intervals land on

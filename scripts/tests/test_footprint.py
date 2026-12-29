@@ -254,12 +254,100 @@ def test_no_heap_is_zero():
         ),
         # An identifier beginning with `_` carries a `_` separator after its length.
         ("_RNvNtCs1_5crate6___main4POOL", "crate::__main::POOL"),
-        # Generic arguments are not decoded: left mangled rather than misread.
-        ("_RINvCs1_5crate4funcmE", "_RINvCs1_5crate4funcmE"),
+        ("_RINvCs1_5crate4funcmE", "crate::func::<u32>"),
+        # An inherent impl, and a trait's, with the crate that instantiated it.
+        (
+            "_RNvMsh_CsiRGJFEj8ZWC_6blake2NtB5_14Blake2sVarCore8compress",
+            "<blake2::Blake2sVarCore>::compress",
+        ),
+        (
+            (
+                "_RNvXs_NtCs30NxDLX8QH2_6batman6engineINtB6_12BatmanEngineKj10_Kj1_Kj8_Kj4_E"
+                "NtNtCs1KaUF06ngZx_10interfaces6engine17MeshRoutingEngine9handle_rx"
+                "CsbZdQSquIxxC_16wayfinder_wl55jc"
+            ),
+            (
+                "<batman::BatmanEngine<16, 1, 8, 4> as "
+                "interfaces::engine::MeshRoutingEngine>::handle_rx"
+            ),
+        ),
+        (
+            (
+                "_RNvXs4_NtNtNtNtCs9XzgDsFAHmY_16curve25519_dalek7backend6serial3u325field"
+                "RNtB5_16FieldElement2625NtNtNtCsihm3CQyrWqE_4core3ops5arith3Mul3mul"
+            ),
+            (
+                "<&curve25519_dalek::backend::serial::u32::field::FieldElement2625 as "
+                "core::ops::arith::Mul>::mul"
+            ),
+        ),
+        # A digit after a length is part of the name: `Scalar29::mul`, not a
+        # name 293 bytes long.
+        (
+            (
+                "_RNvMs1_NtNtNtNtCs9XzgDsFAHmY_16curve25519_dalek7backend6serial3u326scalar"
+                "NtB5_8Scalar293mul"
+            ),
+            "<curve25519_dalek::backend::serial::u32::scalar::Scalar29>::mul",
+        ),
+        # Every kind of type, constant and special name.
+        (
+            "_RINvCs1_1c1fAhj10_ShTmyERNtB2_1SQePaOxE",
+            (
+                "c::f::<[u8; 16], [u8], (u32, u64), &c::S, &mut str, *const i8, *mut i64>"
+            ),
+        ),
+        ("_RINvCs1_1c1fTmEuE", "c::f::<(u32,), ()>"),
+        ("_RINvCs1_1c1fKb1_Kln5_Kc61_KpE", "c::f::<true, -5, 'a', _>"),
+        (
+            "_RINvCs1_1c1fFUKCmEuFhEzE",
+            ('c::f::<unsafe extern "C" fn(u32), fn(u8) -> !>'),
+        ),
+        ("_RINvCs1_1c1fDNtB2_1TNtB2_1UEL_E", "c::f::<dyn c::T + c::U>"),
+        ("_RINvCs1_1c1fDINtB2_1ThEp4ItemmEL_E", "c::f::<dyn c::T<u8, Item = u32>>"),
+        ("_RINvCs1_1c1fL_NtB2_1SE", "c::f::<'_, c::S>"),
+        ("_RNSNvYNtCs1_1c1SNtB6_1T1f6vtable", "<c::S as c::T>::f::{shim:vtable}"),
+        # A tuple struct's constructor, used as a function: `.map(Id)`.
+        ("_RNcNtCs1_1c2Id0", "c::Id"),
+        (
+            (
+                "_RINvMNtCs9ICdgtll4YR_4core6optionINtB3_6OptionNtNtNtCsiXin0jK7iad_"
+                "14regex_automata4util10primitives10SmallIndexE3mapNtBK_7StateIDNcB1Q_0EBO_"
+            ),
+            (
+                "<core::option::Option<regex_automata::util::primitives::SmallIndex>>::map"
+                "::<regex_automata::util::primitives::StateID, "
+                "regex_automata::util::primitives::StateID>"
+            ),
+        ),
+        # What LLVM appends when it clones or splits a function.
+        ("_RNvCs1_5crate4main.llvm.123", "crate::main"),
+        # Not a whole name: left mangled rather than misread.
+        ("_RINvCs1_5crate4funcm", "_RINvCs1_5crate4funcm"),
+        ("_RNvCs1_5crate4main!", "_RNvCs1_5crate4main!"),
+        # A back-reference to itself.
+        ("_RNvB1_4main", "_RNvB1_4main"),
     ],
 )
 def test_demangle(mangled, plain):
     assert footprint.demangle(mangled) == plain
+
+
+def test_a_symbol_keeps_its_name_when_its_crates_hash_changes():
+    """A compiler or dependency bump changes every crate's disambiguator. The
+    diff must show that a function grew, not one gone and another new."""
+    name = "_RNvMNtCs{}_6batman6engineINtB4_12BatmanEngineKj10_E11purge_stale"
+    before, after = (
+        report(
+            dk=footprint.measure(
+                cortex_m_image(symbols=[(name.format(h), size, STT_FUNC, ".text")])
+            )
+        )
+        for h, size in (("30NxDLX8QH2", 0x100), ("b0fM7yNuBDC", 0x120))
+    )
+    assert footprint.diff(before, after)["dk"]["symbols"] == [
+        ("<batman::BatmanEngine<16>>::purge_stale", 0x100, 0x120)
+    ]
 
 
 # --- comparing two runs -------------------------------------------------------

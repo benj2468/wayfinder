@@ -68,14 +68,18 @@ class FakeLink:
 class FakeDriver:
     """The router-state projection `router_snapshot` reads."""
 
-    def __init__(self, records, links):
+    def __init__(self, records, links, delivery=()):
         self._records, self._links = records, links
+        self._delivery = list(delivery)
 
     def originator_table(self):
         return self._records
 
     def link_quality_records(self):
         return self._links
+
+    def delivery_ratios(self):
+        return self._delivery
 
     def neighbor_count(self):
         return 1

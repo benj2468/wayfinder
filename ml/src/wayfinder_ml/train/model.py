@@ -21,7 +21,7 @@ cost through a candidate is a property of that candidate alone. If a future targ
 cross-candidate reasoning, this has to become an attention block over the four
 slots first — see the README.
 
-Size is a design decision, not a limitation. The input is eleven numbers per
+Size is a design decision, not a limitation. The input is thirteen numbers per
 candidate and the output is a choice among four; on an Orin this is
 microseconds either way. The GPU earns its place in *training* — sweeping
 scenarios and fitting over millions of rows — and in leaving headroom for a

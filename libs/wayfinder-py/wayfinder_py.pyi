@@ -310,6 +310,10 @@ class PyDriver:
 
     def tick(self, now_ms: float) -> None: ...
     def poll_egress(self, idx: int) -> bytes | None: ...
+    def void_sent(self, frame: bytes) -> None:
+        """Take back `frame`, one `poll_egress` returned that will not be sent,
+        so this node does not count it as lost by the neighbour it was for."""
+
     def poll_local(self) -> bytes | None: ...
     def originator_table(self) -> list[PyOriginatorRecord]:
         """Every known destination and its candidate paths, in no particular
@@ -384,4 +388,9 @@ class PyDriver:
         can outlive the credential that created it."""
 
     def neighbor_cert(self, mac: PyMac) -> PyMembershipCert | None: ...
+    def alarms(self) -> list[tuple[str, str]]:
+        """The conditions this node has raised and not cleared, each as its
+        kind and what it is about (a node as colon-separated hex), both as the
+        node logs them."""
+
     def proof_current(self, mac: PyMac) -> bool: ...

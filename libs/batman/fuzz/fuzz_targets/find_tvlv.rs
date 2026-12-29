@@ -53,6 +53,11 @@ fuzz_target!(|data: &[u8]| {
                     Some(stamp),
                     "a stamped tail must read back the stamp"
                 );
+                assert_eq!(
+                    iter_tvlv(&out[..n], TvlvType::Revoke).count(),
+                    0,
+                    "a relay passes on no revocation"
+                );
             }
             // A tail `stamped_len` accepts may still not fit a tight buffer.
             (Some(need), None) => assert!(need > cap),

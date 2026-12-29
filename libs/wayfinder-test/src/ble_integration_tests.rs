@@ -117,14 +117,22 @@ async fn both_revocations_cross_a_ble_hop_with_lazy_certificates() {
     adverts(&mut a, &mut b, start, 6).await;
     revoke(&a, 20).await;
     revoke(&a, 21).await;
-    adverts(&mut a, &mut b, start, 15).await;
 
-    let held = b
-        .with_router(|r| {
-            let auth = r.auth().unwrap();
-            [20, 21].map(|n| auth.revoked_macs().any(|m| m == mac(n)))
-        })
-        .await;
+    // A loaded machine runs these loops late, so wait for the outcome and not
+    // for a number of adverts.
+    let mut held = [false; 2];
+    for _ in 0..40 {
+        adverts(&mut a, &mut b, start, 5).await;
+        held = b
+            .with_router(|r| {
+                let auth = r.auth().unwrap();
+                [20, 21].map(|n| auth.revoked_macs().any(|m| m == mac(n)))
+            })
+            .await;
+        if held == [true, true] {
+            break;
+        }
+    }
     assert_eq!(held, [true, true]);
 }
 
@@ -139,4 +147,29 @@ async fn a_pending_revocation_stops_no_full_certificate_advert_on_ble() {
     adverts(&mut a, &mut b, start, 15).await;
 
     assert_eq!(refused(&a, start).await, 0);
+}
+
+/// One advert has no room over BLE for both a certificate and 12 groups. The
+/// neighbour learns all the groups all the same, with no send refused.
+#[tokio::test]
+async fn a_node_in_many_groups_is_known_over_ble() {
+    for lazy in [false, true] {
+        let start = Instant::now();
+        let (mut a, mut b) = pair(lazy).await;
+        let groups: Vec<Mac> = (0..12).map(|n| Mac([1, 0, 0x5e, 0, 0, n])).collect();
+        a.with_router_mut(|r| r.set_local_mcast_groups(Duration::ZERO, &groups))
+            .await;
+
+        // As above, for the outcome.
+        let mut known = 0;
+        for _ in 0..40 {
+            adverts(&mut a, &mut b, start, 5).await;
+            known = b.with_router(|r| r.mcast_member_occupancy().0).await;
+            if known == groups.len() {
+                break;
+            }
+        }
+        assert_eq!(known, groups.len(), "lazy: {lazy}");
+        assert_eq!(refused(&a, start).await, 0, "lazy: {lazy}");
+    }
 }

@@ -24,6 +24,7 @@ from wayfinder_sim.randomise import (
     relay_load,
 )
 from wayfinder_sim.scenario import FIXED_MACS
+from wayfinder_sim.security import Mesh
 
 SEEDS = range(20)
 
@@ -537,3 +538,10 @@ def test_a_drawn_stream_gives_a_selective_forwarder_data_to_withhold():
     for flow, s in zip(busy.flows, d.streams):
         assert (flow.src, flow.dest) == (s.src, s.dst)
         assert flow.sent
+
+
+def test_a_field_can_be_built_as_a_signed_mesh():
+    mesh = Mesh(root_seed=bytes(32))
+    sim = draw_field(2).build_simulation(mesh=mesh)
+    assert all(sim.keypair(n) is not None for n in sim.node_names)
+    assert draw_field(2).build_simulation().keypair("n0") is None

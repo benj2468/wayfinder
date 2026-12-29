@@ -41,7 +41,7 @@ should not be touched while fixing the rest.
 - **Denials are not an oracle.** The precise `MgmtDenied` stays in the local
   log; the wire gets a flat `"authentication denied"`.
 - **The crypto is carefully composed.** Domain separation on every Blake2s use
-  (`wayfinder-mac-v1`, `-pairwise-v1`, `-certfp-v1`, `wf-ogm-sig-v1`,
+  (`wayfinder-mac-v1`, `-pairwise-v1`, `-certfp-v1`, `wf-ogm-sig-v2`,
   `wf-keepalive-sig-v1`, `wf-certreq-sig-v1`); `verify_strict` for Ed25519;
   `subtle::ConstantTimeEq` on the frame tag; sender identity length-prefixed
   into the pairwise context so an `A→B` frame cannot be reflected; monotonic
