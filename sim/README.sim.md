@@ -752,7 +752,9 @@ packet a second time: nothing on the mesh removes duplicates of directed data
 
 `sim/scenarios/delivery_rank_shadow.py` asks what routing by delivery reports
 (design 46) would do about it, on the real router without changing it: which next
-hop each source would pick, and what the route from there would deliver.
+hop each source would pick, and what the route from there would deliver. It also
+runs `ReportDropper`, an insider that drops the reports of flows it does not
+carry, so that honest next hops look bad and it looks good.
 
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps
