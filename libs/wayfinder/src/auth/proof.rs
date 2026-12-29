@@ -17,6 +17,7 @@
 //! interface the challenge arrived on. Resolving either through routing state
 //! would be the bug, not the feature.
 
+use super::delivery::DeliveryReport;
 use super::*;
 use crate::BATMAN_VERSION;
 use crate::ETH_P_BATMAN;
@@ -174,9 +175,12 @@ impl<
     /// Returns `None` — fails closed — when `neighbor` is not a verified,
     /// unexpired member, since there would be no key to check an answer
     /// against, and when no nonce session is installed, since the nonce would
-    /// repeat after a restart. A second challenge to a neighbor already outstanding replaces
-    /// it: only the newest nonce is ever accepted, so a response in flight for
-    /// the superseded one is correctly refused.
+    /// repeat after a restart. `None` too when the delivery ledger is full of
+    /// neighbours that failed their check (design 36 §4.1).
+    ///
+    /// A second challenge to a neighbor already outstanding replaces it: only
+    /// the newest nonce is ever accepted, so a response in flight for the
+    /// superseded one is correctly refused.
     pub fn issue_challenge(&mut self, neighbor: Mac) -> Option<[u8; CHALLENGE_NONCE_LEN]> {
         // Fail closed for an unverified or lapsed peer, on the same
         // `live_neighbor` rule every other pairwise lookup goes through.
@@ -186,6 +190,8 @@ impl<
         let high_at_issue = self.recv_high_water(neighbor);
         let (key, seq) = self.next_nonce_input()?;
         let nonce = frame_tag(&key, seq, NONCE_PRF_DOMAIN, &neighbor.0);
+        // No row, no way to judge the answer, so do not ask.
+        self.note_asked(neighbor)?;
 
         let entry = OutstandingChallenge {
             neighbor,
@@ -254,8 +260,22 @@ impl<
         Some(body)
     }
 
-    /// Verify a challenge response claimed to come from `neighbor`, against the
-    /// nonce this node actually issued to it.
+    /// Whether a challenge response claimed to come from `neighbor` proves it a
+    /// next hop: it is genuine, and there is an earlier report to compare its
+    /// delivery report with (design 36 §4.4). So the first genuine response
+    /// from a neighbour is `false`, and the next one can be `true`.
+    ///
+    /// A neighbour that is not delivering is still proven. Ask
+    /// [`is_quarantined`](Self::is_quarantined) next, which says whether to use
+    /// it only as a last resort.
+    pub fn verify_challenge_response(&mut self, neighbor: Mac, body: &[u8]) -> bool {
+        self.authenticate_challenge_response(neighbor, body)
+            .is_some_and(|report| self.judge_delivery(neighbor, report))
+    }
+
+    /// Check that a challenge response really comes from `neighbor`, against
+    /// the nonce this node actually issued to it, and return the delivery
+    /// report it carries. Says nothing about whether the report is any good.
     ///
     /// Consumes the outstanding challenge on success, so one response proves
     /// liveness exactly once: accepting a replay would let an attacker that
@@ -263,10 +283,12 @@ impl<
     /// participating again.
     ///
     /// `body` is the response past its header, exactly
-    /// [`CHALLENGE_RESPONSE_LEN`] bytes. Its delivery report is authenticated
-    /// here but not yet judged: a neighbour that reports receiving nothing is
-    /// still proven, until design 36 §4.4's check lands (wf-121).
-    pub fn verify_challenge_response(&mut self, neighbor: Mac, body: &[u8]) -> bool {
+    /// [`CHALLENGE_RESPONSE_LEN`] bytes.
+    fn authenticate_challenge_response(
+        &mut self,
+        neighbor: Mac,
+        body: &[u8],
+    ) -> Option<DeliveryReport> {
         // Taken up front, before any early return, so a claim can never outlive
         // the frame that raised it. The alternative — taking it beside the
         // re-anchor below — leaves a stale `(mac, counter)` standing on every
@@ -275,7 +297,7 @@ impl<
         let claim = self.restart_candidate.take();
         let Ok(body) = <&[u8; CHALLENGE_RESPONSE_LEN]>::try_from(body) else {
             tracing::trace!("auth: dropping challenge response of the wrong length");
-            return false;
+            return None;
         };
         let mut report = [0u8; DELIVERY_REPORT_LEN];
         let mut tag = [0u8; TAG_LEN];
@@ -283,7 +305,7 @@ impl<
         tag.copy_from_slice(&body[DELIVERY_REPORT_LEN..]);
         let Some(idx) = self.in_progress.iter().position(|c| c.neighbor == neighbor) else {
             tracing::trace!("auth: dropping challenge response with nothing outstanding");
-            return false;
+            return None;
         };
         let OutstandingChallenge {
             nonce,
@@ -292,13 +314,13 @@ impl<
         } = self.in_progress[idx];
         let Some(key) = self.live_neighbor(neighbor).map(|n| n.pairwise_key) else {
             tracing::trace!("auth: dropping challenge response from an unverified neighbor");
-            return false;
+            return None;
         };
 
         let ctx = Self::resp_context(&neighbor.0);
         if !verify_frame_tag(&key, 0, &ctx, &Self::resp_message(&nonce, &report), &tag) {
             tracing::trace!("auth: dropping challenge response with an invalid tag");
-            return false;
+            return None;
         }
         self.in_progress.swap_remove(idx);
         self.hold_key(neighbor);
@@ -352,7 +374,7 @@ impl<
                 );
             }
         }
-        true
+        Some(DeliveryReport::from_bytes(&report))
     }
 
     /// Build the `NextHopChallenge` frame for `target` into `tx_buf`.
@@ -447,6 +469,15 @@ mod tests {
     // picks a fresh nonce, and only a node holding the pairwise key for the MAC
     // it claims can answer.
 
+    impl OgmAuth {
+        /// Whether `body` is a genuine answer from `neighbor`, leaving aside
+        /// what it reports: the delivery check has its tests in `delivery.rs`.
+        fn authentic(&mut self, neighbor: Mac, body: &[u8]) -> bool {
+            self.authenticate_challenge_response(neighbor, body)
+                .is_some()
+        }
+    }
+
     /// The round trip a proven next hop rests on: `b` challenges `a`, `a`
     /// answers with the pairwise key both derived from each other's certs,
     /// and `b` accepts.
@@ -461,7 +492,7 @@ mod tests {
         let response = a.answer_challenge(mac(3), &nonce).expect("b is live too");
 
         assert!(
-            b.verify_challenge_response(mac(2), &response),
+            b.authentic(mac(2), &response),
             "the holder of a's key answered b's own nonce"
         );
     }
@@ -538,7 +569,7 @@ mod tests {
             "a proof response behind the high-water is held for its nonce, not dropped"
         );
         assert!(
-            b.verify_challenge_response(mac(2), &response),
+            b.authentic(mac(2), &response),
             "the nonce b issued is answered under the pairwise key"
         );
 
@@ -604,13 +635,13 @@ mod tests {
         // frame that carried it. What must not follow is a re-anchor: the
         // forged frame raised no claim, so there is nothing to redeem.
         assert!(
-            b.verify_challenge_response(mac(2), &response),
+            b.authentic(mac(2), &response),
             "the nonce was answered under the pairwise key"
         );
 
-        let trailer = directed_trailer(&mut a, mac(3), b"data");
+        let trailer = directed_trailer(&mut a, mac(3), b"\x03data");
         assert!(
-            !b.verify_directed(mac(2), b"data", &trailer),
+            !b.verify_directed(mac(2), b"\x03data", &trailer),
             "no authenticated frame ever named a restart, so the guard is \
              exactly where it was and the peer must answer properly to recover"
         );
@@ -637,7 +668,7 @@ mod tests {
         let frame = proof_response_frame(&response);
         let trailer = directed_trailer(&mut a, mac(3), &frame);
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
-        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(b.authentic(mac(2), &response));
 
         assert!(!b.verify_directed(mac(2), b"before", &before));
         assert!(!b.verify_directed(mac(2), &frame, &trailer));
@@ -675,7 +706,7 @@ mod tests {
         let frame = proof_response_frame(&response);
         let trailer = directed_trailer(&mut a, mac(3), &frame);
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
-        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(b.authentic(mac(2), &response));
 
         // The new session reaches the old high-water's counter.
         for _ in 0..6 {
@@ -704,7 +735,7 @@ mod tests {
         let captured = directed_trailer(&mut a, mac(3), &frame);
         // Consume the outstanding challenge, then outrun the captured frame.
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &captured));
-        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(b.authentic(mac(2), &response));
         run_up_counter(&mut a, mac(2), &mut b, mac(3));
 
         assert!(
@@ -747,7 +778,7 @@ mod tests {
         let frame = proof_response_frame(&response);
         let rsp_trailer = directed_trailer(&mut a, mac(3), &frame);
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &rsp_trailer));
-        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(b.authentic(mac(2), &response));
 
         let trailer = directed_trailer(&mut a, mac(3), &challenge);
         assert!(
@@ -783,7 +814,7 @@ mod tests {
         let trailer = directed_trailer(&mut a, mac(3), &frame);
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
         assert!(
-            !b.verify_challenge_response(mac(2), &wrong),
+            !b.authentic(mac(2), &wrong),
             "the nonce does not match the outstanding challenge"
         );
 
@@ -799,7 +830,7 @@ mod tests {
         let frame = proof_response_frame(&response);
         let trailer = directed_trailer(&mut a, mac(3), &frame);
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
-        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(b.authentic(mac(2), &response));
 
         assert!(
             !b.verify_directed(mac(2), b"between", &between),
@@ -827,17 +858,17 @@ mod tests {
         let rsp_trailer = directed_trailer(&mut a, mac(3), &frame);
 
         // Tagged after the response, delivered before it.
-        let data = directed_trailer(&mut a, mac(3), b"data");
-        assert!(b.verify_directed(mac(2), b"data", &data));
+        let data = directed_trailer(&mut a, mac(3), b"\x03data");
+        assert!(b.verify_directed(mac(2), b"\x03data", &data));
 
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &rsp_trailer));
         assert!(
-            b.verify_challenge_response(mac(2), &response),
+            b.authentic(mac(2), &response),
             "the late response still proves the neighbour"
         );
 
         assert!(
-            !b.verify_directed(mac(2), b"data", &data),
+            !b.verify_directed(mac(2), b"\x03data", &data),
             "a frame accepted once must stay refused"
         );
         assert!(
@@ -859,12 +890,12 @@ mod tests {
         let response = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
         let frame = proof_response_frame(&response);
         let rsp_trailer = directed_trailer(&mut a, mac(3), &frame);
-        let data = directed_trailer(&mut a, mac(3), b"data");
-        assert!(b.verify_directed(mac(2), b"data", &data));
+        let data = directed_trailer(&mut a, mac(3), b"\x03data");
+        assert!(b.verify_directed(mac(2), b"\x03data", &data));
 
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &rsp_trailer));
-        assert!(b.verify_challenge_response(mac(2), &response));
-        assert!(!b.verify_directed(mac(2), b"data", &data));
+        assert!(b.authentic(mac(2), &response));
+        assert!(!b.verify_directed(mac(2), b"\x03data", &data));
     }
 
     /// The cost of that rule. A restarted peer's counter can land above the
@@ -894,7 +925,7 @@ mod tests {
         let frame = proof_response_frame(&response);
         let trailer = directed_trailer(&mut a, mac(3), &frame);
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
-        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(b.authentic(mac(2), &response));
         let early = directed_trailer(&mut a, mac(3), b"early");
         assert!(
             !b.verify_directed(mac(2), b"early", &early),
@@ -906,7 +937,7 @@ mod tests {
         let frame = proof_response_frame(&response);
         let trailer = directed_trailer(&mut a, mac(3), &frame);
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
-        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(b.authentic(mac(2), &response));
         let late = directed_trailer(&mut a, mac(3), b"late");
         assert!(
             b.verify_directed(mac(2), b"late", &late),
@@ -935,7 +966,7 @@ mod tests {
         let frame = proof_response_frame(&response);
         let trailer = directed_trailer(&mut a, mac(3), &frame);
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
-        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(b.authentic(mac(2), &response));
 
         assert!(
             !b.verify_directed(mac(2), b"captured", &captured),
@@ -960,7 +991,7 @@ mod tests {
         let frame = proof_response_frame(&spent);
         let trailer = directed_trailer(&mut a, mac(3), &frame);
         assert!(b.verify_directed_nonce_fresh(mac(2), &frame, &trailer));
-        assert!(b.verify_challenge_response(mac(2), &spent));
+        assert!(b.authentic(mac(2), &spent));
 
         // `a` reboots, then answers the nonce that is already spent.
         let mut a = member(&authority, 2, mac(2), 1000);
@@ -976,13 +1007,13 @@ mod tests {
             "a stale-counter response with nothing outstanding is just a replay"
         );
         assert!(
-            !b.verify_challenge_response(mac(2), &stale),
+            !b.authentic(mac(2), &stale),
             "nothing is outstanding: that nonce was already answered"
         );
 
-        let trailer = directed_trailer(&mut a, mac(3), b"data");
+        let trailer = directed_trailer(&mut a, mac(3), b"\x03data");
         assert!(
-            !b.verify_directed(mac(2), b"data", &trailer),
+            !b.verify_directed(mac(2), b"\x03data", &trailer),
             "an unproven restart claim must leave the guard exactly where it was"
         );
     }
@@ -1000,12 +1031,12 @@ mod tests {
 
         let nonce = b.issue_challenge(mac(2)).expect("live neighbor");
         let captured = a.answer_challenge(mac(3), &nonce).expect("live neighbor");
-        assert!(b.verify_challenge_response(mac(2), &captured));
+        assert!(b.authentic(mac(2), &captured));
 
         // A later round: same parties, same keys, new nonce.
         let _ = b.issue_challenge(mac(2)).expect("live neighbor");
         assert!(
-            !b.verify_challenge_response(mac(2), &captured),
+            !b.authentic(mac(2), &captured),
             "a replayed response must not satisfy a fresh challenge"
         );
     }
@@ -1023,9 +1054,9 @@ mod tests {
         let nonce = b.issue_challenge(mac(2)).expect("live neighbor");
         let response = a.answer_challenge(mac(3), &nonce).expect("live neighbor");
 
-        assert!(b.verify_challenge_response(mac(2), &response));
+        assert!(b.authentic(mac(2), &response));
         assert!(
-            !b.verify_challenge_response(mac(2), &response),
+            !b.authentic(mac(2), &response),
             "the outstanding challenge is consumed on the first acceptance"
         );
     }
@@ -1046,7 +1077,7 @@ mod tests {
         let forged = c.answer_challenge(mac(3), &nonce).expect("c is live too");
 
         assert!(
-            !b.verify_challenge_response(mac(2), &forged),
+            !b.authentic(mac(2), &forged),
             "c's tag must not pass as a's, however valid c's own credential"
         );
     }
@@ -1065,7 +1096,7 @@ mod tests {
             .expect("live neighbor");
 
         assert!(
-            !b.verify_challenge_response(mac(2), &response),
+            !b.authentic(mac(2), &response),
             "the response must be over the challenger's own nonce"
         );
     }
@@ -1084,7 +1115,7 @@ mod tests {
             .expect("live neighbor");
 
         assert!(
-            !b.verify_challenge_response(mac(2), &response),
+            !b.authentic(mac(2), &response),
             "b issued no challenge to a"
         );
     }
@@ -1131,7 +1162,7 @@ mod tests {
         with_session(&mut a, 0x11);
         assert!(a.issue_challenge(mac(3)).is_some());
         let answer = a.answer_challenge(mac(3), &nonce).expect("seeded");
-        assert!(b.verify_challenge_response(mac(2), &answer));
+        assert!(b.authentic(mac(2), &answer));
         assert!(a.build_renewal_request(&mut buf).is_some());
         assert_eq!(a.challenges_refused_unseeded(), 3);
     }
@@ -1150,7 +1181,7 @@ mod tests {
         let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
         a.tag_directed(mac(3), &frame, &mut trailer).expect("tag");
         assert!(b.verify_directed(mac(2), &frame, &trailer));
-        b.note_directed_sent(mac(2));
+        b.note_directed_sent(mac(2), b"\x03data");
 
         assert_eq!(b.delivery_counts(mac(2)), None);
         assert_eq!(b.challenges_refused_unseeded(), 0);
@@ -1190,19 +1221,19 @@ mod tests {
         let first = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
         assert_eq!(first.as_slice().len(), 8 + TAG_LEN, "epoch, count, tag");
         assert_eq!(report(&first).1, 0, "nothing sent yet");
-        assert!(b.verify_challenge_response(mac(2), &first));
+        assert!(b.authentic(mac(2), &first));
 
         for delivered in [true, false, true, true] {
-            let trailer = directed_trailer(&mut b, mac(2), b"data");
+            let trailer = directed_trailer(&mut b, mac(2), b"\x03data");
             if delivered {
-                assert!(a.verify_directed(mac(3), b"data", &trailer));
+                assert!(a.verify_directed(mac(3), b"\x03data", &trailer));
             }
         }
         let nonce = b.issue_challenge(mac(2)).expect("live neighbour");
         let second = a.answer_challenge(mac(3), &nonce).expect("live neighbour");
         assert_eq!(report(&second).1, 3, "the swallowed frame is not counted");
         assert_eq!(report(&second).0, report(&first).0, "same row, same epoch");
-        assert!(b.verify_challenge_response(mac(2), &second));
+        assert!(b.authentic(mac(2), &second));
     }
 
     /// Design 36 §5.4, test 4. The tag covers the epoch and the count as well
@@ -1220,12 +1251,12 @@ mod tests {
             let mut altered = genuine;
             altered[byte] ^= 1;
             assert!(
-                !b.verify_challenge_response(mac(2), &altered),
+                !b.authentic(mac(2), &altered),
                 "byte {byte} of the response is not authenticated"
             );
         }
         assert!(
-            b.verify_challenge_response(mac(2), &genuine),
+            b.authentic(mac(2), &genuine),
             "a refused forgery does not spend the challenge"
         );
     }
@@ -1243,12 +1274,12 @@ mod tests {
         // nonce, correct under the pairwise key.
         let key = b.live_neighbor(mac(2)).expect("live").pairwise_key;
         let old = frame_tag(&key, 0, &DefaultAuth::resp_context(&mac(2).0), &nonce);
-        assert!(!b.verify_challenge_response(mac(2), &old), "no report");
+        assert!(!b.authentic(mac(2), &old), "no report");
 
         let mut long = genuine.to_vec();
         long.push(0);
-        assert!(!b.verify_challenge_response(mac(2), &long), "trailing byte");
-        assert!(b.verify_challenge_response(mac(2), &genuine));
+        assert!(!b.authentic(mac(2), &long), "trailing byte");
+        assert!(b.authentic(mac(2), &genuine));
     }
 
     /// A restarted responder counts from zero again, and must say so: without a
@@ -1298,7 +1329,7 @@ mod tests {
 
         let first = b.issue_challenge(mac(2)).expect("a is a live neighbor");
         let recorded = a.answer_challenge(mac(3), &first).expect("b is live");
-        assert!(b.verify_challenge_response(mac(2), &recorded));
+        assert!(b.authentic(mac(2), &recorded));
 
         // The restart: the same identity seed, and the next boot's draw.
         let mut b = member(&authority, 3, mac(3), 1000);
@@ -1308,7 +1339,7 @@ mod tests {
         let second = b.issue_challenge(mac(2)).expect("a is a live neighbor");
         assert_ne!(first, second, "the first nonce of a new session repeats");
         assert!(
-            !b.verify_challenge_response(mac(2), &recorded),
+            !b.authentic(mac(2), &recorded),
             "an answer recorded in an earlier session proves the neighbour again"
         );
     }
@@ -1514,7 +1545,7 @@ mod tests {
             .answer_challenge(mac(3), &nonce)
             .expect("live neighbor");
         assert!(
-            b.verify_challenge_response(last, &response),
+            b.authentic(last, &response),
             "the newest challenge is the one that survives"
         );
     }

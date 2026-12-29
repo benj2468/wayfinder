@@ -57,6 +57,7 @@ fn relay(paths: &[(u8, u8)]) -> Engine {
             })
             .collect(),
         last_echoed: 0,
+        withheld: 0,
         idle_rounds: crate::NEVER_USED,
     };
     engine.originator_table.insert(mac(DEST), record).unwrap();
@@ -305,6 +306,21 @@ fn a_neighbour_that_gets_no_data_does_not_win_over_a_looping_path() {
     engine.set_sends_data(1, false);
     assert_eq!(relayed_to(&mut engine, SOURCE, 40, b"a"), Some(mac(2)));
     assert_eq!(relayed_to(&mut engine, RETURNS, 37, b"a"), None);
+    assert_eq!(engine.next_hop(NOW, mac(DEST)), Some(mac(2)));
+}
+
+/// A member that swallows data can make the honest path look like a loop. That
+/// must not win it the route back once it is refused (design 36 §11.1).
+#[test]
+fn a_refused_neighbour_does_not_win_over_a_looping_path() {
+    let mut engine = relay(&[(2, 100), (3, 200)]);
+    engine.set_require_proof(true);
+    engine.note_proven(NOW, mac(2), 0);
+    engine.note_proven(NOW, mac(3), 0);
+    engine.note_refused(NOW, mac(3), true);
+    assert_eq!(relayed_to(&mut engine, SOURCE, 40, b"a"), Some(mac(2)));
+    assert_eq!(relayed_to(&mut engine, RETURNS, 37, b"a"), None);
+    assert_eq!(engine.loops_met(), 1);
     assert_eq!(engine.next_hop(NOW, mac(DEST)), Some(mac(2)));
 }
 

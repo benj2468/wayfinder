@@ -736,7 +736,10 @@ fn test_authenticated_unicast_delivers_and_strips_tag() {
     // key (required to tag/verify directed frames), and settle so the
     // next-hop proof challenge/response round trip completes too — a route
     // whose next hop has not yet proven itself is refused by `send_local`.
+    // Twice: a neighbour's first answer only starts its delivery count
+    // (design 36 §4.4).
     converge_at(&mut harness, Duration::from_secs(1));
+    converge_at(&mut harness, Duration::from_secs(2));
     for router in harness.machines.values() {
         assert_eq!(router.router().originator_table().count(), 1);
     }
@@ -782,7 +785,9 @@ fn an_unanchored_mesh_still_routes_and_tags() {
     enable_auth_unanchored(harness.get_machine_mut("machine1"), &authority, 0);
     enable_auth_unanchored(harness.get_machine_mut("machine2"), &authority, 1);
 
+    // Twice: the first proof answer is not credited (design 36 §4.4).
     converge_at(&mut harness, Duration::from_secs(1));
+    converge_at(&mut harness, Duration::from_secs(2));
     for router in harness.machines.values() {
         assert_eq!(
             router.router().originator_table().count(),
@@ -1011,10 +1016,12 @@ fn test_revocation_floods_and_shuns_node() {
     enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
     enable_auth(harness.get_machine_mut("machine3"), &authority, 2);
 
-    // Converge: every node learns the other two over signed OGMs. Two rounds:
-    // a relay passes nothing on until it has proven a next hop (design 29).
+    // Converge: every node learns the other two over signed OGMs. Three
+    // rounds: a relay passes nothing on until it has proven a next hop
+    // (design 29), and that takes two answers (design 36 §4.4).
     converge_at(&mut harness, Duration::from_secs(1));
     converge_at(&mut harness, Duration::from_secs(2));
+    converge_at(&mut harness, Duration::from_secs(3));
     for r in harness.machines.values() {
         assert_eq!(r.router().originator_count(), 2);
     }
@@ -1026,12 +1033,12 @@ fn test_revocation_floods_and_shuns_node() {
         harness
             .get_machine_mut("machine1")
             .router_mut()
-            .ingest_revocation(&record, Duration::from_secs(1)),
+            .ingest_revocation(&record, Duration::from_secs(3)),
         "machine1 must accept the authority-signed revocation"
     );
 
     // Drive an OGM round so the purge floods, then age out the shunned node.
-    converge_at(&mut harness, Duration::from_secs(2));
+    converge_at(&mut harness, Duration::from_secs(4));
     age_out(&mut harness);
 
     // machine2 learned the revocation purely by verifying machine1's OGM.
@@ -5829,6 +5836,64 @@ fn an_authenticated_mesh_uses_the_fast_link_and_falls_back_to_lora() {
     assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"again"), LAN);
 }
 
+/// A neighbour reached over two links, with another way round it, loses the
+/// fast one while data flows. Its next answer comes over the slow link and
+/// reports the loss, so it may be refused (design 36 §4.4), but the traffic
+/// must leave the dead link at once and not when the old proof lapses.
+#[test]
+fn a_failed_delivery_check_still_moves_traffic_off_a_dead_link() {
+    setup();
+    // The link dies at eight moments spread over a proof interval.
+    for phase in 0..8 {
+        let mut config = TestConfig::default();
+        for sw in ["lora", "lan", "a", "b"] {
+            config.switches.push(TestSwitchConfig::shared(sw));
+        }
+        for (name, links) in [
+            ("machine1", vec!["lora", "lan", "a"]),
+            ("machine2", vec!["lora", "lan", "b"]),
+            ("machine3", vec!["a", "b"]),
+        ] {
+            config.machines.push(TestMachineConfig {
+                name: name.into(),
+                wayfinder: Config {
+                    links: links.into_iter().map(LinkConfig::test).collect(),
+                    ..Default::default()
+                },
+            });
+        }
+        let mut harness = config.validate().unwrap();
+        let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+        for (i, name) in ["machine1", "machine2", "machine3"].iter().enumerate() {
+            let machine = harness.get_machine_mut(name);
+            enable_auth(machine, &authority, i);
+            if i < 2 {
+                machine.router_mut().set_link_speed(LORA, LinkSpeed::Slow);
+                machine.router_mut().set_link_speed(LAN, LinkSpeed::Fast);
+            }
+        }
+        advance_with_keepalives(&mut harness, Duration::from_secs(200 + 4 * phase), |_| {
+            false
+        });
+        let peer = harness.get_machine("machine2").ident;
+        assert_eq!(egress_to_peer(&harness), LAN);
+
+        harness.fail_link("machine2", LAN);
+        let sent = 240;
+        for _ in 0..sent {
+            let next = harness.clock + Duration::from_millis(500);
+            advance_with_keepalives(&mut harness, next, |_| false);
+            harness
+                .get_machine_mut("machine1")
+                .send_local(peer, b"data");
+            harness.settle();
+        }
+        let lost = sent - harness.get_machine("machine2").local_deliveries().len();
+        // One proof interval, `i_max` = 32 s, at two frames a second.
+        assert!(lost <= 70, "phase {phase}: {lost} frames lost");
+    }
+}
+
 /// Design 66 (wf-z3r0): on a four by ten grid whose links lose three frames in
 /// ten, long paths read 0. The links then come clean, and no route may still
 /// point in a circle: unless the shorter of two paths at 0 wins, some do for
@@ -5916,6 +5981,9 @@ fn a_mesh_longer_than_the_tq_scale_does_not_loop() {
 /// Before that it was silent, so nobody knows it, and its own schedule may have
 /// backed off for hours. Enrolled at several instants, because how long the old
 /// schedule had left is a matter of chance.
+///
+/// It takes 3 s: a neighbour's first answer only starts its delivery count, so a
+/// route needs two (design 36 §4.4).
 #[test]
 fn a_node_enrolled_on_a_quiet_mesh_is_routed_to_promptly() {
     setup();

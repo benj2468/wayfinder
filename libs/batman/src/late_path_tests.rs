@@ -45,6 +45,7 @@ fn node(paths: &[NeighborStats]) -> BatmanEngine<8> {
         max_tq: 0,
         advertised_tq: None,
         advertised_ttl: 0,
+        withheld: 0,
         last_seqno: paths[0].last_seqno,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),

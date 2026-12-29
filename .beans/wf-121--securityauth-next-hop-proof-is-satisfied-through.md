@@ -5,9 +5,10 @@ status: todo
 type: bug
 priority: normal
 created_at: 2026-11-27T00:11:05Z
-updated_at: 2026-12-24T01:56:35Z
+updated_at: 2026-12-27T02:30:00Z
 blocked_by:
     - wf-0ovf
+    - wf-rjwp
 ---
 
 🤖 **ml-engineer**:
@@ -65,3 +66,36 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
   tell one from a continued count (design 36 §4.3).
 
 - wf-0ovf and wf-bw8g are done, so the check is no longer blocked: every board seeds, and an unseeded node answers no challenge rather than repeat an epoch. A mesh still has to run seeded firmware on every node before any node runs the check.
+
+- Design 36 §4.4-§4.6: a node now judges the delivery report in each next-hop
+  proof. A neighbour that received under a quarter of the data sent to it is
+  refused, for longer each time, and named in a `next_hop_not_delivering` alarm.
+  A refused neighbour is used only where no other route is in good order.
+  - The check is `OgmAuth::judge_delivery` (`libs/wayfinder/src/auth/delivery.rs`).
+    Its one caller is `CentralRouter`'s handling of a proof response
+    (`libs/wayfinder/src/lib.rs`), which every host and board shell goes through.
+  - The refusal is `BatmanEngine::note_refused`, called from the same place.
+  - Five red-team cases are HELD: one repeated member, many, a tunnel that
+    withholds other nodes' adverts, one heard by two members (4, 8 and 16 hops),
+    and one that overhears two members (4 and 6 hops). One beside honest links
+    that lose a fifth of their frames is caught too, but keeps the route for
+    longer than the case allows on 2 of seeds 0-9 (GAP, wf-7acx).
+
+## Still open
+
+A tunnel that only repeats frames and carries no data **still wins in two cases**:
+
+- The honest way reads TQ 0 after fewer than 26 hops. One link of ordinary
+  quality on a path of medium length is enough: 16 hops with a quality of 140 out
+  of 255 on one link, 0.4% delivered (`attack_wormhole_beside_a_medium_path`,
+  GAP).
+- Both its radios hear relays of a path of about 8 hops or more. It then keeps
+  part of the traffic: over 12 hops, with `r2` and `r8` heard, 35-60% is
+  delivered (`attack_wormhole_joins_the_honest_way_twice`, GAP).
+
+wf-rjwp has the fix for both, a mark on the wire. A tunnel that also forges adverts gets about half of the traffic the same
+way (`attack_wormhole_forges_a_route_given_up`, GAP).
+
+Not a defect to fix here: a tunnel that carries 30% of the data keeps the route
+(`attack_wormhole_greyhole`), which is the stated limit of the design. All
+measurements are in design 36 §11.
