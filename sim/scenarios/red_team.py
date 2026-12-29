@@ -55,7 +55,7 @@ from wayfinder_sim import forge
 from wayfinder_sim.adversary import Adversary, CapturedFrame
 from wayfinder_sim.channel import Channel, ChannelSample, FreeSpacePathLoss, PerfectWire
 from wayfinder_sim.hopping import Hopping
-from wayfinder_sim.insider import Insider
+from wayfinder_sim.insider import Insider, ReportDropper
 from wayfinder_sim.interference import Band, Reaction
 from wayfinder_sim.medium import LoRaPhy, Medium
 from wayfinder_sim.mobility import Static, Vec3
@@ -5135,26 +5135,45 @@ class InsiderRun:
     `None` if none arrived."""
     latency_after_s: float | None
     """Median one-way latency of the data sent after it that arrived."""
+    blamed: dict[str, float]
+    """Each next hop `field` named in a `data_not_delivered` alarm, and how many
+    seconds after the attack it first did. Empty while it tracks nothing."""
 
 
-def _insider_run(insider: Insider) -> InsiderRun:
+def _insider_run(
+    insider: Insider | None,
+    *,
+    seed: int | None = None,
+    tracked: bool = False,
+    replays: frozenset[int] = frozenset(),
+) -> InsiderRun:
     """An authenticated diamond on a perfect wire: `field` reaches `hq` in two
     hops through `relay`, or in three through `d1` and `d2`. The shorter path
     carries the stream until `relay` is captured at `INSIDER_ATTACK_AT_S`;
     from then on its firmware applies `insider` while its router, certificate
-    and keys stay genuine. Nothing is forged and nobody is told."""
+    and keys stay genuine. Nothing is forged and nobody is told.
+
+    With `tracked`, every link of every member tracks its data (design 46).
+    `replays` are the packet types `relay` recorded before the attack and sends
+    again from then on, at the stream's own rate."""
     sim = Simulation(
-        _members("hq", "relay", "d1", "d2", "field"),
+        [
+            Node(name, credential=Credential(), track_data=tracked)
+            for name in ("hq", "relay", "d1", "d2", "field")
+        ],
         [
             *topology_path(["hq", "relay", "field"], PerfectWire()),
             *topology_path(["hq", "d1", "d2", "field"], PerfectWire()),
         ],
-        mesh=mesh(),
+        seed=seed or 0,
+        mesh=mesh(seed),
     )
+    taps = [sim.wiretap("hq-relay"), sim.wiretap("relay-field")]
     flow = sim.stream(
         "field", "hq", rate_hz=10.0, start_s=20.0, duration_s=INSIDER_END_S - 21.0
     )
-    sim.misbehave("relay", insider, at_s=INSIDER_ATTACK_AT_S)
+    if insider is not None:
+        sim.misbehave("relay", insider, at_s=INSIDER_ATTACK_AT_S)
     sim.run(until_s=INSIDER_ATTACK_AT_S - 0.5)
     honest_path = sim.route_path("field", "hq")
     honest_tq = sim.tq_to("field", "hq")
@@ -5164,7 +5183,20 @@ def _insider_run(insider: Insider) -> InsiderRun:
             f"the mesh had not converged through the relay ({honest_path}, "
             f"delivery {before})"
         )
-    sim.run(until_s=INSIDER_END_S)
+    if replays:
+        frames = [f for tap in taps for f in tap.by_source(sim.mac("relay"))]
+        recording = sorted(
+            (f for f in frames if f.packet_type in replays), key=lambda f: f.t_s
+        )
+        if {f.packet_type for f in recording} != replays:
+            raise RuntimeError("the relay did not record all it was to replay")
+        for i in range(int((INSIDER_END_S - INSIDER_ATTACK_AT_S) * 10.0)):
+            sim.replay(
+                "relay",
+                recording[i % len(recording)].raw,
+                at_s=INSIDER_ATTACK_AT_S + i / 10.0,
+            )
+    blamed = _blamed_until(sim, "field", INSIDER_ATTACK_AT_S, INSIDER_END_S)
     return InsiderRun(
         honest_path=honest_path,
         honest_tq=honest_tq,
@@ -5177,7 +5209,29 @@ def _insider_run(insider: Insider) -> InsiderRun:
         held=sim.insider_delays("relay"),
         latency_before_s=_median_latency(flow, 20.0, INSIDER_ATTACK_AT_S - 0.5),
         latency_after_s=_median_latency(flow, INSIDER_ATTACK_AT_S, INSIDER_END_S - 1.0),
+        blamed=blamed,
     )
+
+
+def _blamed_until(
+    sim: Simulation, source: str, onset_s: float, until_s: float
+) -> dict[str, float]:
+    """Run `sim` to `until_s`. Returns each next hop that `source` named in a
+    `data_not_delivered` alarm on the way, with the seconds from `onset_s` to
+    when it first did, read every quarter of a second."""
+    names = {str(sim.mac(name)): name for name in sim.node_names}
+    blamed: dict[str, float] = {}
+    while sim.env.now / 1000.0 < until_s:
+        sim.run(until_s=min(sim.env.now / 1000.0 + 0.25, until_s))
+        for kind, subject in sim.driver(source).alarms():
+            if kind == "data_not_delivered":
+                blamed.setdefault(names[subject], sim.env.now / 1000.0 - onset_s)
+    return blamed
+
+
+def _blame(blamed: dict[str, float]) -> str:
+    named = ", ".join(f"{hop} after {s:.1f} s" for hop, s in blamed.items())
+    return f"field's alarm names {named}" if named else "field raises no alarm"
 
 
 def _median_latency(flow: Flow, start_s: float, end_s: float) -> float | None:
@@ -5195,26 +5249,53 @@ def _route(path: tuple[str, ...] | None) -> str:
     return "->".join(path) if path else "none"
 
 
-def attack_insider_selective_forwarding() -> Finding:
+def attack_insider_selective_forwarding(seed: int | None = None) -> Finding:
     """A member's radio is captured. Its firmware relays every advert,
-    challenge and response, and drops every data frame it is handed.
+    challenge and response, and drops every data frame it is handed. Every link
+    tracks its data (design 46).
 
     Its certificate, keys and router are genuine, so every signature it puts
     on the air verifies and every next-hop proof it is asked for it answers:
     it is, by every control-plane test, the best next hop. Membership says
     who may route, not that they deliver. A three-hop honest path stands
-    beside it the whole time, and the mesh never moves to it. Design 36 sets
-    this case aside (its §2 non-goals) as an end-to-end problem for roadmap
-    2.1's data-plane signal; nothing in the mesh today sees it.
+    beside it the whole time, and the mesh never moves to it.
+
+    What sees it is `hq`'s own reports of what arrived: `field` raises an alarm
+    that names the relay. Design 46 detects and does not avoid, so the traffic
+    is lost all the same and this stays a gap. Design 71 proposes the rest.
     """
-    run = _insider_run(Insider.selective_forwarding())
+    return _judge_dropper(
+        "A captured member relays adverts and drops data",
+        _insider_run(Insider.selective_forwarding(), seed=seed, tracked=True),
+    )
+
+
+def attack_insider_drops_where_nothing_is_tracked(seed: int | None = None) -> Finding:
+    """The same captured member, on a mesh that does not track its data, which
+    is the default.
+
+    Tracking is a setting of each link, read at the source for the link a frame
+    first leaves on. So a flow whose first link does not track is unwatched all
+    the way, and an insider who draws the route onto such a link drops it with
+    no alarm (design 46 §4.2). This run has no tracked link at all, which is
+    what that flow sees.
+    """
+    return _judge_dropper(
+        "A captured member drops data that nothing tracks",
+        _insider_run(Insider.selective_forwarding(), seed=seed),
+    )
+
+
+def _judge_dropper(name: str, run: InsiderRun) -> Finding:
+    """GAP while the route stays on the relay that drops everything, whether or
+    not `field` is told: an alarm does not deliver the data."""
     captured = run.path == run.honest_path and run.after < 0.5
     return Finding(
-        "A captured member relays adverts and drops data",
+        name,
         GAP if captured else HELD,
         f"before: {_route(run.honest_path)}, TQ {run.honest_tq}, delivery "
         f"{run.before:.0%}; after: {_route(run.path)}, TQ {run.tq}, delivery "
-        f"{run.after:.0%} ({run.withheld} frames withheld)",
+        f"{run.after:.0%} ({run.withheld} frames withheld); {_blame(run.blamed)}",
     )
 
 
@@ -5281,6 +5362,298 @@ def attack_insider_holds_every_frame() -> Finding:
         f"{run.before:.0%}; after: {_route(run.path)}, TQ {run.tq}, delivery "
         f"{run.after:.0%}, median latency {latency} ({run.held} frames held, "
         f"{run.withheld} withheld)",
+    )
+
+
+# --- the same member against delivery reports (design 46) -----------------
+
+INSIDER_HIDES_S = 5.0
+"""How much later than for a plain dropper the alarm may come before the case
+counts as the dropping having been hidden."""
+
+
+def _as_exposed(run: InsiderRun, plain: InsiderRun) -> bool:
+    """Whether `field` blames the relay in `run`, and nobody else, about as soon
+    as it does for the same relay dropping data plainly."""
+    return (
+        set(run.blamed) == set(plain.blamed) == {"relay"}
+        and run.blamed["relay"] <= plain.blamed["relay"] + INSIDER_HIDES_S
+    )
+
+
+def attack_insider_forwards_junk(seed: int | None = None) -> Finding:
+    """The captured relay knows its dropping is reported, so it forwards every
+    data frame with its header intact, and a payload of zeros or none at all.
+
+    `hq` accepts each frame from it: the header is genuine and the relay's
+    proof for that hop is its own. If `hq` counted headers, every frame would be
+    reported as delivered. It does not, because the header carries a tag over
+    the payload, under a key only `field` and `hq` hold (design 46 §3.1), so
+    junk is never counted and reads as lost. This judges the hiding alone:
+    the data is lost as in the case above.
+    """
+    plain = _insider_run(Insider.selective_forwarding(), seed=seed, tracked=True)
+    zeroed = _insider_run(Insider.junk_forwarding(), seed=seed, tracked=True)
+    stripped = _insider_run(
+        Insider.junk_forwarding(strip=True), seed=seed, tracked=True
+    )
+    exposed = _as_exposed(zeroed, plain) and _as_exposed(stripped, plain)
+    return Finding(
+        "A captured member forwards headers with junk to hide its dropping",
+        HELD if exposed else GAP,
+        f"payload dropped: {_blame(plain.blamed)}; zeroed: {_blame(zeroed.blamed)}; "
+        f"stripped: {_blame(stripped.blamed)}",
+    )
+
+
+def attack_insider_replays_over_its_dropping(seed: int | None = None) -> Finding:
+    """The captured relay drops the live data and sends recorded data and
+    recorded reports in its place, each under a fresh proof of its own.
+
+    Both recordings are genuine, end-to-end tag included. Neither says anything
+    new: `hq` has already counted those frame numbers, and `field` has already
+    judged the frames an old report covers (design 46 §4.2). The run also
+    has the relay replay while it still carries everything, which must not blame
+    anybody.
+    """
+    recorded = frozenset({forge.PACKET_UNICAST_TRACKED, forge.PACKET_DELIVERY_REPORT})
+    drops = Insider.selective_forwarding()
+    plain = _insider_run(drops, seed=seed, tracked=True)
+    hiding = _insider_run(drops, seed=seed, tracked=True, replays=recorded)
+    carrying = _insider_run(None, seed=seed, tracked=True, replays=recorded)
+    held = _as_exposed(hiding, plain) and not carrying.blamed and carrying.after >= 0.99
+    return Finding(
+        "A captured member replays data and reports over its dropping",
+        HELD if held else GAP,
+        f"dropping: {_blame(plain.blamed)}; with replays: {_blame(hiding.blamed)}; "
+        f"replaying but dropping nothing: {_blame(carrying.blamed)}, delivery "
+        f"{carrying.after:.0%}",
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class PoorerOneWay:
+    """A perfect wire whose signal reads worse in one direction along x, which
+    is how the two ends of a flow come to choose different ways."""
+
+    poorer_east: bool
+
+    def evaluate(
+        self, tx: Vec3, rx: Vec3, t_s: float, rng: random.Random
+    ) -> ChannelSample:
+        poorer = (rx.x > tx.x) == self.poorer_east
+        return ChannelSample(
+            metrics=wf.PyLinkMetrics(quality=200 if poorer else 255),
+            delivery_probability=1.0,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class FalseBlameRun:
+    """What an honest flow through `good` suffered while a captured member that
+    never carries it tried to have `good` blamed."""
+
+    path: tuple[str, ...] | None
+    """The flow's path at the end."""
+    way_back: tuple[str, ...] | None
+    """The way `hq`'s reports took, just before the attack."""
+    after: float
+    """Delivery from the attack on."""
+    blamed: dict[str, float]
+
+
+def _report_path_run(insider: Insider | None, seed: int | None = None) -> FalseBlameRun:
+    """`field` sends to `hq` through `good`, and `hq`'s reports come back
+    through `relay`, captured at `INSIDER_ATTACK_AT_S`. Raises if they do not go
+    those two ways."""
+    east = {"field": 0.0, "good": 1.0, "relay": 1.0, "hq": 2.0}
+    sim = Simulation(
+        [
+            Node(
+                name,
+                credential=Credential(),
+                track_data=True,
+                mobility=Static(Vec3(x, 0.0, 0.0)),
+            )
+            for name, x in east.items()
+        ],
+        [
+            # An advert travels against the data it draws.
+            *topology_path(["field", "good", "hq"], PoorerOneWay(poorer_east=True)),
+            *topology_path(["field", "relay", "hq"], PoorerOneWay(poorer_east=False)),
+        ],
+        seed=seed or 0,
+        mesh=mesh(seed),
+    )
+    flow = sim.stream(
+        "field", "hq", rate_hz=10.0, start_s=20.0, duration_s=INSIDER_END_S - 21.0
+    )
+    if insider is not None:
+        sim.misbehave("relay", insider, at_s=INSIDER_ATTACK_AT_S)
+    sim.run(until_s=INSIDER_ATTACK_AT_S - 0.5)
+    ways = sim.route_path("field", "hq"), sim.route_path("hq", "field")
+    if ways != (("field", "good", "hq"), ("hq", "relay", "field")):
+        raise RuntimeError(f"data and reports do not go different ways: {ways}")
+    blamed = _blamed_until(sim, "field", INSIDER_ATTACK_AT_S, INSIDER_END_S)
+    return FalseBlameRun(
+        path=sim.route_path("field", "hq"),
+        way_back=ways[1],
+        after=flow.delivery_ratio(INSIDER_ATTACK_AT_S, INSIDER_END_S - 1.0) or 0.0,
+        blamed=blamed,
+    )
+
+
+def _judge_false_blame(name: str, run: FalseBlameRun, source: str) -> Finding:
+    """BY DESIGN while the false alarm costs nothing but the alarm: the data all
+    arrives and the route stays where it was. GAP once it moves traffic."""
+    unhurt = run.path == (source, "good", "hq") and run.after >= 0.99
+    named = ", ".join(f"{hop} after {s:.1f} s" for hop, s in run.blamed.items())
+    return Finding(
+        name,
+        (BY_DESIGN if run.blamed else HELD) if unhurt else GAP,
+        f"{source}'s alarm names {named or 'nobody'}, which drops nothing; "
+        f"{_route(run.path)} still carries the data, delivery {run.after:.0%}",
+    )
+
+
+def attack_insider_drops_delivery_reports(seed: int | None = None) -> Finding:
+    """`field`'s data goes to `hq` through `good`, an honest relay, and `hq`'s
+    reports come back through a captured one, which drops them. It carries
+    everything else.
+
+    `field` cannot tell a lost report from lost data. Calling silence "unknown"
+    would let any dropper hide by dropping reports too, so silence counts as
+    loss, and the alarm names `good` (design 46 §4.2, a stated limit). The
+    alarm's text says "or the reports back" for this reason. No route follows
+    it, so all the attacker gets is a false alarm. A mesh that routes by this
+    signal turns the case into a gap unless it has an answer.
+    """
+    return _judge_false_blame(
+        "A captured member drops delivery reports to blame an honest one",
+        _report_path_run(ReportDropper(), seed),
+        "field",
+    )
+
+
+DELIVERY_ROWS = 32
+"""How many sources a host counts arrivals from
+(`wayfinder::default::REPORTING_SOURCES`)."""
+
+
+def attack_insider_holds_every_delivery_row() -> Finding:
+    """`hq` can count arrivals from 32 sources at a time. A captured relay has
+    recorded data from 32 members that have since gone quiet, and replays it
+    slowly, so that `hq` keeps a row for each.
+
+    A thirty-third member, `victim`, then starts to send, through a relay that
+    is honest. `hq` has no row for it and reports nothing, so `victim` blames
+    `good` (design 46 §4.4, a stated limit). The data arrives and the route
+    stays. With 31 rows held there is no false alarm
+    (`test_replays_that_hold_every_row_blame_an_honest_hop`).
+    """
+    senders = [f"s{i}" for i in range(DELIVERY_ROWS)]
+    wire = PerfectWire()
+    sim = Simulation(
+        [
+            Node(
+                name,
+                credential=Credential(),
+                track_data=True,
+                trickle=(200, 8000),
+                tick_interval_ms=50,
+            )
+            for name in ("hq", "relay", "good", "victim", *senders)
+        ],
+        [
+            pair("hq", "relay", wire),
+            *topology_path(["hq", "good", "victim"], wire),
+            # Eight to a segment: adverts cost a quarter as much to run.
+            *(
+                link
+                for i in range(0, DELIVERY_ROWS, 8)
+                for link in shared_lan(["relay", *senders[i : i + 8]], wire)
+            ),
+        ],
+        mesh=mesh(),
+    )
+    tap = sim.wiretap("hq-relay")
+    for i, name in enumerate(senders):
+        sim.stream(name, "hq", rate_hz=1.0, start_s=20.0 + i / 32, duration_s=12.0)
+    sim.run(until_s=35.0)
+    # `hq` forgets a source 120 s after its last frame.
+    quiet_s, start_s, end_s = 160.0, 165.0, 185.0
+    recorded = [
+        f
+        for f in tap.by_source(sim.mac("relay"))
+        if f.packet_type == forge.PACKET_UNICAST_TRACKED
+    ]
+    for name in senders:
+        origin = bytes(sim.mac(name).bytes)
+        frames = [f for f in recorded if f.payload[9:15] == origin]
+        if len(frames) < 10:
+            raise RuntimeError(f"the relay recorded only {len(frames)} of {name}'s")
+        for i, frame in enumerate(frames):
+            sim.replay("relay", frame.raw, at_s=quiet_s + 2.0 * i)
+    flow = sim.stream(
+        "victim", "hq", rate_hz=10.0, start_s=start_s, duration_s=end_s - start_s - 1.0
+    )
+    sim.run(until_s=start_s)
+    blamed = _blamed_until(sim, "victim", start_s, end_s)
+    return _judge_false_blame(
+        "A captured member replays old data to have an honest one blamed",
+        FalseBlameRun(
+            path=sim.route_path("victim", "hq"),
+            way_back=sim.route_path("hq", "victim"),
+            after=flow.delivery_ratio(start_s, end_s - 2.0) or 0.0,
+            blamed=blamed,
+        ),
+        "victim",
+    )
+
+
+def attack_insider_replays_a_packet_to_the_host(seed: int | None = None) -> Finding:
+    """`field` sends `hq` one command. The captured relay that carried it sends
+    it again 45 s later, proved afresh for the hop with its own key.
+
+    It cannot change the command or make up another: on a tracked link the
+    end-to-end tag would fail. But nothing at `hq` asks whether a packet is a
+    repeat, tracked or not, so its host is handed the command twice. An
+    outsider's repeat is refused by the hop's replay counter, so this takes a
+    member's keys. TCP, WireGuard and DTLS refuse repeats themselves; a plain
+    UDP command protocol does not. Whether the mesh should is not decided
+    (wf-7yh3), and it is a gap until it is.
+    """
+    command = b"open the gate"
+    copies = {}
+    for tracked, kind in (
+        (True, forge.PACKET_UNICAST_TRACKED),
+        (False, forge.PACKET_UNICAST),
+    ):
+        sim = Simulation(
+            [
+                Node(name, credential=Credential(), track_data=tracked)
+                for name in ("hq", "relay", "field")
+            ],
+            topology_path(["hq", "relay", "field"], PerfectWire()),
+            seed=seed or 0,
+            mesh=mesh(seed),
+        )
+        tap = sim.wiretap("hq-relay")
+        sim.send("field", "hq", command, at_s=15.0)
+        sim.run(until_s=20.0)
+        (frame,) = [f for f in tap.by_source(sim.mac("relay")) if f.packet_type == kind]
+        if _drain(sim, "hq") != [command]:
+            raise RuntimeError("the command itself did not arrive once")
+        sim.replay("relay", frame.raw, at_s=60.0)
+        sim.run(until_s=61.0)
+        if sim.insider_replayed("relay") != 1:
+            raise RuntimeError("the relay replayed nothing")
+        copies[tracked] = _drain(sim, "hq").count(command)
+    return Finding(
+        "A captured member repeats a packet to the destination's host",
+        GAP if any(copies.values()) else HELD,
+        f"replayed once, 45 s later: hq's host is handed {copies[True]} more on a "
+        f"tracked link and {copies[False]} more on an untracked one",
     )
 
 
@@ -5359,6 +5732,13 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_insider_selective_forwarding,
     attack_insider_goes_silent,
     attack_insider_holds_every_frame,
+    # --- the same member against delivery reports ---
+    attack_insider_drops_where_nothing_is_tracked,
+    attack_insider_forwards_junk,
+    attack_insider_replays_over_its_dropping,
+    attack_insider_drops_delivery_reports,
+    attack_insider_holds_every_delivery_row,
+    attack_insider_replays_a_packet_to_the_host,
 ]
 
 
