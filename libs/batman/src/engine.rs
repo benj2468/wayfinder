@@ -114,6 +114,7 @@ use crate::wire::McastAuthForm;
 use crate::wire::McastPacketView;
 use crate::wire::TvlvType;
 use crate::wire::find_tvlv;
+use crate::wire::groups_left_out;
 use crate::wire::write_mcast;
 
 /// Whether any record holds a path through `neighbor`.
@@ -1629,7 +1630,8 @@ impl<
 
     /// Replace `orig`'s recorded multicast memberships with the groups carried
     /// in `tail` (the TVLV region following an OGM header).  An OGM with no
-    /// multicast TVLV prunes all of `orig`'s memberships.  Called when an OGM
+    /// multicast TVLV prunes all of `orig`'s memberships, unless it says that
+    /// they were [left out](crate::wire::OGM_SIG_GROUPS_LEFT_OUT).  Called when an OGM
     /// is accepted; keeps [`Self::mcast_members`] in sync with the latest
     /// announcement from each originator.
     ///
@@ -1639,6 +1641,9 @@ impl<
     /// cost a pair of sorted `heapless::Vec<Mac, MAX_MCAST_MEMBERS>` snapshots
     /// on every accepted OGM to compute an answer nothing should have acted on.
     fn update_mcast_membership(&mut self, orig: Mac, frame: &LinkFrame) {
+        if groups_left_out(&frame.payload) {
+            return;
+        }
         let header_size = core::mem::size_of::<BatmanOgmPacket>();
         let tail = frame.payload.get(header_size..).unwrap_or(&[]);
 

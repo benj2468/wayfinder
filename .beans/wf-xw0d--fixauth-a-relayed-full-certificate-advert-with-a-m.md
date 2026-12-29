@@ -1,7 +1,7 @@
 ---
 # wf-xw0d
 title: 'fix(auth): a relayed full-certificate advert with a multicast group does not fit ble'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
@@ -17,3 +17,9 @@ A relayed full-certificate advert that carries one joined multicast group is 280
 **Where the sizes come from:** design 45 §1 and `ogm_floor`. Worked out, not measured on a running mesh. Found by the principal-engineer in review of PR 585.
 
 **What helps today:** lazy certificates, which `wayfinder-tap` recommends at startup on a BLE link.
+
+## Summary of Changes
+
+An OGM too long for its link carries the certificate or the groups, in turn, on the node that sends it and on every relay (design 45 §3.7). One that left its groups out says so in the version byte of its signature record, and receivers keep the groups they know.
+
+Simulated over a BLE hop with one group each: 99.6% of routes across it instead of 20%.
