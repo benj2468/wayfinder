@@ -484,6 +484,14 @@ def test_junk_that_no_alarm_answers_is_a_gap(monkeypatch):
     assert red_team.attack_insider_replays_over_its_dropping().verdict == red_team.GAP
 
 
+def test_a_relay_that_replays_nothing_gets_no_verdict(monkeypatch):
+    """`Simulation.replay` sends nothing while the node holds no key for the
+    neighbour. The case would then read HELD without having been run."""
+    monkeypatch.setattr(red_team.Simulation, "replay", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="replayed only 0 of 600"):
+        red_team.attack_insider_replays_over_its_dropping()
+
+
 # --- a seed draws the members' ogm schedule ---------------------------------
 
 
