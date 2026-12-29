@@ -10,7 +10,7 @@ created_at: 2026-12-27T08:42:53Z
 updated_at: 2026-12-27T14:41:00Z
 ---
 
-Three or more nodes hear each other and share one relay. When it comes back from an outage, they can all refuse it at about the same time (design 36). Each still holds what the others offered while they used the relay, and those offers look like routes in good order. So they take each other's, and nearly every packet goes round until its TTL runs out. It ends with the next adverts, up to 32 s apart. After a 30 s outage `main` never did this before design 36. After a 60 s outage it does, for up to 20 s, and still does (8 runs of 24): that case is not covered here.
+Three or more nodes hear each other and share one relay. When it comes back from an outage, they can all refuse it at about the same time (design 36). Each still holds what the others offered while they used the relay, and those offers look like routes in good order. So they take each other's, and nearly every packet goes round until its TTL runs out. It ends with the next adverts, up to 32 s apart. After a 30 s outage `main` never did this before design 36. After a 60 s outage it does, for up to 20 s, and still does (8 runs of 24): that case is not covered here. Nor is the one where the nodes also hear the destination but cannot use it (wf-jcoh).
 
 **What is lost** (three nodes, 5 frames/s each, relay down 30 s from 315 s and from 1,215 s, fastest advert 0.2 s, slowest 32 s): all data loops for 43 to 54 s after the second outage, in 10 seeds of 10. About 790 packets go round, some 50 hops each. Whether an outage does this depends on where in the advert schedule it starts: 4 starts in 12 did, for the routing-engineer.
 

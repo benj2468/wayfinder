@@ -706,7 +706,12 @@ Sim tests:
 - `sent_at_issue` is kept in the ledger row (`asked`), not beside the nonce, so
   a row made afresh between the challenge and its answer starts whole.
 - A row is 60 B: 28 B more than §4.3 left it. On the WL55 the deepest stack
-  chain goes from 16,060 to 16,276 B (49% of the region, limit 60%).
+  chain goes from 16,916 to 17,148 B (52% of the region, limit 60%), with `main`
+  at `91a4a946`.
+- **A link that sends no data ranks below all of this** (#636). A path data
+  cannot be sent on goes behind a refused neighbour, which may still deliver. A
+  next hop that gets no data sets no bound in `select_path`, refused or not. Its
+  copy of an advert neither ends the wait for a better copy nor starts it again.
 
 ### 11.2 The attacks
 
@@ -913,6 +918,20 @@ Probably the relay's route has gone stale by then, so there is no refused next h
 to stay with (from reading, not traced). At 2 s adverts and outages of 5 s,
 data still loops for 2 s among three nodes and up to 6 s among five.
 
+**Nor does it cover nodes that hear the destination but cannot use it**
+(wf-jcoh). Take the three nodes above, down 30 s, and let each hear `g` while `g`
+does not hear them, so `g` never proves itself. Its copy brings each new number
+first, and a node passes that on with the relay route it already had. The others
+then hold an offer that looks new and is not. Measured by the routing-engineer at
+`3c97c384`, 20 seeds a side, two outages each:
+
+| | `main` | with the check and the rule |
+|---|---|---|
+| longest loop in a run, mean | 8 s | **13 s** |
+| longest loop, worst run | 13 s | **46 s** |
+
+`main` has the same fault, so the fix is separate work.
+
 **A wormhole gains by the rule where honest links lose frames.** Both sides on the
 same seeds:
 
@@ -1054,6 +1073,11 @@ changes to §4.6, and not again.
 - **Test 16 passes.** From cold, the first route takes 0.2 s longer over one hop
   (0.31 → 0.51 s) and 0.27 s over four (0.57 → 0.84 s), with `i_min` at 0.2 s.
   Packet latency is unchanged (51 and 113 ms, median).
+- **A node enrolled on a quiet mesh gets its routes 2 s later**: 3.0 s from
+  enrolment to routes both ways, against 1.0 s on `main` (`i_min` 1 s, two nodes,
+  60 instants each). That is two `i_min` where test 16 shows one. From reading, the
+  first challenge goes unanswered, and the answer to the second only starts the
+  count, so the third waits twice as long. wf-7nen is to win it back.
 - **A node jammed through a revocation is late to learn it slightly more often.**
   On LoRa, 125 s after the jam, 8.7% still lack it, against 8.0% without the check
   (30,756 seeds each, +0.7 ± 0.2). The extra proof round causes this, not a
