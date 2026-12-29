@@ -868,13 +868,15 @@ dummy_firmware_key := "ababababababababababababababababababababababababababababa
 # of line the poll frame is overhead again, which is what the default share
 # models. Measured off the release image, with a firmware key:
 #
-#     main task poll frame              2,816    2.6% of a 109,584-byte region
-#     deepest chain under it             37,232   34% (default --chain-pct 60)
-#       poll                              2,816
-#       run_once_with_mgmt closure       24,752   handle_router inlined into it
-#       handle_batman_frame               1,200
+#     main task poll frame              2,800    2.6% of a 108,272-byte region
+#     deepest chain under it             44,032   41% (default --chain-pct 60)
+#       poll                              2,800
+#       run_once_with_mgmt closure       27,024   handle_router inlined into it
+#       handle_link_result                4,080
+#       handle_batman_frame               1,424
+#       OgmAuth::ingest                     480
 #       verify_signature                  5,376
-#     Driver::restore                    21,904   bring-up only, not on the chain
+#     Driver::restore                    24,160   bring-up only, not on the chain
 #     Driver::init_with_capacities        9,456   bring-up only
 #     identity::resolve                   5,232   bring-up only
 #
@@ -929,8 +931,8 @@ clippy-esp32s3:
 # The ESP32's gate and defaults, on the S3's image, whose 96 KiB heap shares
 # DRAM with the stack. Measured off the release image:
 #
-#     main task poll frame              2,512    2.0% of a 125,224-byte region
-#     deepest chain under it             36,928   29% (default --chain-pct 60)
+#     main task poll frame              2,512    2.0% of a 123,920-byte region
+#     deepest chain under it             43,728   35% (default --chain-pct 60)
 #
 # The same call chain as the ESP32's, as it should be: one driver, one
 # management handler. The headroom is what a bigger capacity profile would

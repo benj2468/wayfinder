@@ -37,7 +37,7 @@ headline 320 KB, the rest being ROM and Bluetooth reservations — and statics
 and stack share it, so a `.stack` of ~190 KB in a near-empty image is the
 linker handing out the remainder rather than a cost (194,684 bytes, i.e.
 ~190 KiB — every other DRAM figure here is bytes or KiB, so read it that
-way). The image leaves 109,584 bytes of it for stack in `--release`. The
+way). The image leaves 108,272 bytes of it for stack in `--release`. The
 96 KiB heap the management API shares with the Wi-Fi driver is **not** in it:
 it fills `dram2`, the DRAM past the ROM's data that `linkall.x` leaves free
 once the bootloader is done.
