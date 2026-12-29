@@ -294,6 +294,14 @@ impl TestRouter {
         self.router().next_ping_after(now)
     }
 
+    /// Time until this node next has a neighbour to challenge, if any.
+    ///
+    /// Folded into the harness's clock advance because every real driver shell
+    /// wakes for it: without it a proof waits for the next OGM.
+    pub fn next_challenge_after(&self, now: Duration) -> Option<Duration> {
+        self.router().next_challenge_after(now)
+    }
+
     /// Time until this node next owes or gives up on a delivery report, if it
     /// tracks any traffic.
     pub fn next_delivery_after(&self, now: Duration) -> Option<Duration> {

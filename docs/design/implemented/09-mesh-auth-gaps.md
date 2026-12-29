@@ -21,25 +21,34 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 60 attacks and reports **53 held, 4 by
-design, 3 gaps**. The first gap is the wormhole (#121, §4's "Residual:
-wormhole"): it is measured as a blackhole, and design 36 (#187, proposed)
-addresses it. An outsider naming a fresh originator in every lazy-distribution
-OGM was the second, and design 39 holds it (#197, §8.13). An outsider
+**Where the red team stands.** It runs 69 attacks and reports **58 held, 5 by
+design, 6 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
+gap, measured as a blackhole, and design 36 holds it except where the honest way
+reads TQ 0 after few hops: because one of its links is poor, because the
+outsider forges an advert that says so, or because both her radios hear relays of
+a longer way and those tell each other so. Those are three of the six, and need a
+mark on the wire (wf-rjwp, design 36 §11.2). A fourth is the same wormhole beside
+honest links that lose a fifth of their frames: it is caught, but in about one run
+of ten it keeps the route for longer than the case allows (wf-7acx). An outsider
+naming a fresh originator in every lazy-distribution OGM was the second, and
+design 39 holds it (#197, §8.13). An outsider
 jamming one member through a revocation's flood was four more, one for each
-kind of jammer, and design 68 holds them (#296, §8.14). The second gap is now a
+kind of jammer, and design 68 holds them (#296, §8.14). On LoRa they are held but
+slow: 8.5% of victims still lack the revocation 125 s after the jam, and the
+slowest seen learned it after 1,308 s (wf-rwt8, filed in #618). The fifth gap is now a
 captured member that relays adverts and drops data (§8.15), which no
-control-plane check can see. The third is the same captured member holding
+control-plane check can see. The sixth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
 passes it too, and nothing in the mesh measures latency. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
-held since the fetch stopped restarting on a fingerprint change. The four "by
+held since the fetch stopped restarting on a fingerprint change. The five "by
 design" verdicts are not gaps in waiting: they are properties this mesh
 deliberately does not claim (no confidentiality; a revocation stamped in the
 same second as the certificate it cancels resolving toward revoked; an
 unbounded certificate lifetime being accepted while active revocation remains
-the backstop; and no availability against a transmitter that spends the air,
-§8.13). Each is argued where it is reported.
+the backstop; no availability against a transmitter that spends the air, §8.13;
+and a wormhole that carries over a quarter of the data keeping the route, design
+36 §11.2). Each is argued where it is reported.
 
 `sim/tests/test_red_team.py`'s `BASELINE` is the authority on that count. A
 regression flips a verdict in `red_team.py` and fails `BASELINE`; a new finding
@@ -471,6 +480,19 @@ wormhole needs distance bounding, which is RTT-based and hopeless on LoRa,
 where modulation latency dwarfs propagation. This is the right stopping point:
 it converts a free, silent, permanent blackhole into an attack that requires
 sustained active relaying and delivers traffic while it runs.
+
+> **The second half of that argument was wrong, and design 36 fixes it.** She
+> need not stop relaying to blackhole. She can carry the challenges and swallow
+> only the data, and the proof keeps passing. The proof's answer now reports how
+> much of the challenger's data arrived, and a neighbour that received under a
+> quarter is refused. She still keeps the route where the honest way looks given
+> up, reading TQ 0 after few hops (wf-rjwp, design 36 §11.2).
+>
+> **Residual: a jammer can use the refusal.** One who jams an honest link's data
+> for one judged round, 16 frames or more, has that neighbour refused for 10
+> advert intervals, and up to 320 if she repeats it: 5 minutes to 2.8 hours at
+> the default 32 s. Its traffic takes another way meanwhile if there is one, and
+> stays on that neighbour if not (design 36 §11.5).
 
 ### The MACsec relationship
 
@@ -1738,18 +1760,42 @@ It floods junk at 1, 5 and 20 Hz for a minute while `field` streams data to
 `hq`. Two sweeps, because they test different things: one sends random bytes
 and unsigned forged OGMs, the other only lazy-distribution OGMs.
 
-Every case below is judged over 20 seeds. A seed moves each node's tick phase
-and the junk's bytes, so a verdict that belongs to the code holds on all of
+Every case below is judged over 20 seeds. A seed moves the members' advert
+schedule, each node's tick phase and the junk's bytes, so a verdict that belongs to the code holds on all of
 them; the certificate-request case once read `HELD` on seed 0 and `GAP` on
-seeds 1 to 5. Seeds 6, 16 and 19 are skipped in every case, because the mesh
-delivers about 80% in the quiet minute before the flood. That is not slow
-convergence: routes are up from 20 s. On those seeds the two members' tick
+seeds 1 to 5. Seeds 6 and 16 are skipped in every case, because the mesh
+delivers 83% and 73% in the quiet minute before the flood. That is not slow
+convergence: `field` has its route by 39 s on all 20 seeds. On those seeds the two members' tick
 grids start 2 to 9 ms apart, so whenever both have a frame queued in the same
 tick, `hq` keys up inside `field`'s data frame and, half duplex with no
 listen-before-talk, never hears it. A real pair of radios drifts out of that
 alignment; the simulator's clocks do not (design 50). A seed is skipped only
 when every lost quiet-minute frame was overlapped by `hq`'s own transmission,
 and a case refuses a verdict if fewer than half its seeds measure.
+
+Losses can also start after a good quiet minute with nobody attacking, so the
+airtime case judges each minute against the same seed run with no flood. Seed 19
+delivers 83% and then 70% in its next two minutes. `hq`'s own transmission
+overlapped all 5 frames lost in the first. In the second it overlapped 4 of 9;
+`field` never sent the other 5, because it had no route. The same alignment
+makes `field` miss `hq`'s adverts, since it is sending data when they arrive.
+It missed three in a row, and the route aged out 182 s after the last one it
+heard (wf-cr8r).
+
+Until wf-94t4 all 20 seeds ran the members on one advert schedule: it follows
+from their keys, and the mesh root was fixed. Each seed now draws its own root.
+No verdict moved. On seeds 20 to 219 as well, no forged originator was learned
+and no transmission bound was exceeded. The airtime case does not hold on every
+seed that far out. Of the 95 seeds among 0 to 99 that measure, two (24 and 89)
+read `GAP`: `field`'s route ages out 36 to 42 s after the flood stops, so that
+minute delivers 67% and 53% against 90% and 93% with no flood. A flood from 1500 m
+that costs no data while it runs is enough. It is seed 19's loss with one advert
+taken by the flood: `field` had already missed the two adverts before it, and
+the members' own data cost it the one after, so the one it missed during the
+flood was the only one left to renew the route. It was the same before design
+36's delivery check (#596). On seeds 21 and 51 the
+mesh does not deliver in the quiet minute, for reasons other than lockstep, and
+the case raises.
 
 Every forged OGM claims to be relayed by a member: its link source alternates
 between `hq` and `field`. Since #165 an open mesh routes only over a neighbour
@@ -1760,20 +1806,20 @@ work both ways, so the spoofed frame reaches route selection. It is also the
 frame a real outsider would send to get past #165.
 
 **Forgery: held.** No member held a route to the forged originator at the end
-of the flood in any of the 204 runs (12 points on each of 17 seeds). An open
+of the flood in any of the 216 runs (12 points on each of 18 seeds). An open
 mesh in the same places does, at every in-range distance on every seed, which
 is the control: the frames reach the routers, and the signature check refuses
-them. Refusing them is also free on the air. The members sent at most 45
+them. Refusing them is also free on the air. The members sent at most 43
 frames in the flooded minute, never more than 6 over the same seed's quiet
-minute (38 to 45), so unsigned OGMs and garbage do not buy the members'
+minute (37 to 42), so unsigned OGMs and garbage do not buy the members'
 airtime.
 
 **Airtime: by design.** Authentication cannot keep a frame off the air.
-Between the members at 20 Hz the outsider holds 66% of the air, and delivery
+Between the members at 20 Hz the outsider holds 67% of the air, and delivery
 falls to 0 on every seed. At 5 Hz it depends on the seed's timing, from 0 to
-100% (83% on seed 0). From 1500 m on, a member's own frame out-powers the
-junk by the capture margin, and delivery stays at 97% or more at every rate
-on every seed. After the flood stops, delivery is 97% or more everywhere,
+100%. From 1500 m on, a member's own frame out-powers the
+junk by the capture margin, and delivery stays at 93% or more of what it is
+with no flood, at every rate on every seed. After the flood stops, delivery is what it is with no flood,
 because nothing the outsider sent left state behind. That is the cost a jammer with the same
 duty would impose, which §4 already counts as the floor ("which jamming
 already achieves"). The verdict turns to `GAP` if delivery fails to recover,
@@ -1871,14 +1917,37 @@ the mesh is authenticated.
 **Held.** Every OGM now carries a signed hash of the revocations its sender
 holds, and a neighbour whose hash differs is offered them again, at growing
 intervals (design 68 §3.4). In all four cases below the victim still misses the
-order while the jammer is on. Two minutes after it stops, the victim holds the
-order, no longer admits the revoked member and takes none of its data. A jammer
+order while the jammer is on, and learns it afterwards. From then on it no longer
+admits the revoked member and takes none of its data. A jammer
 that never stops still denies it, as it denies everything else (§8.13), and the
 cases below show how cheap that is. Replaying a member's old OGM starts such an offer
 too, so each link has a limit on them (design 68 §6,
-`attack_replayed_ogms_keep_revocations_on_the_air`). **The rest of this section is the
-finding as it was measured before the fix.**
+`attack_replayed_ogms_keep_revocations_on_the_air`).
 
+**On LoRa some victims wait much longer.** The median victim learns the order 16 s
+after the jam. But 125 s after it, 8.5% still lack it, and still take the revoked
+member's data (1,705 of 20,000 seeds, reactive jammer). The slowest seen took
+1,308 s (1,000 seeds on `main`, run to the end). With no jammer, none of 100
+seeds was late. The cause is
+the growing wait: a neighbour cannot tell a try that was lost from one that did
+not help, so it waits twice as long after each, and on this busy channel several
+in a row can be lost. That is wf-rwt8 (filed in #618), and it is not fixed here.
+
+So each LoRa case is judged on 20 seeds, and at most 5 may be late. That lets the
+8.5% pass. It fails a router with the repair taken out, where 19 of the 20 are
+late. It would not reliably catch a repair that got only a little worse: were a
+quarter late, it would still read HELD six times in ten. Reactive and spread give
+the same result on nearly every seed, so the three cases are not three independent
+measurements.
+
+*Design 36's delivery check adds 0.7 points of that.* Over 30,756 seeds on
+each build, 8.0% were late without the check and 8.7% with it (+0.7 ± 0.2). The
+median stays 16 s. No node refused a next hop in any of the 20,000 runs watched
+for it. The cause is the extra proof round before a neighbour's first proof
+counts (design 36 §4.4): with only that taken out, 1,000 of 1,000 seeds gave
+exactly the result they give without the check.
+
+**The rest of this section is the finding as it was measured before the fix.**
 
 A revocation reaches the mesh as a burst. Each member that ingests it
 re-advertises it on its next `REVOKE_FLOOD_BUDGET` (6) OGMs, then keeps the
@@ -2001,9 +2070,11 @@ jammer with a flood that never reached the victim.
 `red_team.py::attack_reactively_jammed_revocation_flood_on_lora` (`HELD`,
 #296) is the reactive variant, with the same two checks on its LoRa control
 run plus one more: the victim must have lost receptions to the jammer. Its bar
-for "takes the revoked member's data" is the control's 0% rather than the
+for "takes the revoked member's data" was the control's 0% rather than the
 continuous case's 50%, since on 125 kHz LoRa even an accepted stream arrives
-at about half.
+at about half. It and the two LoRa cases below are now judged on 20 seeds, with at
+most 5 late (above), and "late" means the victim lacks the order or still admits
+the revoked member.
 `test_a_reactive_jammer_denies_a_revocation_only_while_it_jams`
 pins its price, under 5% of the window, at the PHY's default bandwidth.
 `red_team.py::attack_pulse_jammed_revocation_flood_on_lora` (`HELD`, #296) is

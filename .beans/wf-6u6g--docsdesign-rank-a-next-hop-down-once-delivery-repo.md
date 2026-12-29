@@ -1,14 +1,14 @@
 ---
 # wf-6u6g
 title: 'docs(design): rank a next hop down once delivery reports say it fails'
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - area::routing
     - type::security
 created_at: 2026-12-27T10:43:23Z
-updated_at: 2026-12-27T10:43:23Z
+updated_at: 2026-12-27T16:05:42Z
 parent: wf-7m5g
 ---
 
@@ -45,3 +45,7 @@ The prototype kept a factor per next hop on the originator record, applied it to
 - **Where the rest goes.** With four captured, no hop the source can pick is worth more than 0.61. Only relays that also act could do better, and a relay has no reports for traffic that is not its own.
 - **§3.6's other points**: a record evicted and relearned loses the factor as the prototype keeps it, Trickle must not reset on a factor's change, and the management read must say which TQ it shows.
 - **Not measured either**: relay failure and mobility on their own sweeps, how often a still field loops, an open mesh, boards (which track nothing today).
+
+## Summary of Changes
+
+`docs/design/71-route-around-failing-hops.md` is the proposal. It ranks a next hop last while its `DataNotDelivered` alarm is up, instead of scaling its TQ, with a rule that keeps nodes sharing a failing relay from looping, and answers each point above with a measurement. Nothing is built: `wf-mg58` is the implementation, and `wf-an5z` stays open until it is measured.

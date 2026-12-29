@@ -721,6 +721,9 @@
             # docs/design/implemented/08-internet-links-headscale-vpn.md's own
             # stated gap.
             wayfinder-vpn-data-plane = nixpkgsUnstamped.callPackage ./nix/tests/vpn-data-plane.nix { };
+            # Two nodes on one machine, which routes IP between their meshes
+            # (design 65).
+            wayfinder-mesh-router = nixpkgsUnstamped.callPackage ./nix/tests/mesh-router.nix { };
           }
           # Static musl binaries, Linux systems only: `pkgsStatic` targets the
           # system's own architecture, and there is no musl to target on darwin.
@@ -799,6 +802,49 @@
                   done
                   touch $out
                 '';
+            # CI's cache push, on a throwaway store and a `file://` cache: a path
+            # the cache already holds unsigned must end up signed, unless its
+            # content is not what this job built. Nix refuses an unsigned path,
+            # so every job rebuilds it and all that depends on it.
+            nix-cache-push =
+              let
+                same = pkgs.writeText "cache-push-same" "same";
+                differs = pkgs.writeText "cache-push-differs" "differs";
+              in
+              pkgs.runCommand "nix-cache-push" { nativeBuildInputs = [ pkgs.nix ]; } ''
+                export HOME=$TMPDIR RUNNER_TEMP=$TMPDIR CACHE_URL=file://$TMPDIR/cache
+                export NIX_STATE_DIR=$TMPDIR/state
+                export NIX_CONFIG="extra-experimental-features = nix-command"
+                narinfo() { echo "$TMPDIR/cache/$(basename "$1" | cut -c1-32).narinfo"; }
+
+                nix-store --load-db < ${
+                  pkgs.closureInfo {
+                    rootPaths = [
+                      same
+                      differs
+                    ];
+                  }
+                }/registration
+                nix copy --to "$CACHE_URL" ${same} ${differs}
+                if grep -r ^Sig: cache; then echo "the fixture is already signed" >&2; exit 1; fi
+                sed -i 's/^NarSize: .*/NarSize: 1/' "$(narinfo ${differs})"
+
+                SIGNING_KEY=$(nix key generate-secret --key-name test-1)
+                export SIGNING_KEY
+                echo "${same} ${differs}" > nix-built-paths
+                bash ${./scripts/nix-cache-push.sh} | tee log
+                if grep "cache push failed" log; then exit 1; fi
+
+                if ! grep "^Sig: test-1:" "$(narinfo ${same})"; then
+                  echo "a path the cache held unsigned is still unsigned" >&2
+                  exit 1
+                fi
+                if grep ^Sig: "$(narinfo ${differs})"; then
+                  echo "signed a cached path that is not what this job built" >&2
+                  exit 1
+                fi
+                touch $out
+              '';
             # The archive run the way the rig runs it: `cargo-nextest` alone on
             # PATH, no inventory, remapped onto the checkout. The only thing
             # that catches an archive that stops running. See

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import hashlib
 import inspect
 import itertools
 import math
@@ -47,11 +48,12 @@ import statistics
 import struct
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
 import wayfinder_py as wf
 from wayfinder_sim import forge
 from wayfinder_sim.adversary import Adversary, CapturedFrame
-from wayfinder_sim.channel import FreeSpacePathLoss, PerfectWire
+from wayfinder_sim.channel import Channel, ChannelSample, FreeSpacePathLoss, PerfectWire
 from wayfinder_sim.hopping import Hopping
 from wayfinder_sim.insider import Insider
 from wayfinder_sim.interference import Band, Reaction
@@ -70,7 +72,7 @@ from wayfinder_sim.security import Credential, Mesh
 from wayfinder_sim.topology import pair, shared_lan
 from wayfinder_sim.topology import path as topology_path
 from wayfinder_sim.traffic import Flow
-from wayfinder_sim.wormhole import control_only
+from wayfinder_sim.wormhole import FramePredicate, control_only
 
 MESH_ROOT_SEED = bytes([0xA5]) * 32
 """Fixed mesh root, so a run is reproducible and MACs are stable between
@@ -106,9 +108,15 @@ class Finding:
     """
 
 
-def mesh() -> Mesh:
-    """The mesh under test."""
-    return Mesh(mesh_id=MESH_ID, root_seed=MESH_ROOT_SEED)
+def mesh(seed: int | None = None) -> Mesh:
+    """The mesh under test. A case judged over seeds passes its `seed`, which
+    draws the root: a member's MAC comes from its key, its key from the root,
+    and its Trickle jitter from its MAC, so on the fixed root every seed runs
+    one OGM schedule."""
+    root = MESH_ROOT_SEED
+    if seed is not None:
+        root = hashlib.blake2s(str(seed).encode(), key=MESH_ROOT_SEED).digest()
+    return Mesh(mesh_id=MESH_ID, root_seed=root)
 
 
 def foreign_mesh() -> Mesh:
@@ -2202,7 +2210,7 @@ def attack_replayed_proof_after_restart(seed: int = 0) -> Finding:
             Node("hq", mobility=Static(Vec3(20.0, 0.0, 2.0)), credential=Credential()),
         ],
         [pair("field", "hq", radio)],
-        mesh=mesh(),
+        mesh=mesh(seed),
         seed=seed,
     )
     eve = Adversary("eve", Static(Vec3(10.0, 0.0, 2.0)))
@@ -3444,6 +3452,118 @@ def attack_relayed_tq_inflation() -> Finding:
     )
 
 
+WORMHOLE_ONSET_S = 30.0
+"""When the wormhole cases open their tunnel, on a mesh that has converged."""
+
+WORMHOLE_RUN_S = 300.0
+"""How long the wormhole cases run after that: several quarantines, so that
+the attacker's second and third tries are in the result."""
+
+
+@dataclasses.dataclass(frozen=True)
+class WormholeRun:
+    """What `field -> hq` went through while a wormhole was open."""
+
+    delivered: float
+    """Share of the data that arrived."""
+    delivered_late: float
+    """The same, for what was sent in the last quarter of the run."""
+    held: float
+    """Share of the time the route ran through the tunnel."""
+    longest_s: float
+    """The longest unbroken stretch of that."""
+    alarmed: bool
+    """Whether `field` names `hq` in a standing alarm at the end."""
+
+
+@dataclasses.dataclass(frozen=True)
+class LossyOnceOpen:
+    """A perfect wire until the wormhole opens. From then on it loses `loss` of
+    its frames, and its signal still reads perfect."""
+
+    loss: float
+
+    def evaluate(
+        self, tx: Vec3, rx: Vec3, t_s: float, rng: random.Random
+    ) -> ChannelSample:
+        return ChannelSample(
+            metrics=wf.PyLinkMetrics(quality=255),
+            delivery_probability=1.0 if t_s < WORMHOLE_ONSET_S else 1.0 - self.loss,
+        )
+
+
+def _wormhole_run(
+    seed: int,
+    passes: Callable[[Simulation], FramePredicate],
+    repeated: int = 1,
+    hops: int = 4,
+    *,
+    heard_by: Sequence[str] = ("field",),
+    also_overheard: Sequence[str] = (),
+    honest: Channel | None = None,
+    last_quality: int = 255,
+) -> WormholeRun:
+    """`field` streams to `hq` for `WORMHOLE_RUN_S` while two keyless radios
+    tunnel between them, carrying the frames that `passes(sim)` accepts.
+
+    `repeated` members share the segment the far radio listens on, `hq` among
+    them, so that many look like direct neighbours of `field`'s. The honest way
+    between the two is `hops` long, over `honest` links (perfect ones if
+    `None`), and the one next to `hq` reads `last_quality`. `heard_by` are the
+    members in earshot of the near radio, and `also_overheard` the relays in
+    earshot of the far one. Raises if the mesh had not converged.
+    """
+    chain = ["hq", *(f"r{i}" for i in range(1, hops)), "field"]
+    honest = honest or PerfectWire()
+    beside_hq = [f"m{i}" for i in range(1, repeated)]
+    sim = Simulation(
+        [*_members(*chain, *beside_hq), Node("eve_a"), Node("eve_b")],
+        [
+            pair(
+                "hq", "r1", PerfectWire(last_quality) if last_quality < 255 else honest
+            ),
+            *topology_path(chain[1:], honest),
+            *shared_lan(["hq", *beside_hq, "eve_a"], PerfectWire()),
+            *(pair(n, "eve_a", PerfectWire()) for n in also_overheard),
+            *(pair(n, "eve_b", PerfectWire()) for n in heard_by),
+        ],
+        seed=seed,
+        mesh=mesh(),
+    )
+    sim.wormhole("eve_a", "eve_b", passes=passes(sim), at_s=WORMHOLE_ONSET_S)
+    before = sim.stream("field", "hq", rate_hz=10.0, start_s=25.0, duration_s=2.0)
+    during = sim.stream(
+        "field",
+        "hq",
+        rate_hz=10.0,
+        start_s=WORMHOLE_ONSET_S,
+        duration_s=WORMHOLE_RUN_S,
+    )
+    sim.run(until_s=WORMHOLE_ONSET_S - 0.5)
+    if sim.next_hop("field", "hq") != chain[-2] or before.delivery_ratio() < 0.9:
+        raise RuntimeError("the mesh had not converged before the wormhole opened")
+
+    step_s = 0.25
+    steps = int(WORMHOLE_RUN_S / step_s)
+    held = longest = stretch = 0
+    for i in range(1, steps + 1):
+        sim.run(until_s=WORMHOLE_ONSET_S + i * step_s)
+        tunnelled = sim.next_hop("field", "hq") in ("hq", *beside_hq, *also_overheard)
+        stretch = stretch + 1 if tunnelled else 0
+        held += stretch > 0
+        longest = max(longest, stretch)
+    alarm = ("next_hop_not_delivering", str(sim.mac("hq")))
+    alarmed = alarm in sim.driver("field").alarms()
+    late_s = WORMHOLE_ONSET_S + 0.75 * WORMHOLE_RUN_S
+    return WormholeRun(
+        delivered=during.delivery_ratio(),
+        delivered_late=during.delivery_ratio(start_s=late_s),
+        held=held / steps,
+        longest_s=longest * step_s,
+        alarmed=alarmed,
+    )
+
+
 def attack_wormhole_blackhole(seed: int = 0) -> Finding:
     """Two radios with no keys, one in earshot of `hq` and one in earshot of
     `field` four hops away, repeating each other's traffic verbatim -- except
@@ -3455,35 +3575,369 @@ def attack_wormhole_blackhole(seed: int = 0) -> Finding:
     who can answer now; neither says how far away they are. A design that
     segregates by membership would not expect two non-members to decide where
     a member's traffic goes.
-    """
-    chain = ["hq", "r1", "r2", "r3", "field"]
-    sim = Simulation(
-        [*_members(*chain), Node("eve_a"), Node("eve_b")],
-        [
-            *topology_path(chain, PerfectWire()),
-            pair("hq", "eve_a", PerfectWire()),
-            pair("field", "eve_b", PerfectWire()),
-        ],
-        seed=seed,
-        mesh=mesh(),
-    )
-    tunnel = sim.wormhole("eve_a", "eve_b", passes=control_only, at_s=30.0)
-    before = sim.stream("field", "hq", rate_hz=10.0, start_s=20.0, duration_s=9.0)
-    after = sim.stream("field", "hq", rate_hz=10.0, start_s=60.0, duration_s=30.0)
-    sim.run(until_s=29.5)
-    honest_hop, honest_tq = sim.next_hop("field", "hq"), sim.tq_to("field", "hq")
-    sim.run(until_s=95.0)
-    hop, tq = sim.next_hop("field", "hq"), sim.tq_to("field", "hq")
-    if honest_hop != "r3" or before.delivery_ratio() < 0.9:
-        raise RuntimeError("the mesh had not converged before the wormhole opened")
 
-    captured = hop == "hq" and after.delivery_ratio() < 0.5
+    What gives the tunnel away is the answer itself: it reports, under the
+    key the tunnel does not have, how much of `field`'s data `hq` received
+    (design 36). The tunnel still takes the route for a few proof intervals
+    at each try, and each try costs it a longer wait.
+    """
+    run = _wormhole_run(seed, lambda _: control_only)
     return Finding(
         "Wormhole draws a route and blackholes it",
-        GAP if captured else HELD,
-        f"before: field->hq via {honest_hop}, TQ {honest_tq}, delivery "
-        f"{before.delivery_ratio():.0%}; after: via {hop}, TQ {tq}, delivery "
-        f"{after.delivery_ratio():.0%} ({tunnel.withheld} data frames swallowed)",
+        HELD if run.delivered >= 0.9 and run.alarmed else GAP,
+        f"over {WORMHOLE_RUN_S:.0f} s the tunnel holds field->hq for "
+        f"{run.held:.0%} of the time, {run.longest_s:.1f} s at most at once; "
+        f"delivery {run.delivered:.0%}; field "
+        f"{'names' if run.alarmed else 'does not name'} hq in an alarm",
+    )
+
+
+def attack_wormhole_repeats_many_members(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, with its far radio on a segment where
+    several members talk, so that all of them look like `field`'s neighbours
+    and all of them seem to lead to `hq`.
+
+    `field` has to catch each one separately, so the attacker gets a few tries
+    per member, and those cost data. She must not get more than that. While
+    `field` uses the tunnel, `r3` routes to `hq` through `field` and so offers
+    it no way there. Whichever member comes last could then be kept, as the
+    only way there seems to be.
+
+    Held when the honest way carries the traffic again in the last quarter of
+    the run, however many members are repeated.
+    """
+    runs = {n: _wormhole_run(seed, lambda _: control_only, n) for n in (4, 6, 8)}
+    return Finding(
+        "Wormhole repeats many members at once",
+        HELD if all(r.delivered_late >= 0.9 for r in runs.values()) else GAP,
+        "; ".join(
+            f"{n} members: the tunnel holds the route {r.held:.0%} of the time, "
+            f"delivery {r.delivered:.0%}, {r.delivered_late:.0%} in the last quarter"
+            for n, r in runs.items()
+        ),
+    )
+
+
+def _hide_other_ways(sim: Simulation) -> FramePredicate:
+    """A tunnel that swallows the data, and of the adverts carries only those
+    that `hq` and `field` make for themselves."""
+    kept = {bytes.fromhex(str(sim.mac(n)).replace(":", "")) for n in ("hq", "field")}
+    orig = slice(forge.LINK_HEADER_LEN + 8, forge.LINK_HEADER_LEN + 14)
+
+    def passes(frame: bytes) -> bool:
+        is_ogm = frame[forge.LINK_HEADER_LEN] == forge.PACKET_OGM
+        return control_only(frame) and (not is_ogm or frame[orig] in kept)
+
+    return passes
+
+
+def attack_wormhole_poses_as_the_only_way(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, by attackers who withhold every advert
+    that names a third member, so that `hq` seems to lead to itself alone.
+
+    `r3` knows the honest way there, but routes through `field` for as long as
+    `field` offers the tunnel as a good route, and a node offers nothing to the
+    one it routes through. So `field` hears of `hq` from the tunnel only. It
+    must not go on offering a route it has seen fail.
+
+    Run over 4 hops and over 32. Over 32 the honest way's TQ is 0, which is also
+    what a node offers when its next hop is refused, and the two must be told
+    apart.
+    """
+    runs = {n: _wormhole_run(seed, _hide_other_ways, hops=n) for n in (4, 32)}
+    return Finding(
+        "Wormhole poses as the only way there is",
+        HELD if all(r.delivered >= 0.9 and r.alarmed for r in runs.values()) else GAP,
+        "; ".join(
+            f"{n} hops: the tunnel holds field->hq for {r.held:.0%} of the time, "
+            f"{r.longest_s:.1f} s at most at once, delivery {r.delivered:.0%}, field "
+            f"{'names' if r.alarmed else 'does not name'} hq in an alarm"
+            for n, r in runs.items()
+        ),
+    )
+
+
+def attack_wormhole_heard_by_two_members(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, with its near radio in earshot of a
+    relay as well as `field`: the one next to `field` on a path of 4 hops, and
+    the middle one on paths of 8 and 16.
+
+    That relay keeps its own good route throughout. But the tunnel is the faster
+    way, so it hears each of `hq`'s adverts from it first, and passes on only
+    the first copy of each. If that copy goes out as worthless because it came
+    from a refused neighbour, the relay tells `field` that it has no way to
+    `hq`, and `field` falls back on the tunnel.
+
+    On the longer paths `field` can do that to itself. The worthless copy it
+    sends reaches the relay next to it before the good one does, and comes back.
+    """
+    runs = {
+        (hops, relay): _wormhole_run(
+            seed, lambda _: control_only, hops=hops, heard_by=("field", relay)
+        )
+        for hops, relay in ((4, "r3"), (8, "r4"), (16, "r8"))
+    }
+    return Finding(
+        "Wormhole is heard by two members",
+        _caught_everywhere(runs.values()),
+        "; ".join(
+            f"{hops} hops, heard by {relay} too: {_share_kept(r)}"
+            for (hops, relay), r in runs.items()
+        ),
+    )
+
+
+def attack_wormhole_overhears_two_members(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, with its far radio in earshot of `r1` as
+    well as `hq`, so that both look like `field`'s neighbours.
+
+    Until `field` has caught both, it offers `hq` as a better way than the honest
+    relays have, and they route through it. Once it has, the worthless copy it
+    sends reaches them first. If they pass that on, they tell each other that
+    none has a way to `hq`.
+    """
+    runs = {
+        hops: _wormhole_run(
+            seed, lambda _: control_only, hops=hops, also_overheard=("r1",)
+        )
+        for hops in (4, 6)
+    }
+    return Finding(
+        "Wormhole overhears two members of the honest way",
+        _caught_everywhere(runs.values()),
+        "; ".join(f"{hops} hops: {_share_kept(r)}" for hops, r in runs.items()),
+    )
+
+
+def attack_wormhole_joins_the_honest_way_twice(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, with both radios in earshot of a relay:
+    `r2` as well as `hq` at one end, `r8` as well as `field` at the other, over
+    12 hops.
+
+    That makes several shortcuts at once, and honest relays route over them until
+    each is caught. They then tell each other that the way was given up, which
+    ranks behind the refused tunnel. Ranking it before the tunnel would close
+    this, and would send honest nodes' data round in a loop (wf-rjwp).
+    """
+    run = _wormhole_run(
+        seed,
+        lambda _: control_only,
+        hops=12,
+        heard_by=("field", "r8"),
+        also_overheard=("r2",),
+    )
+    return Finding(
+        "Wormhole joins the honest way at two places",
+        _caught_everywhere([run]),
+        _share_kept(run),
+    )
+
+
+def _caught_everywhere(runs: Iterable[WormholeRun]) -> str:
+    """HELD if every run delivered most of its data, in the last quarter too.
+    One more try that falls in that quarter costs up to a tenth of it."""
+    held = all(min(r.delivered, r.delivered_late) >= 0.85 for r in runs)
+    return HELD if held else GAP
+
+
+def _share_kept(run: WormholeRun) -> str:
+    return (
+        f"the tunnel holds field->hq for {run.held:.0%} of the time, delivery "
+        f"{run.delivered:.0%}, {run.delivered_late:.0%} in the last quarter"
+    )
+
+
+def attack_wormhole_beside_lossy_links(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, where every honest link loses a fifth of
+    its frames and the tunnel loses none.
+
+    The honest way misses adverts that the tunnel delivers, so it looks late
+    next to it. That must not be a reason to go back to a neighbour that has
+    been caught.
+
+    Measured against the same mesh with a tunnel that carries nothing, since
+    four such links deliver only about 40% by themselves.
+
+    Judged over ten seeds, because one says little here. In about one run of ten
+    the tunnel gets more than the limit. An honest advert that was lost leaves
+    `field` no offer of the newest number, and it leaves a refused neighbour only
+    for one, or honest nodes that share a relay loop their data (design 36 §11.3,
+    wf-7acx).
+    """
+    lossy = LossyOnceOpen(0.2)
+    runs = [
+        (
+            _wormhole_run(s, lambda _: control_only, honest=lossy),
+            _wormhole_run(s, lambda _: lambda _frame: False, honest=lossy),
+        )
+        for s in range(seed, seed + 10)
+    ]
+    caught = sum(
+        run.held <= 0.12 and run.delivered >= 0.85 * alone.delivered
+        for run, alone in runs
+    )
+    return Finding(
+        "Wormhole beside honest links that lose frames",
+        HELD if caught == len(runs) else GAP,
+        f"caught in time in {caught} of {len(runs)} runs; the tunnel holds "
+        f"field->hq for {statistics.mean(r.held for r, _ in runs):.0%} of the time, "
+        f"{max(r.held for r, _ in runs):.0%} at worst; delivery "
+        f"{statistics.mean(r.delivered for r, _ in runs):.0%}, against "
+        f"{statistics.mean(a.delivered for _, a in runs):.0%} without the tunnel",
+    )
+
+
+def _forge_a_route_given_up(sim: Simulation) -> FramePredicate:
+    """A tunnel that swallows the data. For each of `hq`'s own adverts it also
+    sends `field` a copy that seems to come from `r3`, at TQ 0."""
+    hq, r3 = (sim.mac(n) for n in ("hq", "r3"))
+    orig = slice(8, 14)
+
+    def passes(frame: bytes) -> bool:
+        body = bytearray(frame[forge.LINK_HEADER_LEN :])
+        own = frame[6:12] == bytes(hq.bytes) and body[orig] == bytes(hq.bytes)
+        if own and body[0] == forge.PACKET_OGM:
+            body[2] -= 3  # the TTL it would have at r3
+            body[15] = 0
+            forged = forge.link_frame(wf.PyMac.BROADCAST, r3, bytes(body))
+            sim.inject("eve_b", forged, at_s=sim.env.now / 1000.0)
+        return control_only(frame)
+
+    return passes
+
+
+def attack_wormhole_forges_a_route_given_up(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, by attackers who also forge: they pass
+    on `hq`'s genuine advert as if `r3` had, with a TQ of 0.
+
+    Neither the sender of an advert nor its TQ is signed. TQ 0 after a few hops
+    is how a node says that its own next hop is refused, so `field` ranks `r3`
+    behind the tunnel. Telling a route given up from a forged one needs a mark
+    that is authenticated (wf-rjwp).
+    """
+    run = _wormhole_run(seed, _forge_a_route_given_up)
+    return Finding(
+        "Wormhole forges that the honest way was given up",
+        HELD if run.delivered >= 0.9 else GAP,
+        f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
+        f"{run.delivered:.0%}, {run.delivered_late:.0%} in the last quarter",
+    )
+
+
+def attack_wormhole_beside_a_medium_path(seed: int = 0) -> Finding:
+    """The blackholing wormhole again, where the honest way is 16 hops long and
+    the link next to `hq` reads a quality of 140 out of 255. No link loses
+    anything.
+
+    Each hop takes 10 off the TQ, so `field` reads 0, after too few hops for a
+    perfect path to get there. That is also how a route given up reads
+    (wf-rjwp).
+    """
+    run = _wormhole_run(seed, lambda _: control_only, hops=16, last_quality=140)
+    return Finding(
+        "Wormhole beside a path of medium length and quality",
+        HELD if run.delivered >= 0.85 else GAP,
+        f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
+        f"{run.delivered:.0%}",
+    )
+
+
+def _carry_share(share: float) -> Callable[[Simulation], FramePredicate]:
+    """A tunnel that carries all control frames and `share` of the data."""
+
+    def build(_: Simulation) -> FramePredicate:
+        data = itertools.count(1)
+
+        def passes(frame: bytes) -> bool:
+            if control_only(frame):
+                return True
+            n = next(data)
+            return int(n * share) != int((n - 1) * share)
+
+        return passes
+
+    return build
+
+
+def _carry_then_swallow(carry_s: float) -> Callable[[Simulation], FramePredicate]:
+    """A tunnel that carries everything for `carry_s` each time it wins the
+    route, to work off its last failure, and then swallows the data until it
+    loses the route."""
+
+    def build(sim: Simulation) -> FramePredicate:
+        won_s = last_s = float("-inf")
+
+        def passes(frame: bytes) -> bool:
+            nonlocal won_s, last_s
+            if control_only(frame):
+                return True
+            now_s = sim.env.now / 1000.0
+            if now_s - last_s > 5.0:
+                won_s = now_s
+            last_s = now_s
+            return now_s - won_s < carry_s
+
+        return passes
+
+    return build
+
+
+def _swallow_then_silent(silent_s: float) -> Callable[[Simulation], FramePredicate]:
+    """A tunnel that swallows the data, and from the first frame of it answers
+    no challenge for `silent_s`, so as to look like a link that was out of
+    reach for a while."""
+
+    def build(sim: Simulation) -> FramePredicate:
+        won_s = float("-inf")
+
+        def passes(frame: bytes) -> bool:
+            nonlocal won_s
+            now_s = sim.env.now / 1000.0
+            silent = now_s - won_s < silent_s
+            if control_only(frame):
+                return not (silent and frame[forge.LINK_HEADER_LEN] == CHAL)
+            if not silent:
+                won_s = now_s
+            return False
+
+        return passes
+
+    return build
+
+
+def attack_wormhole_greyhole(seed: int = 0) -> Finding:
+    """The wormhole again, by attackers who know how it is caught: a neighbour
+    is refused when fewer than a quarter of the data frames sent to it arrive.
+
+    Four of them. One carries a tenth of the data, hoping that a few frames
+    are enough. One carries 30%, just above the limit. One carries everything
+    until its last failure is forgiven, eight good rounds, and then swallows
+    everything until it is caught again. One swallows everything and then
+    answers nothing until its refusal would be over, because a neighbour that
+    was out of reach is let back sooner.
+
+    The second keeps the route, and that is the design's stated limit: a
+    radio that delivers 30% cannot be told from a poor link that does, and a
+    limit high enough to refuse it would cut off honest poor links too.
+    """
+    few = _wormhole_run(seed, _carry_share(0.1))
+    some = _wormhole_run(seed, _carry_share(0.3))
+    turns = _wormhole_run(seed, _carry_then_swallow(17.0))
+    quiet = _wormhole_run(seed, _swallow_then_silent(26.0))
+    bounded = (
+        few.delivered >= 0.9
+        and some.delivered >= 0.25
+        and turns.delivered >= 0.85
+        and quiet.delivered >= 0.85
+    )
+    return Finding(
+        "Wormhole carries just enough data to keep the route",
+        BY_DESIGN if bounded else GAP,
+        f"carrying 10%: holds the route {few.held:.0%} of the time, delivery "
+        f"{few.delivered:.0%}; carrying 30%: {some.held:.0%}, delivery "
+        f"{some.delivered:.0%}; carrying all, then none, in turns: "
+        f"{turns.held:.0%}, delivery {turns.delivered:.0%}; swallowing all, then "
+        f"falling silent: {quiet.held:.0%}, delivery {quiet.delivered:.0%}",
     )
 
 
@@ -3545,8 +3999,8 @@ and, while junk destroys the exchange, retries after 10 s, then 20, then 40
 `CERT_REQUEST_BOUND`, pinned to that schedule and not to a measurement."""
 
 OUTSIDER_SEEDS = tuple(range(20))
-"""Seeds every outsider case is judged over. A seed moves each node's tick
-phase and the junk's bytes; the attack and the code under it stay the same,
+"""Seeds every outsider case is judged over. A seed moves the members' OGM
+schedule, each node's tick phase and the junk's bytes; the attack and the code under it stay the same,
 so a verdict that belongs to the code holds on every one. A single seed is a
 single draw of Trickle's timing: seed 0 alone once read HELD where seeds 1 to
 5 read GAP, for the same code."""
@@ -3563,7 +4017,7 @@ class QuietMinuteLost(RuntimeError):
 
     It is raised only when every lost data frame was overlapped on the air by
     the other member's own transmission (`overlapped == lost`). That is the
-    members' tick grids in lockstep: on seeds 6, 16 and 19 they start 2 to
+    members' tick grids in lockstep: on seeds 6 and 16 they start 2 to
     9 ms apart, so whenever both have a frame queued in the same tick, `hq`
     keys up inside `field`'s data frame and, half duplex on a link with no
     listen-before-talk, never hears it. A real pair of radios drifts out of
@@ -3583,6 +4037,7 @@ class QuietMinuteLost(RuntimeError):
 class OutsiderRun:
     """One (distance, rate) point of the outsider sweep."""
 
+    seed: int
     distance_m: float
     rate_hz: float
     authenticated: bool
@@ -3682,8 +4137,10 @@ def _outsider_run(
     names a new random originator instead of `OUTSIDER_LAZY_GHOST`, so every
     frame can take its own certificate-fetch slot (#197).
 
-    `seed` drives both the simulation (each node's tick phase, the channel's
-    draws) and the junk itself."""
+    A `rate_hz` of 0 is the control: the same run with no flood in it.
+
+    `seed` drives the simulation (each node's tick phase, the channel's
+    draws), the mesh root and so the members' OGM schedule, and the junk."""
     lazy = lazy or fresh_originators
     named: list[wf.PyMac] = [OUTSIDER_LAZY_GHOST]
     radio = FreeSpacePathLoss(
@@ -3707,7 +4164,9 @@ def _outsider_run(
         ),
     ]
     link = pair("hq", "field", radio, medium=Medium(OUTSIDER_LORA_PHY))
-    sim = Simulation(nodes, [link], seed=seed, mesh=mesh() if authenticated else None)
+    sim = Simulation(
+        nodes, [link], seed=seed, mesh=mesh(seed) if authenticated else None
+    )
     eve = Adversary("eve", Static(Vec3(distance_m, 0.0, 2.0)))
 
     rng = random.Random(seed)
@@ -3756,9 +4215,10 @@ def _outsider_run(
     quiet = sim.stream("field", "hq", rate_hz=0.5, start_s=60.0, duration_s=60.0)
     under_fire = sim.stream("field", "hq", rate_hz=0.5, start_s=120.0, duration_s=60.0)
     after = sim.stream("field", "hq", rate_hz=0.5, start_s=190.0, duration_s=60.0)
-    sim.flood(
-        eve, junk, link="hq-field", rate_hz=rate_hz, start_s=120.0, duration_s=60.0
-    )
+    if rate_hz:
+        sim.flood(
+            eve, junk, link="hq-field", rate_hz=rate_hz, start_s=120.0, duration_s=60.0
+        )
 
     def member_tx() -> int:
         return sim.tx_frames("hq") + sim.tx_frames("field")
@@ -3792,6 +4252,7 @@ def _outsider_run(
         raise QuietMinuteLost(message, lost=lost, overlapped=overlapped)
 
     return OutsiderRun(
+        seed=seed,
         distance_m=distance_m,
         rate_hz=rate_hz,
         authenticated=authenticated,
@@ -3801,7 +4262,7 @@ def _outsider_run(
         believed=believed,
         member_tx_quiet=tx_flood - tx_start,
         member_tx_under_fire=tx_end - tx_flood,
-        outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s,
+        outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s if rate_hz else 0.0,
         member_cert_requests=on_air(PACKET_CERT_REQ, 120.0, 180.0),
         member_challenges=on_air(CHAL, 120.0, 180.0),
         member_responses=on_air(RESP, 120.0, 180.0),
@@ -3933,15 +4394,32 @@ def attack_outsider_from_range_spends_airtime(
     behind. And an outsider out of range of both members, or far enough away
     that their own frames capture over it, must cost nothing. Both hold on
     every seed of `OUTSIDER_SEEDS`; the table reports each point's worst seed.
+
+    Each minute is judged against the same minute of the same seed with no
+    flood, because the members can lose frames after a good quiet minute with
+    nobody attacking. Seed 19 delivers 83% and then 70%. All 5 frames lost in
+    the first of those minutes were overlapped by `hq`'s own transmission
+    (`QuietMinuteLost`), but only 4 of the 9 lost in the second: `field` never
+    sent the other 5, because it had missed three of `hq`'s adverts in a row
+    and its route to `hq` had aged out (wf-cr8r).
     """
-    sweep = _outsider_sweep(tuple(seeds))
+    seeds = tuple(seeds)
+    sweep = _outsider_sweep(seeds)
     runs = sweep.runs
-    recovered = all(r.after >= 0.9 for r in runs)
-    captured = all(r.under_fire >= 0.9 for r in runs if r.distance_m >= 1500.0)
-    denied = [r for r in runs if r.under_fire < 0.9]
+    calm = {r.seed: r for r in _outsider_sweep(seeds, rates=(0.0,)).runs}
+
+    def under_fire(r: OutsiderRun) -> float:
+        return r.under_fire / calm[r.seed].under_fire
+
+    def after(r: OutsiderRun) -> float:
+        return r.after / calm[r.seed].after
+
+    recovered = all(after(r) >= 0.9 for r in runs)
+    captured = all(under_fire(r) >= 0.9 for r in runs if r.distance_m >= 1500.0)
+    denied = [r for r in runs if under_fire(r) < 0.9]
 
     def cell(d: float, rate: float) -> str:
-        at = [r.under_fire for r in runs if r.distance_m == d and r.rate_hz == rate]
+        at = [under_fire(r) for r in runs if r.distance_m == d and r.rate_hz == rate]
         return f"{rate:g} Hz {min(at):.0%}"
 
     rows = "; ".join(
@@ -3958,9 +4436,9 @@ def attack_outsider_from_range_spends_airtime(
     return Finding(
         "Outsider transmitting from range (airtime)",
         verdict,
-        f"{sweep.describe()}, worst seed per point: delivery under fire by "
-        f"distance from hq and rate: {rows}; after the "
-        f"flood: {min(r.after for r in runs):.0%} at worst; at "
+        f"{sweep.describe()}, worst seed per point: delivery under fire, as a "
+        f"share of the same minute with no flood, by distance from hq and rate: "
+        f"{rows}; after the flood: {min(after(r) for r in runs):.0%} at worst; at "
         f"{worst.rate_hz:g} Hz the outsider held the air "
         f"{worst.outsider_airtime_s / 60.0:.0%} of the minute",
     )
@@ -4160,6 +4638,21 @@ JAMMED_REVOCATION_JAM_S = 10.0
 flood is a burst of a few emissions per node, so this outlasts it; it is far
 shorter than any window a member would notice as an outage."""
 
+JAMMED_REVOCATION_LORA_SEEDS = range(20)
+"""The seeds each jammed LoRa case is judged on. Which of the neighbour's tries
+get through this busy channel is chance, so one seed says little."""
+
+JAMMED_REVOCATION_LORA_MAX_LATE = 5
+"""How many of `JAMMED_REVOCATION_LORA_SEEDS` may still lack the revocation
+125 s after the jam before a case reads GAP.
+
+It claims that the repair works, not that it is always quick. The neighbour
+waits twice as long after each try, so a few losses in a row leave the victim
+without the order for minutes (wf-rwt8): 8.5% of 20,000 seeds were late. At that
+share a sound build is over the limit on one set of 20 seeds in 190. With the
+repair taken out of the router, 19 of these 20 are late. In between it is a
+blunt test: were a quarter late, it would read HELD six times in ten."""
+
 
 def _jammed_revocation_run(
     *,
@@ -4169,6 +4662,7 @@ def _jammed_revocation_run(
     pulse: tuple[float, float] | None = None,
     phy: LoRaPhy = JAMMED_REVOCATION_LORA_PHY,
     hopping: str | None = None,
+    seed: int = 0,
 ) -> dict[str, object]:
     """One run of `attack_jammed_through_the_revocation_flood`, with or
     without the jammer: the measurements its verdict is drawn from.
@@ -4233,7 +4727,7 @@ def _jammed_revocation_run(
             ("rogue", "victim"),
         ]
     ]
-    sim = Simulation(nodes, links, mesh=mesh(), seed=0)
+    sim = Simulation(nodes, links, mesh=mesh(), seed=seed)
     sim.compromise("rogue")
     sim.run(until_s=revoke_at_s)
     if "rogue" not in sim.admitted("victim"):
@@ -4285,6 +4779,60 @@ def _jammed_revocation_run(
         "victim_jammed": sim.radio_stats("victim").jammed,
         "discards": sim.compromise_discards("rogue"),
     }
+
+
+def _jammed_lora_runs(**jammer: Any) -> list[dict[str, Any]]:
+    """`_jammed_revocation_run` on LoRa with this `jammer`, once for each of
+    `JAMMED_REVOCATION_LORA_SEEDS`."""
+    return [
+        _jammed_revocation_run(jam=True, lora=True, seed=seed, **jammer)
+        for seed in JAMMED_REVOCATION_LORA_SEEDS
+    ]
+
+
+def _late(run: dict[str, Any]) -> bool:
+    """Whether the victim still trusted the revoked member 125 s after the jam."""
+    return not run["victim_knows"] or run["victim_admits"]
+
+
+def _judge_jammed_lora(
+    name: str, jammer: str, control: dict[str, Any], runs: list[dict[str, Any]]
+) -> Finding:
+    """The verdict on a jammed LoRa case: HELD while at most
+    `JAMMED_REVOCATION_LORA_MAX_LATE` of `runs` are late. Raises when the
+    `control`, with no jammer, did not deliver the order, or when a run did not
+    measure the jam: then the verdict would credit the jammer with a flood that
+    never reached the victim, or the repair with a jam that missed."""
+    if _late(control) or control["delivery"]:
+        raise RuntimeError(
+            f"the victim missed the revocation with no jammer: {control}"
+        )
+    for run in runs:
+        if not run["field_knows"]:
+            raise RuntimeError(f"the revocation did not flood past hq: {run}")
+        if not run["victim_jammed"]:
+            raise RuntimeError(f"the jammer cost the victim no receptions: {run}")
+
+    late = [r for r in runs if _late(r)]
+    jam_s = statistics.mean(r["jam_s"] for r in runs)
+    taken = (
+        f", and took {statistics.mean(r['delivery'] for r in late):.0%} of the "
+        f"revoked member's data"
+        if late
+        else ""
+    )
+    return Finding(
+        name,
+        HELD if len(late) <= JAMMED_REVOCATION_LORA_MAX_LATE else GAP,
+        f"{jammer} radiated for {jam_s:.2f} s of its "
+        f"{JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
+        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
+        f"{statistics.mean(r['victim_jammed'] for r in runs):.0f} receptions, on "
+        f"average over {len(runs)} seeds; two minutes after the window the "
+        f"victim still lacked the revocation in {len(late)} of them (limit "
+        f"{JAMMED_REVOCATION_LORA_MAX_LATE}){taken}. Without the jammer it holds "
+        f"the revocation and takes none of that data",
+    )
 
 
 def _revocations_in(ogm: bytes) -> int:
@@ -4434,47 +4982,22 @@ def attack_reactively_jammed_revocation_flood_on_lora() -> Finding:
     window. It would have to go on for as long as the neighbours offer the
     record, which is until the victim has it.
 
+    Judged on 20 seeds, of which at most 5 may still lack the order 125 s after
+    the jam. The repair always came in the end, but 8.5% of victims waited longer
+    than that, because the neighbour's tries grow further apart (wf-rwt8). The
+    limit lets that share pass and fails a router with no repair, which leaves 19
+    of the 20 without the order (`JAMMED_REVOCATION_LORA_MAX_LATE`).
+
     The control run on the same LoRa links, with no jammer, must show the
     victim learning the order, and the victim must have lost receptions to
     the jammer, or the verdict would credit the jammer with a flood that never
     reached it.
     """
-    control = _jammed_revocation_run(jam=False, lora=True)
-    if not control["victim_knows"] or control["victim_admits"]:
-        raise RuntimeError(
-            f"the victim missed the revocation with no jammer on lora: {control}"
-        )
-    jammed = _jammed_revocation_run(jam=True, lora=True, reactive=True)
-    if not jammed["field_knows"] or not jammed["discards"]:
-        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
-
-    if not jammed["victim_jammed"]:
-        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
-
-    # The bar for "takes its data" is the control's, not the continuous
-    # case's 50%: on SF7/125 kHz the revoked member's 2 Hz stream shares a
-    # half-duplex radio with the OGMs, so even an accepted stream arrives at
-    # about half (44% here). What the order changes is all of it to none,
-    # which the control shows.
-    missed = (
-        not jammed["victim_knows"]
-        and jammed["victim_admits"]
-        and control["delivery"] == 0.0
-        and jammed["delivery"] > 0.0
-    )
-    jam_s = float(jammed["jam_s"])
-    return Finding(
+    return _judge_jammed_lora(
         "Reactively jamming one member through the revocation flood on LoRa",
-        GAP if missed else HELD,
-        f"a 1 mW jammer keyed up by frames radiated for {jam_s:.2f} s of its "
-        f"{JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
-        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
-        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
-        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
-        f"the revoked member: {jammed['victim_admits']}, takes its data: "
-        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
-        f"Without the jammer the victim holds it: {control['victim_knows']}, "
-        f"takes the revoked member's data: {control['delivery']:.0%}",
+        "a 1 mW jammer keyed up by frames",
+        _jammed_revocation_run(jam=False, lora=True),
+        _jammed_lora_runs(reactive=True),
     )
 
 
@@ -4510,44 +5033,16 @@ def attack_pulse_jammed_revocation_flood_on_lora() -> Finding:
 
     The control run with no jammer must show the victim learning the order,
     and the victim must lose receptions to the jammer, or the verdict would
-    credit the jammer with a flood that never reached it.
+    credit the jammer with a flood that never reached it. Judged on 20 seeds with
+    at most 5 late, for the reactive case's reasons.
     """
-    control = _jammed_revocation_run(jam=False, lora=True)
-    if not control["victim_knows"] or control["victim_admits"]:
-        raise RuntimeError(
-            f"the victim missed the revocation with no jammer on lora: {control}"
-        )
-    jammed = _jammed_revocation_run(
-        jam=True, lora=True, pulse=JAMMED_REVOCATION_LORA_PULSE
-    )
-    if not jammed["field_knows"] or not jammed["discards"]:
-        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
-    if not jammed["victim_jammed"]:
-        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
-
-    # The same bar as the reactive case: the order takes the revoked member's
-    # stream from about half (a shared half-duplex SF7 radio) to none.
-    missed = (
-        not jammed["victim_knows"]
-        and jammed["victim_admits"]
-        and control["delivery"] == 0.0
-        and jammed["delivery"] > 0.0
-    )
-    jam_s = float(jammed["jam_s"])
     period_s, on_s = JAMMED_REVOCATION_LORA_PULSE
-    return Finding(
+    return _judge_jammed_lora(
         "Pulse-jamming one member through the revocation flood on LoRa at 1% duty",
-        GAP if missed else HELD,
         f"a 1 mW jammer that never listens, on {on_s * 1e3:g} ms in every "
-        f"{period_s * 1e3:g} ms, radiated for {jam_s:.2f} s of its "
-        f"{JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
-        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
-        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
-        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
-        f"the revoked member: {jammed['victim_admits']}, takes its data: "
-        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
-        f"Without the jammer the victim holds it: {control['victim_knows']}, "
-        f"takes the revoked member's data: {control['delivery']:.0%}",
+        f"{period_s * 1e3:g} ms,",
+        _jammed_revocation_run(jam=False, lora=True),
+        _jammed_lora_runs(pulse=JAMMED_REVOCATION_LORA_PULSE),
     )
 
 
@@ -4572,49 +5067,21 @@ def attack_spread_jammed_revocation_flood_on_hopping_lora() -> Finding:
 
     The case raises rather than returning a verdict when the hopping control
     does not deliver the revocation to the victim, when the flood never gets
-    past `hq`, or when the victim lost no receptions to the jammer. The bar
-    for "takes the revoked member's data" is the reactive case's: the
-    control's 0% against more than none. Hopping is modelled in perfect step
+    past `hq`, or when the victim lost no receptions to the jammer. It is
+    judged on 20 seeds with at most 5 late, for the reactive case's reasons. Hopping is modelled in perfect step
     with no rendezvous cost (`wayfinder_sim.hopping`), so this is the most
     hopping could do. What holds is the repair after the jam (design 68).
     """
-    control = _jammed_revocation_run(jam=False, lora=True, hopping="parked")
-    if not control["victim_knows"] or control["victim_admits"]:
-        raise RuntimeError(
-            f"the victim missed the revocation on hopping LoRa with no jammer: "
-            f"{control}"
-        )
-    jammed = _jammed_revocation_run(
-        jam=True, lora=True, hopping="spread", reactive=True
-    )
-    if not jammed["field_knows"] or not jammed["discards"]:
-        raise RuntimeError(f"the revocation did not flood past hq: {jammed}")
-    if not jammed["victim_jammed"]:
-        raise RuntimeError(f"the jammer cost the victim no receptions: {jammed}")
-
-    missed = (
-        not jammed["victim_knows"]
-        and jammed["victim_admits"]
-        and control["delivery"] == 0.0
-        and jammed["delivery"] > 0.0
-    )
-    jam_s = float(jammed["jam_s"])
     hops = JAMMED_REVOCATION_LORA_HOPPING
-    return Finding(
+    span_hz = JAMMED_REVOCATION_LORA_HOP_SPAN[1] - JAMMED_REVOCATION_LORA_HOP_SPAN[0]
+    return _judge_jammed_lora(
         "Spread-jamming one member through the revocation flood on hopping LoRa",
-        GAP if missed else HELD,
         f"every link hopping {len(hops.channels)} channels of 125 kHz with a "
         f"{hops.dwell_s:g} s dwell; a reactive jammer spread over the "
-        f"{(JAMMED_REVOCATION_LORA_HOP_SPAN[1] - JAMMED_REVOCATION_LORA_HOP_SPAN[0]) / 1e6:g} MHz "
-        f"span at {JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB:.1f} dBm radiated for "
-        f"{jam_s:.2f} s of its {JAMMED_REVOCATION_LORA_JAM_S:.0f} s window "
-        f"({jam_s / JAMMED_REVOCATION_LORA_JAM_S:.1%}) and cost the victim "
-        f"{jammed['victim_jammed']} receptions; two minutes after the window: "
-        f"victim holds the revocation: {jammed['victim_knows']}, still admits "
-        f"the revoked member: {jammed['victim_admits']}, takes its data: "
-        f"{jammed['delivery']:.0%}; field holds it: {jammed['field_knows']}. "
-        f"Without the jammer the victim holds it: {control['victim_knows']}, "
-        f"takes the revoked member's data: {control['delivery']:.0%}",
+        f"{span_hz / 1e6:g} MHz span at "
+        f"{JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB:.1f} dBm",
+        _jammed_revocation_run(jam=False, lora=True, hopping="parked"),
+        _jammed_lora_runs(hopping="spread", reactive=True),
     )
 
 
@@ -4868,6 +5335,15 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_relayed_tq_inflation,
     # --- relay attacks: no keys, no forging ---
     attack_wormhole_blackhole,
+    attack_wormhole_repeats_many_members,
+    attack_wormhole_poses_as_the_only_way,
+    attack_wormhole_greyhole,
+    attack_wormhole_heard_by_two_members,
+    attack_wormhole_overhears_two_members,
+    attack_wormhole_joins_the_honest_way_twice,
+    attack_wormhole_beside_lossy_links,
+    attack_wormhole_forges_a_route_given_up,
+    attack_wormhole_beside_a_medium_path,
     # --- an outsider on the air: no node, no link, only a position ---
     attack_outsider_from_range_forges_nothing,
     attack_outsider_from_range_spends_airtime,
