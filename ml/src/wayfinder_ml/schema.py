@@ -31,8 +31,8 @@ SCHEMA_VERSION = 7
 """Bumped whenever the feature columns, their order, their scaling, or what
 the label and `cost` columns mean change. `shards.read_shard` refuses anything
 it does not recognise. Version 7 counts the per-frame noise in each link's `p`,
-which version 6 left out, so good links read too high (wf-c02w). Version 6 adds the `delivery` and `delivery_judged`
-columns (design 46 §7). Version 5 prices a path only over steps some router
+which version 6 left out, so good links read too high (wf-c02w). Version 6 adds
+the `delivery` and `delivery_judged` columns (design 46 §7). Version 5 prices a path only over steps some router
 holds (`generate.held_graphs`); version 4 used any radio link, so a label could
 name a neighbour that does not hold the path it assumed (wf-1fad). Version 4 reads each link's `p` from its long-run
 delivery (`Simulation.average_delivery`); version 3 read it from one channel

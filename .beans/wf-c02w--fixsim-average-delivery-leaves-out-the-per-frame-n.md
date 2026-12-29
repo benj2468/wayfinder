@@ -1,14 +1,14 @@
 ---
 # wf-c02w
 title: 'fix(sim): average_delivery leaves out the per-frame noise the medium loses frames to'
-status: todo
+status: completed
 type: bug
 priority: low
 tags:
     - area::sim
     - area::ml
 created_at: 2026-12-28T15:33:58Z
-updated_at: 2026-12-28T15:33:58Z
+updated_at: 2026-12-29T21:24:56Z
 ---
 
 🤖 **ml-engineer**: found while tracing wf-w0xy.
@@ -25,3 +25,14 @@ So no `ml` conclusion should turn on it, but the labels and every absolute deliv
 `FieldDraw.delivery_at` is noiseless too, and says so. Three `ml` scripts read a link's delivery from it: `hop_choice_baseline.py`, `link_trend_baseline.py` and `insider_locate.py`. Check each when this is fixed; none was re-run for this bean.
 
 To do: average over the noise in `FreeSpacePathLoss.average_delivery` (and through `Faded`, `TerrainMasked` and `EarthOccluded`), as `frame_delivery` in `sim/scenarios/reroute_sweep.py` does, then delete that copy. Labels change, so it needs a schema version bump and the README tables measured again. Take it with the next change that regenerates the data.
+
+## Summary of Changes
+
+🤖 **ml-engineer**:
+
+- `FreeSpacePathLoss`, `AcousticChannel` and `Faded` average over the per-frame noise in `average_delivery` (`channel.average_over_noise`). `TerrainMasked` and `EarthOccluded` pass through to them. `Simulation.average_delivery`, and so `generate.channel_graph` (`ml/src/wayfinder_ml/generate.py`), reads it.
+- `FieldDraw.delivery_at` stays noiseless, since the drawn fields and the sweeps' flow picks are defined on it. `FieldDraw.average_delivery` is the new one with the noise. `reroute_sweep.py` uses it in place of its own copy, which is deleted.
+- Schema version 7. The `ml/README.md` tables computed from the labels are measured again. Labelled both ways on the same runs, 1.0% of labels change and no difference between two policies moves by more than 0.6 points.
+- The `in_use` question is answered: without the noise it reads 0.3 to 1.7 points above what was delivered, with it -0.2 to +0.5 (`delivery_rank_shadow.py`, one draw).
+- The three scripts that read `FieldDraw.delivery_at`: `insider_locate.py` drew report losses from it, so too many reports arrived. It now uses the noise, and its `reports` rows are measured again. `hop_choice_baseline.py` and `link_trend_baseline.py` keep the order of their policies with the noise counted. Their tables are out of date for another reason, the router, which is wf-lob3.
+- Not re-run: `insider_locate --fading`, and the two live-mesh sections, whose code is on other branches.

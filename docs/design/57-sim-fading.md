@@ -86,8 +86,8 @@ random stream, so `delivery_seed` still re-rolls only the dice and never the
 place.
 
 `Faded.average_delivery(tx, rx)` is what many frames would see: shadows kept,
-echoes averaged over. `FieldDraw.delivery_at` and the start-time connectivity
-check use it. A label taken from one `evaluate` call would instead teach a model
+echoes and per-frame noise averaged over. `FieldDraw.delivery_at` and the
+start-time connectivity check use it without the noise (`noiseless_delivery`). A label taken from one `evaluate` call would instead teach a model
 to guess an echo, so `wayfinder-ml generate` labels from it too: every channel
 answers `average_delivery` (`channel.Averaging`, with a wrapper such as
 `TerrainMasked` passing its loss in), and `channel_graph` reads it through
