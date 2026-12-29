@@ -200,8 +200,8 @@ def test_a_converged_static_line_holds_only_working_routes():
         (200, 2000),
         speed_m_s=0.0,
         end_s=30.0,
-        # On about half the schedules n0 and n2 hear each other across the
-        # line now and then, and use that weak link. Not on this one.
+        # On 45% of schedules n0 and n2, which hear 38% of each other's frames
+        # across the line, use that weak link now and then. Not on this one.
         mac_seed=5,
     )
     assert run.unreachable == 0

@@ -4233,7 +4233,7 @@ def _jammed_revocation_run(
             ("rogue", "victim"),
         ]
     ]
-    # On LoRa the victim is still without the order two minutes on for about 7%
+    # On LoRa the victim is still without the order two minutes on for about 6%
     # of seeds, seed 0 among them: the offers after the jam are lost (§8.14).
     sim = Simulation(nodes, links, mesh=mesh(), seed=1)
     sim.compromise("rogue")
