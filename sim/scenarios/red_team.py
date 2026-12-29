@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import hashlib
 import inspect
 import itertools
 import math
@@ -107,9 +108,15 @@ class Finding:
     """
 
 
-def mesh() -> Mesh:
-    """The mesh under test."""
-    return Mesh(mesh_id=MESH_ID, root_seed=MESH_ROOT_SEED)
+def mesh(seed: int | None = None) -> Mesh:
+    """The mesh under test. A case judged over seeds passes its `seed`, which
+    draws the root: a member's MAC comes from its key, its key from the root,
+    and its Trickle jitter from its MAC, so on the fixed root every seed runs
+    one OGM schedule."""
+    root = MESH_ROOT_SEED
+    if seed is not None:
+        root = hashlib.blake2s(str(seed).encode(), key=MESH_ROOT_SEED).digest()
+    return Mesh(mesh_id=MESH_ID, root_seed=root)
 
 
 def foreign_mesh() -> Mesh:
@@ -2203,7 +2210,7 @@ def attack_replayed_proof_after_restart(seed: int = 0) -> Finding:
             Node("hq", mobility=Static(Vec3(20.0, 0.0, 2.0)), credential=Credential()),
         ],
         [pair("field", "hq", radio)],
-        mesh=mesh(),
+        mesh=mesh(seed),
         seed=seed,
     )
     eve = Adversary("eve", Static(Vec3(10.0, 0.0, 2.0)))
@@ -3992,8 +3999,8 @@ and, while junk destroys the exchange, retries after 10 s, then 20, then 40
 `CERT_REQUEST_BOUND`, pinned to that schedule and not to a measurement."""
 
 OUTSIDER_SEEDS = tuple(range(20))
-"""Seeds every outsider case is judged over. A seed moves each node's tick
-phase and the junk's bytes; the attack and the code under it stay the same,
+"""Seeds every outsider case is judged over. A seed moves the members' OGM
+schedule, each node's tick phase and the junk's bytes; the attack and the code under it stay the same,
 so a verdict that belongs to the code holds on every one. A single seed is a
 single draw of Trickle's timing: seed 0 alone once read HELD where seeds 1 to
 5 read GAP, for the same code."""
@@ -4129,8 +4136,8 @@ def _outsider_run(
     names a new random originator instead of `OUTSIDER_LAZY_GHOST`, so every
     frame can take its own certificate-fetch slot (#197).
 
-    `seed` drives both the simulation (each node's tick phase, the channel's
-    draws) and the junk itself."""
+    `seed` drives the simulation (each node's tick phase, the channel's
+    draws), the mesh root and so the members' OGM schedule, and the junk."""
     lazy = lazy or fresh_originators
     named: list[wf.PyMac] = [OUTSIDER_LAZY_GHOST]
     radio = FreeSpacePathLoss(
@@ -4154,7 +4161,9 @@ def _outsider_run(
         ),
     ]
     link = pair("hq", "field", radio, medium=Medium(OUTSIDER_LORA_PHY))
-    sim = Simulation(nodes, [link], seed=seed, mesh=mesh() if authenticated else None)
+    sim = Simulation(
+        nodes, [link], seed=seed, mesh=mesh(seed) if authenticated else None
+    )
     eve = Adversary("eve", Static(Vec3(distance_m, 0.0, 2.0)))
 
     rng = random.Random(seed)
