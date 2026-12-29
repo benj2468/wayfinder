@@ -2225,6 +2225,7 @@ impl<
                 advertised_ttl: 0,
                 unflooded: restored.map_or(0, |r| r.unflooded),
                 withheld: 0,
+                last_withheld: 0,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -2464,9 +2465,8 @@ impl<
             // Re-select over the paths as they now stand, by the rule
             // forwarding uses.
             self.refresh_selection(now, orig_ident);
-            let withheld = owed
-                && doubtful
-                && self.withhold(now, orig_ident, frame.src, incoming_seqno, from_refused);
+            let withheld =
+                owed && doubtful && self.withhold(now, orig_ident, incoming_seqno, from_refused);
             if owed && doubtful && !withheld {
                 if let Some(record) = self.originator_table.get_mut(&orig_ident) {
                     record.pass_on(incoming_seqno);
@@ -2649,11 +2649,12 @@ impl<
         RoutingAction::Consumed
     }
 
-    /// Whether the copy of `orig`'s number `seqno` that `from` just brought, its
-    /// path already noted, must wait for a better one. Counts the number if so
-    /// ([`OriginatorRecord::withheld`]). Ask only about a number still owed, and
-    /// a copy from a [refused](Self::note_refused) neighbor (`from_refused`) or
-    /// one that says the route was given up.
+    /// Whether the copy of `orig`'s number `seqno` that was just noted must wait
+    /// for a better one. If so, counts the number
+    /// ([`OriginatorRecord::withheld`]), once, however many copies of it come
+    /// and whoever brings them. Ask only about a number still owed, and a copy
+    /// from a [refused](Self::note_refused) neighbor (`from_refused`) or one
+    /// that says the route was given up.
     ///
     /// A copy from a refused neighbor says nothing about a better route in use,
     /// and a wormhole's always comes first. Nor does the TQ 0 that a node beside
@@ -2664,7 +2665,6 @@ impl<
         &mut self,
         now: core::time::Duration,
         orig: Mac,
-        from: Mac,
         seqno: u32,
         from_refused: bool,
     ) -> bool {
@@ -2675,19 +2675,15 @@ impl<
             !self.unfit(now, via.neighbor_ident)
                 && (from_refused || self.effective_tq(now, via) > 0)
         });
-        // Had another neighbor that counts brought this number, or a newer one,
-        // it would have gone out unless it was withheld, and so counted, then.
-        let counted = record.paths.iter().any(|p| {
-            p.neighbor_ident != from
-                && record.last_seqno.wrapping_sub(p.last_seqno)
-                    <= record.last_seqno.wrapping_sub(seqno)
-                && self.carries_data(now, p.neighbor_ident)
-        });
+        // Counted by number, not by who brought it: copies are free to repeat.
+        let counted = record.last_seqno.wrapping_sub(record.last_withheld)
+            <= record.last_seqno.wrapping_sub(seqno);
         if !better_in_use || (!counted && u32::from(record.withheld) >= crate::SINK_AFTER_OGMS) {
             return false;
         }
-        if let Some(record) = self.originator_table.get_mut(&orig) {
-            record.withheld += u8::from(!counted);
+        if !counted && let Some(record) = self.originator_table.get_mut(&orig) {
+            record.withheld += 1;
+            record.last_withheld = seqno;
         }
         trace_drop("copy refused or given up, waiting for a better one");
         true
@@ -5700,7 +5696,7 @@ mod tests {
         }
     }
 
-    fn feed(engine: &mut BatmanEngine<4>, now: u64, frame: &[u8]) {
+    fn feed<const N: usize>(engine: &mut BatmanEngine<N>, now: u64, frame: &[u8]) {
         let mut tx = [0u8; 128];
         let parsed = LinkFrame::ref_from_prefix(frame).unwrap().0;
         let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
@@ -5741,8 +5737,8 @@ mod tests {
 
     /// What a re-flood claims about the path to its originator: the neighbour
     /// it names in `PrevSender`, and its TQ. `None` if nothing was re-flooded.
-    fn reflood_claim(
-        engine: &mut BatmanEngine<4>,
+    fn reflood_claim<const N: usize>(
+        engine: &mut BatmanEngine<N>,
         now: u64,
         frame: &[u8],
     ) -> Option<(Option<Mac>, u8)> {
@@ -7063,7 +7059,9 @@ mod tests {
     #[test]
     fn repeated_copies_count_once_from_a_neighbour_without_a_path() {
         let now = core::time::Duration::ZERO;
-        let mut engine = proving_engine();
+        // Room for a proof of each of the five neighbours.
+        let mut engine = crate::two_way(BatmanEngine::<8>::new(mac(1)));
+        engine.set_require_proof(true);
         engine.configure_interface_ogm(0, I_MIN, I_MAX, now);
         for via in [2, 3, 5, 6, 7] {
             engine.note_proven(now, mac(via), 0);

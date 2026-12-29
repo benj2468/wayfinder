@@ -144,6 +144,7 @@ impl PyOriginatorRecord {
             // Re-flood bookkeeping, the same.
             unflooded: _,
             withheld: _,
+            last_withheld: _,
             last_seqno,
             // Re-flood dedup bookkeeping, not routing state a sim inspects.
             resync_watch: _,

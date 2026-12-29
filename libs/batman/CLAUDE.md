@@ -145,7 +145,8 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    out at once, at TQ 0. The two counts are not one: `unflooded` is every number
    owed since the last re-flood, lost ones and those of the originator's other
    radios included, and says which offer binds selection. `withheld` is those of
-   them that a refused or given-up copy brought, and ends the wait. Only a number
+   them that a refused or given-up copy brought, each counted once however often it
+   is repeated (`last_withheld`), and ends the wait. Only a number
    going out (`pass_on`) or a restarted high-water resets `withheld`. The bound
    (`advertised_tq`, `advertised_ttl`) is cleared by those two, and by
    `unflooded` saturating, never by a number that is only owed or withheld.

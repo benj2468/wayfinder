@@ -653,7 +653,8 @@ Sim tests:
   worthless, and so tell the next node that it has no route. It now holds back
   while its route in use is a good one, and passes on the number when another
   neighbour that can carry data brings it. The wait is counted in numbers held
-  back (`OriginatorRecord::withheld`), whoever brought them first.
+  back (`OriginatorRecord::withheld`), whoever brought them first and however
+  often: a tunnel that sent each advert four times used to end it.
 
   **A copy that says the route was given up waits the same way**, if this node's
   own route has TQ left. The node that refuses the tunnel makes such a copy, and

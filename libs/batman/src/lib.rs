@@ -875,6 +875,10 @@ pub struct OriginatorRecord {
     /// originator's other radios, and those heard one way. An originator with
     /// four radios would use up the wait with every number heard.
     pub withheld: u8,
+    /// The newest number [`withheld`](Self::withheld) has counted. Without it
+    /// one neighbour could use up the wait with copies of a single number: its
+    /// path need not show that it brought one, since a record holds only four.
+    pub last_withheld: u32,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.
