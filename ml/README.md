@@ -125,15 +125,18 @@ delivery-report episodes were each run once and labelled both ways, so the
 router is the same on both sides. 1.0% of the attacked fields' labels name
 another slot. The share a pick "delivers" falls by 0.8 to 2.9 points, and no
 difference between two policies moves by more than 0.6. So where a figure below
-differs by more than that from what this file said at version 5 or 6, the
-router changed under it, not the label.
+differs by more than that from what this file said at version 5 or 6, the label
+is not why: something else that merged since moved it. For the attacked fields
+that was traced to one router change (#563, "On attacked fields"). For the
+delivery reports it was not traced.
 
 **The link-forecast and next-hop-choice sections** use their own noiseless map
 (`FieldDraw.delivery_at`), not these labels. Scored with the noise counted
 instead, on the same runs, the policies and the path metrics keep their order
 on both splits, and the router's own regret moves by −2% to +16%. Among the
 forecasters only near ties swap. But those tables were measured on an older
-router, and today's gives different ones on either map (wf-lob3).
+`main`, and today's gives different ones on either map. Whether the router or
+the sim's drawn OGM schedule moved them was not traced (wf-lob3).
 
 `--rows` is the last resort when a number looks wrong — it prints each
 candidate's features, its oracle `−ln p`, and which slot each policy picked:
@@ -699,8 +702,9 @@ over each link's long-run delivery, per-frame noise included, along paths some
 router holds. Measured on `main` at 4525a5c6; the table this replaces (git
 history, before wf-c02w) was measured at version 5 on `main` at 5fdb215. The
 same runs labelled without the noise come within 1.6 points of every share
-below, so nearly all of the change from that table is the router's. 97.5% of
-the 3 300 820 rows these seeds produce are labelled.
+below, so the label is not what moved the table. "What moved this table",
+below, traces it to one router change. 97.5% of the 3 300 820 rows these seeds
+produce are labelled.
 
 | insider | held out | rows moved | `argmax(tq)` on moved | model on moved | `argmax(tq)` misled | model misled | `argmax(tq)` / model on the rest | poisoned TQ ≥ oracle's |
 |---|---|---|---|---|---|---|---|---|
@@ -731,16 +735,16 @@ What it says, and what it does not:
   it agrees with the oracle on the other rows (71.6% and 67.9%). The better
   the model imitates, the more often it is misled by an insider it cannot see.
 - **The model no longer beats `argmax(tq)` on a blackhole.** At version 5 it
-  found the oracle's slot on 56.3% of 4178 moved rows against 30.3%. On
-  today's router a blackhole moves only 727 held-out rows, the staleness gap
-  that marked its paths is a fifth of what it was (`age_ratio` +0.6, was
-  +2.7), and the model finds the oracle's slot on 23.0% against 28.1%. The same
-  runs labelled without the noise say the same (23.3% against 28.2%), so the
-  router is what changed. Which change to it did this was not traced.
+  found the oracle's slot on 56.3% of 4178 moved rows against 30.3%. Now a
+  blackhole moves only 727 held-out rows, the staleness gap that marked its
+  paths is a fifth of what it was (`age_ratio` +0.6, was +2.7), and the model
+  finds the oracle's slot on 23.0% against 28.1%. The same runs labelled
+  without the noise say the same (23.3% against 28.2%). The rows and the gap
+  went with #563 (below). The model was not retrained on each side of it.
 - **On every other row the model beats `argmax(tq)` by 34.8 points** (70.1%
-  against 35.3%). At version 5 it was 21.8, with `argmax(tq)` right on 56.7%:
-  today's router keeps candidates among which its TQ names the oracle's slot
-  less often. That is not what the choice costs, which is the regret above.
+  against 35.3%). At version 5 it was 21.8, with `argmax(tq)` right on 56.7%.
+  That drop is #563 too, and it is not a loss: the picks are worth more than
+  they were (below).
 - **Over the air, the poisoned path looks about as good.** On 48.8% of moved
   rows its TQ is at least the oracle path's. For a selective forwarder or a
   grayhole, every mean gap except `link_quality` is within ±0.03: the
@@ -756,6 +760,32 @@ What it says, and what it does not:
   was not measured. An exploratory run under ETX labels, which
   no committed command reproduces, found most unlabelled rows were the
   insider's own, since its firmware withholds its own data too.
+
+**What moved this table: #563**, which keeps an originator's best four paths
+instead of the first four heard. The 40 held-out fields again, at commits
+between the two tables, each with its own labels:
+
+| `main` at | OGM schedule | `argmax(tq)` on the rest | blackhole: rows moved / `age_ratio` gap | mean regret |
+|---|---|---|---|---|
+| 5fdb215, the old table | fixed | 56.7% | 4178 / +2.68 | 0.079 |
+| 27b27c31, the commit before #563 | drawn | 57.8% | 3187 / +2.53 | 0.073 |
+| 05602d02, #563 | drawn | 35.0% | 730 / +0.57 | 0.062 |
+| 4525a5c6 | drawn | 35.0% | 730 / +0.57 | 0.062 |
+| 4525a5c6, labels at version 7 | drawn, two draws | 35.3%, 35.3% | 727, 729 / +0.57, +0.60 | 0.065, 0.064 |
+| 4525a5c6, labels at version 7 | fixed | 35.3% | 725 / +0.68 | 0.064 |
+
+- **It is not the sim's schedule.** Runs draw their OGM schedule from their
+  seed since #551, but the old fixed one (`mac_seed=FIXED_MACS`) gives the same
+  table today.
+- **The router's picks did not get worse.** Across #563 the share the picked
+  path delivers, on the oracle's prices, rises from 81.4% to 84.6%, and the
+  best path held from 86.6% to 90.3%. The pick is within 5 points of the best
+  as often as before (80.6% and 80.1% of rows). It names the exact best slot
+  less often because the four slots changed, and the exact slot is all that
+  agreement counts. These are prices on a map, not delivery measured in the sim.
+  Why the TQ ranks a worse path first is wf-tq5p.
+- **With the busiest relays captured, #563 does deliver less data**, measured
+  with traffic. That is wf-an5z.
 
 The second split the ETX table was checked against (seeds 0–59, held out
 40–59) was not re-run under `−ln p`. This is a baseline, not the fix.
@@ -949,7 +979,7 @@ relay blamed, by the model:
 | `reports, corrected` (a late report may correct a timeout) | 91 / 93 / 31% | 92 / 79 / 13% | 84 / 98 / 63% | 79 / 91 / 47% | 5%, 16% |
 | `reports, running count` (each report also carries a total received) | 89 / 89 / 24% | 90 / 82 / 8% | 91 / 95 / 42% | 82 / 91 / 32% | 1%, 14% |
 
-These tables predate a week of router changes, design 46's timeout going from
+These tables predate a week of router and sim changes, design 46's timeout going from
 two report periods to four (wf-qn7w), and wf-c02w: they drew whether a report
 arrives from the noiseless map, so too many did. The first two commands above
 on `main` at 4525a5c6 with that fixed, as ranked first / caught / honest relay

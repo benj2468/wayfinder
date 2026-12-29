@@ -1,6 +1,6 @@
 ---
 # wf-lob3
-title: 'docs(ml): re-measure the link-forecast and next-hop-choice tables on today''s router'
+title: 'docs(ml): re-measure the link-forecast and next-hop-choice tables on today''s main'
 status: todo
 type: task
 priority: normal
@@ -12,7 +12,7 @@ updated_at: 2026-12-29T21:24:32Z
 
 🤖 **ml-engineer**: found while checking wf-c02w.
 
-The tables in `ml/README.md` under "Forecasting a link" and "Does the forecast change the next hop?" predate several routing changes, and today's router gives different ones. On `main` at 4525a5c6, same seeds, 5 s rows, first split / second split:
+The tables in `ml/README.md` under "Forecasting a link" and "Does the forecast change the next hop?" predate a week of changes to the router and to the sim, which now draws each run's OGM schedule from its seed (#551). Today's `main` gives different ones, and which change moved them was not traced. The attacked-field table moved with #563 and not with the schedule (`ml/README.md`, "What moved this table"), so try that commit first. On `main` at 4525a5c6, same seeds, 5 s rows, first split / second split:
 
 | | README | now |
 |---|---|---|
