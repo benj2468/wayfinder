@@ -634,7 +634,7 @@ Sim tests:
   path does take over from a refused neighbour. The hops are read from the
   advert's TTL, which no signature covers, like the TQ itself.
 - **A refused next hop yields only to an offer that cannot lead back.** While it
-  still brings the newest number, the node leaves it only for an offer of that
+  still brings the newest number any usable neighbour has, the node leaves it only for an offer of that
   same number, and once it has passed that number on, only for one that beats
   what it advertised (`select_path`). Nodes that share a relay refuse it
   together, and each still holds what the others offered while they used it.
@@ -652,7 +652,8 @@ Sim tests:
   that hears the tunnel as well as its own good route would pass that copy on as
   worthless, and so tell the next node that it has no route. It now holds back
   while its route in use is a good one, and passes on the number when another
-  neighbour brings it.
+  neighbour that can carry data brings it. The wait is counted in numbers held
+  back (`OriginatorRecord::withheld`), whoever brought them first.
 
   **A copy that says the route was given up waits the same way**, if this node's
   own route has TQ left. The node that refuses the tunnel makes such a copy, and
@@ -712,6 +713,7 @@ Sim tests:
   cannot be sent on goes behind a refused neighbour, which may still deliver. A
   next hop that gets no data sets no bound in `select_path`, refused or not. Its
   copy of an advert neither ends the wait for a better copy nor starts it again.
+  The same goes for a neighbour that has not proven itself.
 
 ### 11.2 The attacks
 

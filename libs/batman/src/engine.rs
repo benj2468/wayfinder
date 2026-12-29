@@ -200,8 +200,8 @@ impl<
     /// OGM costs less than no route (design 47 §11).
     ///
     /// A next hop that is [refused](Self::note_refused) but still brings the
-    /// newest number is a route, so the bound stays, and before the re-flood
-    /// only an offer of that number will do. Nodes that share a relay refuse it
+    /// newest number any usable neighbor has is a route, so the bound stays, and
+    /// before the re-flood only an offer of that number will do. Nodes that share a relay refuse it
     /// together, and each still holds what the others offered while they used
     /// it (design 36 §11.1).
     ///
@@ -229,9 +229,14 @@ impl<
                 && !self.keepalive_missed(now, p.neighbor_ident)
         });
         let refused = in_use.is_some_and(|p| self.refused(p.neighbor_ident));
+        let behind = |p: &NeighborStats| record.last_seqno.wrapping_sub(p.last_seqno);
         let holds = in_use.is_some_and(|p| {
             if refused {
-                p.last_seqno == record.last_seqno
+                // Not against `last_seqno`, which a neighbour this node cannot
+                // use may have brought.
+                !eligible
+                    .clone()
+                    .any(|q| behind(q) < behind(p) && !self.sends_no_data_to(q.neighbor_ident))
             } else {
                 !self.path_late(now_ms, p, eligible.clone(), seed_ms)
             }
@@ -246,7 +251,7 @@ impl<
             if Some(p.neighbor_ident) == current {
                 return true;
             }
-            if refused && holds && p.last_seqno != record.last_seqno {
+            if refused && holds && in_use.is_some_and(|used| behind(p) > behind(used)) {
                 return false;
             }
             bound.is_none_or(|advertised| {
