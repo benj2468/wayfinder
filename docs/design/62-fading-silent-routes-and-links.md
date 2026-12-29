@@ -182,7 +182,7 @@ loop, since a relay never hands one back and so no loop has two nodes. Then:
    the path is left alone and the packet goes on as if it were new.
 
    With a neighbour refused for swallowing data (design 36) among the paths, this one
-   still ranks before that neighbour's. Otherwise such a neighbour could win the route
+   still ranks before that neighbour's and before late ones. Otherwise such a neighbour could win the route
    back by faking a loop.
 2. The packet goes out by the best other path, once. If it comes back a second
    time, or there is no other path, it is dropped.
