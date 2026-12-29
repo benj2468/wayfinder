@@ -830,7 +830,7 @@ pub struct OriginatorRecord {
     pub max_tq: u8,
     /// The highest TQ this node put on the newest number it has re-flooded
     /// ([`unflooded`](Self::unflooded) before [`last_seqno`](Self::last_seqno)),
-    /// or `None` while that number has not left. Until the next number arrives,
+    /// or `None` while that number has not left. Until a newer one is passed on,
     /// neighbours may route through this node on the strength of it, so it
     /// bounds which paths selection may move to
     /// ([`BatmanEngine::note_reflooded`]).

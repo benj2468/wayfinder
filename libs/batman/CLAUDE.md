@@ -108,7 +108,7 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    highest effective TQ, then, only where that is 0, the highest TTL its OGM
    arrived with, which is the shortest path
    (`docs/design/implemented/66-long-paths-by-hop-count.md`), a tie keeping the
-   next hop in use. Once this node has re-flooded the newest seqno
+   next hop in use. Once this node has re-flooded a seqno, and until it re-floods a newer one
    (`note_reflooded`, called by the router when the frame leaves), it only
    moves to a neighbour that offered more for that seqno than it advertised
    (TQ, or TTL where both are 0), or a loop can close that nobody hears about
