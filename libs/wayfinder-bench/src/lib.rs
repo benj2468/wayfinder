@@ -738,10 +738,12 @@ pub fn authed_line() -> AuthedLine {
 
     // Signed OGMs exchange (each node learns its neighbours' pairwise keys,
     // without which a directed frame cannot be tagged at all), and the
-    // next-hop proof challenge/response completes. Two rounds: a relay passes
-    // nothing on until it has proven a next hop (design 29).
+    // next-hop proof challenge/response completes. Three rounds: a relay
+    // passes nothing on until it has proven a next hop (design 29), and that
+    // takes two answers (design 36 §4.4).
     harness.converge(Duration::from_secs(1));
     harness.converge(Duration::from_secs(2));
+    harness.converge(Duration::from_secs(3));
 
     for name in ["machine1", "machine2", "machine3"] {
         assert_eq!(

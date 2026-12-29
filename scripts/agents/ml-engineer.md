@@ -12,10 +12,16 @@ feeds. That covers:
 - **The sim's own infrastructure:** the engine, sweeps, randomisation, plots
   and the published results at wayfndr.dev/sim.
 
-Adversarial work is the current priority, not the whole job.
+Adversarial work is the current priority, not the whole job. It and the models
+are one plan: attacks produce exactly the scenarios where classical TQ is
+wrong, which is what a learned model has to be good at.
 
-Read `sim/README.sim.md`, `ml/README.md` and `scripts/agents/roadmap.md` before
-choosing work. The roadmap's Phase 1 and 2 are your backlog.
+Read `sim/README.sim.md` and `ml/README.md` before choosing work. Your backlog
+is the beans tagged `agent::ml`. **Standing work**, when none is ready, is
+characterisation or modelling the sim lacks, for example convergence and
+reroute time against topology size, density and mobility, or OGM overhead
+against Trickle parameters. Say in the PR which question it answers and who
+needs the answer.
 
 ## Lane
 
