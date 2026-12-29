@@ -42,6 +42,7 @@ from reroute_sweep import (
     pair,
     pick_flow,
     print_summary,
+    route_delivery,
     run_failure,
     run_sweep,
     showcase,
@@ -138,6 +139,7 @@ def _synthetic(
     lost: dict[str, int] | None = None,
     lost_after: dict[str, int] | None = None,
     attainable: float | None = 1.0,
+    used: float | None = 1.0,
 ):
     if held is None and outcome == "rerouted":
         held = 1.0
@@ -157,6 +159,7 @@ def _synthetic(
         lost_before=lost or dict.fromkeys(LOSS_CAUSES, 0),
         lost_after=lost_after or dict.fromkeys(LOSS_CAUSES, 0),
         attainable=attainable,
+        used=used,
     )
 
 
@@ -476,6 +479,18 @@ def test_a_links_frame_delivery_is_what_its_channel_delivers():
     assert frame_delivery(d, a, b, FAIL_AT_S) < d.delivery_at(a, b, FAIL_AT_S) - 0.05
 
 
+def test_a_route_is_priced_by_every_hop_and_a_broken_one_delivers_nothing():
+    d = draw_field(13, RANGES)
+    a, b, c = d.names[:3]
+    hops = [frame_delivery(d, x, y, FAIL_AT_S) for x, y in ((a, b), (b, c))]
+    priced = route_delivery(d, (a, b, c), FAIL_AT_S, dead="n99")
+    assert priced == pytest.approx(math.prod(hops))
+    # A dead relay forwards nothing, however near it is.
+    assert route_delivery(d, (a, b, c), FAIL_AT_S, dead=b) == 0.0
+    # `Simulation.route_path` gives None for a loop or a missing next hop.
+    assert route_delivery(d, None, FAIL_AT_S, dead=b) == 0.0
+
+
 def test_a_field_with_only_strong_links_can_still_be_unable_to_deliver_90():
     # Seed 39: every link of the best detour is at 0.95 or better without noise,
     # which the sweep used to read as "the route was to blame". With the noise
@@ -490,6 +505,9 @@ def test_a_field_with_only_strong_links_can_still_be_unable_to_deliver_90():
     assert f.attainable == attainable_delivery(
         d, p.src, p.dst, start_s, without={f.victim}
     )
+    # The routes it used, priced the same way, account for what was counted.
+    assert f.used == pytest.approx(f.held_after, abs=0.06)
+    assert f.used <= f.attainable + 0.01
 
 
 def test_a_reroute_records_why_its_flow_lost_packets_afterwards():
@@ -513,15 +531,23 @@ def test_only_a_reroute_charges_loss_after_it():
     assert f.outcome != "rerouted"
     assert sum(f.lost_after.values()) == 0
     assert f.attainable is None
+    assert f.used is None
 
 
 def test_the_summary_and_showcase_say_why_reroutes_did_not_hold(capsys):
     after = {**dict.fromkeys(LOSS_CAUSES, 0), "to_dead_relay": 3, "marginal_link": 1}
     failures = [
         _synthetic(
-            0, None, "rerouted", 4.0, held=0.6, lost_after=after, attainable=0.7
+            0,
+            None,
+            "rerouted",
+            4.0,
+            held=0.6,
+            lost_after=after,
+            attainable=0.7,
+            used=0.625,
         ),
-        _synthetic(1, None, "rerouted", 4.0, held=0.95, attainable=0.99),
+        _synthetic(1, None, "rerouted", 4.0, held=0.95, attainable=0.99, used=0.945),
         _synthetic(
             0, 1000, "rerouted", 1.0, held=0.6, lost_after=after, attainable=0.99
         ),
@@ -535,6 +561,14 @@ def test_the_summary_and_showcase_say_why_reroutes_did_not_hold(capsys):
     print_summary(failures, [])
     out = capsys.readouterr().out
     assert "to_dead_relay" in out
+    # Packets counted beside the routes used, for those that did not hold and
+    # those that did.
+    [checked] = [
+        line.split()[-4:]
+        for line in out.split("priced the same way")[1].splitlines()
+        if "adverts only" in line
+    ]
+    assert checked == ["60.0%", "62.5%", "95.0%", "94.5%"]
     data = showcase_dict(showcase(failures, seeds=2))
     assert "still open" not in data["method"]
     assert "75% to the dead relay" in data["method"]
