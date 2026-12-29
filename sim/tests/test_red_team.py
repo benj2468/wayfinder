@@ -527,9 +527,9 @@ def test_an_outsider_sweep_refuses_a_verdict_most_seeds_skipped(monkeypatch, att
         red_team._outsider_sweep.cache_clear()
 
 
-@pytest.mark.parametrize("seed", [6, 16, 19])
+@pytest.mark.parametrize("seed", [6, 16])
 def test_a_skipped_seed_lost_its_quiet_minute_to_lockstep(seed):
-    """Seeds 6, 16 and 19 skip: their quiet minute delivers about 80%, in
+    """Seeds 6 and 16 skip: their quiet minute delivers about 80%, in
     every run. A skip is only safe if the cause is not the code under test.
     On these seeds the two members' tick grids start 2 to 9 ms apart, so
     when both have a frame queued in the same tick, `hq` keys up inside

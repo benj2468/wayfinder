@@ -4017,7 +4017,7 @@ class QuietMinuteLost(RuntimeError):
 
     It is raised only when every lost data frame was overlapped on the air by
     the other member's own transmission (`overlapped == lost`). That is the
-    members' tick grids in lockstep: on seeds 6, 16 and 19 they start 2 to
+    members' tick grids in lockstep: on seeds 6 and 16 they start 2 to
     9 ms apart, so whenever both have a frame queued in the same tick, `hq`
     keys up inside `field`'s data frame and, half duplex on a link with no
     listen-before-talk, never hears it. A real pair of radios drifts out of
@@ -4037,6 +4037,7 @@ class QuietMinuteLost(RuntimeError):
 class OutsiderRun:
     """One (distance, rate) point of the outsider sweep."""
 
+    seed: int
     distance_m: float
     rate_hz: float
     authenticated: bool
@@ -4136,6 +4137,8 @@ def _outsider_run(
     names a new random originator instead of `OUTSIDER_LAZY_GHOST`, so every
     frame can take its own certificate-fetch slot (#197).
 
+    A `rate_hz` of 0 is the control: the same run with no flood in it.
+
     `seed` drives the simulation (each node's tick phase, the channel's
     draws), the mesh root and so the members' OGM schedule, and the junk."""
     lazy = lazy or fresh_originators
@@ -4212,9 +4215,10 @@ def _outsider_run(
     quiet = sim.stream("field", "hq", rate_hz=0.5, start_s=60.0, duration_s=60.0)
     under_fire = sim.stream("field", "hq", rate_hz=0.5, start_s=120.0, duration_s=60.0)
     after = sim.stream("field", "hq", rate_hz=0.5, start_s=190.0, duration_s=60.0)
-    sim.flood(
-        eve, junk, link="hq-field", rate_hz=rate_hz, start_s=120.0, duration_s=60.0
-    )
+    if rate_hz:
+        sim.flood(
+            eve, junk, link="hq-field", rate_hz=rate_hz, start_s=120.0, duration_s=60.0
+        )
 
     def member_tx() -> int:
         return sim.tx_frames("hq") + sim.tx_frames("field")
@@ -4248,6 +4252,7 @@ def _outsider_run(
         raise QuietMinuteLost(message, lost=lost, overlapped=overlapped)
 
     return OutsiderRun(
+        seed=seed,
         distance_m=distance_m,
         rate_hz=rate_hz,
         authenticated=authenticated,
@@ -4257,7 +4262,7 @@ def _outsider_run(
         believed=believed,
         member_tx_quiet=tx_flood - tx_start,
         member_tx_under_fire=tx_end - tx_flood,
-        outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s,
+        outsider_airtime_s=sim.adversary_stats(eve).tx_airtime_s if rate_hz else 0.0,
         member_cert_requests=on_air(PACKET_CERT_REQ, 120.0, 180.0),
         member_challenges=on_air(CHAL, 120.0, 180.0),
         member_responses=on_air(RESP, 120.0, 180.0),
@@ -4389,15 +4394,29 @@ def attack_outsider_from_range_spends_airtime(
     behind. And an outsider out of range of both members, or far enough away
     that their own frames capture over it, must cost nothing. Both hold on
     every seed of `OUTSIDER_SEEDS`; the table reports each point's worst seed.
+
+    Each minute is judged against the same minute of the same seed with no
+    flood. The members can lose their own frames to lockstep
+    (`QuietMinuteLost`) after a good quiet minute: seed 19 delivers 83% and
+    then 70% with nobody attacking, and that is not the outsider's doing.
     """
-    sweep = _outsider_sweep(tuple(seeds))
+    seeds = tuple(seeds)
+    sweep = _outsider_sweep(seeds)
     runs = sweep.runs
-    recovered = all(r.after >= 0.9 for r in runs)
-    captured = all(r.under_fire >= 0.9 for r in runs if r.distance_m >= 1500.0)
-    denied = [r for r in runs if r.under_fire < 0.9]
+    calm = {r.seed: r for r in _outsider_sweep(seeds, rates=(0.0,)).runs}
+
+    def under_fire(r: OutsiderRun) -> float:
+        return r.under_fire / calm[r.seed].under_fire
+
+    def after(r: OutsiderRun) -> float:
+        return r.after / calm[r.seed].after
+
+    recovered = all(after(r) >= 0.9 for r in runs)
+    captured = all(under_fire(r) >= 0.9 for r in runs if r.distance_m >= 1500.0)
+    denied = [r for r in runs if under_fire(r) < 0.9]
 
     def cell(d: float, rate: float) -> str:
-        at = [r.under_fire for r in runs if r.distance_m == d and r.rate_hz == rate]
+        at = [under_fire(r) for r in runs if r.distance_m == d and r.rate_hz == rate]
         return f"{rate:g} Hz {min(at):.0%}"
 
     rows = "; ".join(
@@ -4414,9 +4433,9 @@ def attack_outsider_from_range_spends_airtime(
     return Finding(
         "Outsider transmitting from range (airtime)",
         verdict,
-        f"{sweep.describe()}, worst seed per point: delivery under fire by "
-        f"distance from hq and rate: {rows}; after the "
-        f"flood: {min(r.after for r in runs):.0%} at worst; at "
+        f"{sweep.describe()}, worst seed per point: delivery under fire, as a "
+        f"share of the same minute with no flood, by distance from hq and rate: "
+        f"{rows}; after the flood: {min(after(r) for r in runs):.0%} at worst; at "
         f"{worst.rate_hz:g} Hz the outsider held the air "
         f"{worst.outsider_airtime_s / 60.0:.0%} of the minute",
     )
