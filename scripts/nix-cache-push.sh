@@ -23,5 +23,10 @@ mapfile -t paths < <(tr ' ' '\n' <"$built" | sort -u | while read -r p; do if [ 
 
 {
   nix store sign --key-file "$key" "${paths[@]}" &&
-    nix copy --to "$CACHE_URL" "${paths[@]}"
+    nix copy --to "$CACHE_URL" "${paths[@]}" &&
+    # `nix copy` skips a path the cache already has, so one that got there
+    # unsigned would stay so, and every job would rebuild it. This adds our
+    # signature, and only where the cached content is what we built;
+    # `nix store sign --store` would sign whatever is there.
+    nix store copy-sigs --store "$CACHE_URL" --substituter auto "${paths[@]}"
 } || echo "cache push failed; not failing the job for it"
