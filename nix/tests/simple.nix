@@ -8,7 +8,7 @@ testers.nixosTest {
     # Enable your module and provide test configuration
     services.wayfinder = {
       enable = true;
-      config = {
+      nodes.wayfinder.config = {
         local_egress = {
           type = "Tap";
           device_name = "wayfinder0";
