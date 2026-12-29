@@ -207,7 +207,13 @@ pub struct Driver {
 /// Build every frame that falls due by the router's own clock rather than on a
 /// schedule the caller steps. The router paces each of these from `now`, so
 /// ticking often does not mean sending often.
-fn poll_unstepped(router: &mut Router, now: Duration, tx_buffer: &mut [u8], stage: &mut StageSink) {
+fn poll_unstepped(
+    router: &mut Router,
+    now: Duration,
+    fan_out: &[Option<FanOut>],
+    tx_buffer: &mut [u8],
+    stage: &mut StageSink,
+) {
     // A next-hop challenge is owed to whichever neighbours are unproven, with
     // retries spaced per neighbour.
     poll_due_challenges(router, now, tx_buffer, stage);
@@ -217,7 +223,7 @@ fn poll_unstepped(router: &mut Router, now: Duration, tx_buffer: &mut [u8], stag
     poll_due_deliveries(router, now, tx_buffer, stage);
     // An answer waits only if the caller asked for waiting (`pace_refloods`),
     // which obliges it to tick when one is due.
-    poll_due_refloods(router, now, tx_buffer, stage);
+    poll_due_refloods(router, now, fan_out, tx_buffer, stage);
     // A renewal is owed to the credential this node holds. The router paces it
     // at `RENEWAL_POLL_INTERVAL` and answers `None` outside the window, so a
     // node with no credential, which is most of a simulation, pays two
@@ -526,7 +532,13 @@ impl Driver {
         if keepalives {
             poll_due_keepalives(&mut self.router, now, &mut self.tx_buffer, &mut stage);
         }
-        poll_unstepped(&mut self.router, now, &mut self.tx_buffer, &mut stage);
+        poll_unstepped(
+            &mut self.router,
+            now,
+            &self.fan_out,
+            &mut self.tx_buffer,
+            &mut stage,
+        );
 
         for staged in stage.frames.drain(..) {
             self.dispatch_one(now, staged);

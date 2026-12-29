@@ -647,6 +647,7 @@ fn alarm_kind_name(kind: i32) -> &'static str {
         Ok(AlarmKind::DeliveryEpochLost) => "delivery_epoch_lost",
         Ok(AlarmKind::Overloaded) => "overloaded",
         Ok(AlarmKind::RevocationForgotten) => "revocation forgotten",
+        Ok(AlarmKind::NextHopNotDelivering) => "next_hop_not_delivering",
         // A node newer than this build, holding a condition it has no name for.
         // Shown as unknown rather than dropped: an alarm this client cannot name
         // is still an alarm.
@@ -1881,6 +1882,15 @@ fn render_node_metrics(frame: &mut Frame, app: &App, area: Rect) {
                 field("Relay oversize drops", &m.relay_oversize_drops.to_string()),
                 // Only a board can count these: a host's buffer grows.
                 field("Send buffer drops", &m.staging_drops.to_string()),
+                // Neighbors whose set of revocations differs: one side may still
+                // accept a revoked member.
+                field(
+                    "Revocation mismatch",
+                    &format!(
+                        "{} ({} repairs)",
+                        m.revocation_mismatch_neighbors, m.revocation_repairs
+                    ),
+                ),
                 field("Cert store", &occ(&m.cert_store)),
                 field("In-flight cert requests", &occ(&m.in_flight_cert_requests)),
                 field("Pending cert replies", &occ(&m.pending_cert_replies)),
@@ -2606,6 +2616,8 @@ mod tests {
             neighbor_count: 2,
             unverified_neighbor_count: 3,
             unjudged_cert_admissions: 9_876_543,
+            revocation_mismatch_neighbors: 5,
+            revocation_repairs: 6,
             ..Default::default()
         });
         app.snapshot.throughput.interfaces.push(
@@ -2634,6 +2646,7 @@ mod tests {
             "Uptime",
             "Neighbors (1-hop): 2 (3 not hearing us back)",
             "Originators (used/cap)",
+            "Revocation mismatch: 5 (6 repairs)",
             "Broadcast dedup",
             "Mcast groups / members",
             "TQ min/mean/max",

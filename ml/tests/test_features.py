@@ -10,6 +10,7 @@ from the real bindings (covered separately in `test_generate.py` and
 
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
@@ -168,6 +169,32 @@ def test_missing_link_record_reads_as_zero_confidence() -> None:
     samples = schema.CANDIDATE_FEATURES.index("link_samples")
     assert batch.candidates[0, 0, quality] == 0.0
     assert batch.candidates[0, 0, samples] == 0.0
+
+
+def test_delivery_is_the_ratio_and_how_much_it_rests_on() -> None:
+    path = dataclasses.replace(_path("b", 200), delivery=0.25, delivery_judged=40)
+    batch = features.build_batch(
+        _snapshot(path), best_next_hop={"d": "b"}, cost_via={("d", "b"): 1.0}
+    )
+    delivery = schema.CANDIDATE_FEATURES.index("delivery")
+    judged = schema.CANDIDATE_FEATURES.index("delivery_judged")
+    assert batch.candidates[0, 0, delivery] == 0.25
+    assert batch.candidates[0, 0, judged] == np.float32(
+        math.log1p(40) / schema.LOG_SCALE
+    )
+
+
+def test_a_path_with_no_ratio_yet_reads_as_delivering_on_no_evidence() -> None:
+    """Frames judged before the first ratio exists are not evidence for the
+    1.0 the column holds meanwhile."""
+    path = dataclasses.replace(_path("b", 200), delivery=None, delivery_judged=3)
+    batch = features.build_batch(
+        _snapshot(path), best_next_hop={"d": "b"}, cost_via={("d", "b"): 1.0}
+    )
+    delivery = schema.CANDIDATE_FEATURES.index("delivery")
+    judged = schema.CANDIDATE_FEATURES.index("delivery_judged")
+    assert batch.candidates[0, 0, delivery] == 1.0
+    assert batch.candidates[0, 0, judged] == 0.0
 
 
 def test_masked_slots_carry_infinite_cost() -> None:

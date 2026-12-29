@@ -497,6 +497,7 @@ fn alarm_kind_data(kind: wayfinder_alarm::AlarmKind) -> AlarmKindData {
         wayfinder_alarm::AlarmKind::DeliveryEpochLost => AlarmKindData::DeliveryEpochLost,
         wayfinder_alarm::AlarmKind::Overloaded => AlarmKindData::Overloaded,
         wayfinder_alarm::AlarmKind::RevocationForgotten => AlarmKindData::RevocationForgotten,
+        wayfinder_alarm::AlarmKind::NextHopNotDelivering => AlarmKindData::NextHopNotDelivering,
     }
 }
 
@@ -1162,6 +1163,11 @@ impl<
             proofs_swept: self.router.proofs_swept(),
             unjudged_cert_admissions: self.router.unjudged_cert_admissions(),
             staging_drops: self.router.staging_drops(),
+            revocation_mismatch_neighbors: self
+                .router
+                .auth()
+                .map_or(0, |a| a.revocation_mismatch_neighbors(self.now) as u32),
+            revocation_repairs: self.router.auth().map_or(0, |a| a.revocation_repairs()),
         }
     }
 
@@ -2899,6 +2905,75 @@ mod tests {
         let m = RouterAdapter::new(&mut router, Duration::from_secs(5)).node_metrics();
         assert_eq!(m.cert_store.used, 1);
         assert_eq!(m.cert_store.capacity, 64);
+    }
+
+    /// Both revocation figures reach the wire from their own accessors: a
+    /// neighbour that never learns a revocation is reported after ten minutes,
+    /// and each repair sent to it is counted.
+    #[test]
+    fn node_metrics_report_a_neighbor_that_misses_a_revocation() {
+        use wayfinder::auth::OgmAuth;
+        use wayfinder::wayfinder_auth::Authority;
+        use wayfinder::wayfinder_auth::Keypair;
+
+        let ca = Authority::from_seed(&[1; 32], 0xABCD);
+        let member = |seed| {
+            let kp = Keypair::from_seed(&[seed; 32]);
+            let mac = kp.derived_mac();
+            let cert = ca.issue_cert(mac, kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000_000);
+            (mac, OgmAuth::new(kp, cert, ca.trust_anchor()))
+        };
+        let bare = |orig, seqno: u32| {
+            let ogm = BatmanOgmPacket {
+                packet_type: BatmanPacketType::Ogm.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 50,
+                flags: 0,
+                seqno: seqno.to_be(),
+                orig,
+                reserved: 0,
+                tq: 255,
+                tvlv_len: 0,
+            };
+            let mut buf = [0u8; 512];
+            buf[..ogm.as_bytes().len()].copy_from_slice(ogm.as_bytes());
+            (buf, ogm.as_bytes().len())
+        };
+        let (me, auth) = member(2);
+        let (peer, mut peer_auth) = member(3);
+        let mut router = CentralRouter::new(me);
+        router.set_auth(auth);
+        let (i_min, i_max) = (Duration::from_secs(1), Duration::from_secs(20));
+        router.configure_interface_ogm(0, i_min, i_max, Duration::ZERO);
+        let own = router.auth_mut().unwrap();
+        own.set_time(Duration::from_secs(100), Clocked::At(100));
+        assert!(own.ingest_revocation(&ca.revoke(mac(9), 50, 1_000_000)));
+
+        for (seqno, t) in (1u32..).zip((100u64..=700).step_by(40)) {
+            let now = Duration::from_secs(t);
+            peer_auth.set_time(now, Clocked::At(t));
+            let own = router.auth_mut().unwrap();
+            own.set_time(now, Clocked::At(t));
+            let (mut buf, len) = bare(me, seqno);
+            own.augment_ogm(0, &mut buf, len).expect("augment");
+
+            let (mut buf, len) = bare(peer, seqno);
+            let len = peer_auth.augment_ogm(0, &mut buf, len).expect("augment");
+            let bytes = link_frame_bytes(
+                peer,
+                Mac::BROADCAST,
+                wayfinder::DEFAULT_BATMAN_ETHER_TYPE,
+                &buf[..len],
+            );
+            let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+            router.handle_frame(now, 0, frame, &mut [0u8; 512], &mut ());
+            let m = RouterAdapter::new(&mut router, now).node_metrics();
+            assert_eq!(m.revocation_mismatch_neighbors, u32::from(t == 700));
+        }
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(700)).node_metrics();
+        // Six first sends from 140 s on, then repairs at 380, 420, 460, 540 and
+        // 700 s: the wait doubles from the link's 20 s.
+        assert_eq!(m.revocation_repairs, 5);
     }
 
     /// An alarm raised anywhere in the process is readable through the provider

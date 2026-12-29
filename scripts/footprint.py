@@ -152,64 +152,231 @@ def _unescape(segment):
     return re.sub(r"\$([A-Za-z0-9]+)\$", one, segment).replace("..", "::")
 
 
-class _NotSimple(Exception):
-    """A v0 name using more of the grammar than `_v0_path` reads."""
+class _NotV0(Exception):
+    """Not a v0 name, or one with a part `_V0` does not read."""
 
 
-def _v0_ident(s, i):
-    # No leading zeros: a closure's empty name is a bare `0`, directly followed
-    # by the next identifier's length (`04HEAP`).
-    m = re.match(r"0|[1-9]\d*", s[i:])
-    if not m:
-        raise _NotSimple
-    n = int(m.group(0))
-    i += len(m.group(0))
-    if i < len(s) and s[i] == "_":
-        i += 1
-    return s[i : i + n], i + n
+_V0_BASIC = {
+    "a": "i8",
+    "b": "bool",
+    "c": "char",
+    "d": "f64",
+    "e": "str",
+    "f": "f32",
+    "h": "u8",
+    "i": "isize",
+    "j": "usize",
+    "l": "i32",
+    "m": "u32",
+    "n": "i128",
+    "o": "u128",
+    "p": "_",
+    "s": "i16",
+    "t": "u16",
+    "u": "()",
+    "v": "...",
+    "x": "i64",
+    "y": "u64",
+    "z": "!",
+}
 
 
-def _v0_disambiguator(s, i):
-    if i < len(s) and s[i] == "s":
-        end = s.index("_", i)
-        return end + 1
-    return i
+class _V0:
+    """Reads one v0 name (rustc book, "v0 Symbol Format"), left to right.
 
+    Leaves out what changes without the function changing: every
+    disambiguator, which for a crate is a hash of its version and compiler.
+    Leaves out lifetimes too, except as a generic argument. Punycode names and
+    constants of a structural type raise `_NotV0`: no image has one."""
 
-def _v0_path(s, i):
-    """A v0 path made only of crate roots (`C`) and nested names (`N`): enough
-    for a static or a plain function, which is what a size list is mostly
-    made of. Generics, impls and back-references raise `_NotSimple`."""
-    tag = s[i] if i < len(s) else ""
-    if tag == "C":
-        i = _v0_disambiguator(s, i + 1)
-        return _v0_ident(s, i)
-    if tag == "N":
-        ns = s[i + 1]
-        parent, i = _v0_path(s, i + 2)
-        i = _v0_disambiguator(s, i)
-        ident, i = _v0_ident(s, i)
-        if ns == "C":
-            ident = "{closure}"
-        elif not ident:
-            raise _NotSimple
-        return f"{parent}::{ident}", i
-    raise _NotSimple
+    def __init__(self, s):
+        self.s = s
+        self.i = 0
+
+    def peek(self):
+        return self.s[self.i : self.i + 1]
+
+    def eat(self, c):
+        if self.peek() != c:
+            return False
+        self.i += 1
+        return True
+
+    def match(self, pattern):
+        m = re.compile(pattern).match(self.s, self.i)
+        if not m:
+            raise _NotV0
+        self.i = m.end()
+        return m
+
+    def many(self, one):
+        """`one` repeated up to the closing `E`."""
+        out = []
+        while not self.eat("E"):
+            out.append(one())
+        return out
+
+    def base62(self):
+        digits = self.match(r"([0-9a-zA-Z]*)_").group(1)
+        n = 0
+        for c in digits:
+            n = n * 62 + int(c, 36) + (26 if c.isupper() else 0)
+        return n + 1 if digits else 0
+
+    def skip(self, tag):
+        """An optional disambiguator (`s`), binder (`G`) or lifetime (`L`)."""
+        if self.eat(tag):
+            self.base62()
+
+    def ident(self):
+        # No leading zeros: a closure's empty name is a bare `0`, directly
+        # followed by the next identifier's length (`04HEAP`).
+        n = int(self.match(r"(0|[1-9]\d*)_?").group(1))
+        name = self.s[self.i : self.i + n]
+        if len(name) < n:
+            raise _NotV0
+        self.i += n
+        return name
+
+    def backref(self, read):
+        """`read` at an earlier position, then carry on from here."""
+        start = self.i - 1
+        target = self.base62()
+        if target >= start:
+            raise _NotV0
+        resume, self.i = self.i, target
+        out = read()
+        self.i = resume
+        return out
+
+    def path(self, value=False):
+        """`value` is whether the path names a function or static rather than a
+        type: generic arguments then follow a `::`."""
+        tag = self.match("[CMXYNIB]").group()
+        if tag == "B":
+            return self.backref(lambda: self.path(value))
+        if tag == "C":
+            self.skip("s")
+            return self.ident()
+        if tag == "N":
+            space = self.match("[a-zA-Z]").group()
+            parent = self.path(value)
+            self.skip("s")
+            name = self.ident()
+            if space.isupper():
+                kind = {"C": "closure", "S": "shim"}.get(space, space)
+                name = f"{{{kind}:{name}}}" if name else f"{{{kind}}}"
+            elif not name:
+                # A tuple struct's constructor (`Nc…0`) is named by its type.
+                return parent
+            return f"{parent}::{name}"
+        if tag == "I":
+            head = self.path(value)
+            args = ", ".join(self.many(self.generic_arg))
+            return f"{head}::<{args}>" if value else f"{head}<{args}>"
+        if tag in "MX":
+            # Where the impl block is, which its type and trait already say.
+            self.skip("s")
+            self.path()
+        of = self.type()
+        return f"<{of}>" if tag == "M" else f"<{of} as {self.path()}>"
+
+    def generic_arg(self):
+        if self.peek() == "L":
+            self.skip("L")
+            return "'_"
+        if self.eat("K"):
+            return self.const()
+        return self.type()
+
+    def type(self):
+        tag = self.peek()
+        if tag in _V0_BASIC:
+            self.i += 1
+            return _V0_BASIC[tag]
+        if tag in "CMXYNI":
+            return self.path()
+        self.i += 1
+        if tag == "B":
+            return self.backref(self.type)
+        if tag == "A":
+            return f"[{self.type()}; {self.const()}]"
+        if tag == "S":
+            return f"[{self.type()}]"
+        if tag == "T":
+            items = self.many(self.type)
+            return f"({items[0]},)" if len(items) == 1 else f"({', '.join(items)})"
+        if tag in "RQ":
+            self.skip("L")
+            return ("&" if tag == "R" else "&mut ") + self.type()
+        if tag in "PO":
+            return ("*const " if tag == "P" else "*mut ") + self.type()
+        if tag == "F":
+            return self.fn_sig()
+        if tag == "D":
+            self.skip("G")
+            bounds = " + ".join(self.many(self.dyn_trait))
+            self.skip("L")
+            return f"dyn {bounds}"
+        raise _NotV0
+
+    def fn_sig(self):
+        self.skip("G")
+        out = "unsafe " if self.eat("U") else ""
+        if self.eat("K"):
+            abi = "C" if self.eat("C") else self.ident().replace("_", "-")
+            out += f'extern "{abi}" '
+        out += f"fn({', '.join(self.many(self.type))})"
+        result = self.type()
+        return out if result == "()" else f"{out} -> {result}"
+
+    def dyn_trait(self):
+        trait = self.path()
+        items = []
+        while self.eat("p"):
+            name = self.ident()
+            items.append(f"{name} = {self.type()}")
+        if not items:
+            return trait
+        if trait.endswith(">"):
+            return f"{trait[:-1]}, {', '.join(items)}>"
+        return f"{trait}<{', '.join(items)}>"
+
+    def const(self):
+        if self.eat("B"):
+            return self.backref(self.const)
+        if self.eat("p"):
+            return "_"
+        kind = self.match("[abchijlmnostxy]").group()
+        sign, digits = self.match("(n?)([0-9a-f]*)_").groups()
+        n = int(digits or "0", 16)
+        if kind == "b":
+            return "true" if n else "false"
+        if kind == "c":
+            return repr(chr(n))
+        return f"{'-' if sign else ''}{n}"
+
+    def symbol(self):
+        name = self.path(value=True)
+        # The crate that instantiated a generic, which a reader of a size list
+        # does not need, then whatever LLVM appended to a clone.
+        if self.peek() not in ("", "."):
+            self.path()
+        if self.peek() not in ("", "."):
+            raise _NotV0
+        return name
 
 
 def demangle(name):
-    """Rust's legacy (`_ZN…E`) mangling, without the hash, and the plain-path
-    subset of v0 (`_R…`), which the Xtensa fork's compiler emits. Anything
-    else is returned unchanged rather than half-decoded: C symbols, and v0
-    names with generic arguments."""
+    """Rust's legacy (`_ZN…E`) mangling, without the hash, and v0 (`_R…`),
+    which the rustc we pin emits, without the crates' hashes. Anything
+    else is returned unchanged rather than half-decoded: C symbols, and the
+    few v0 names `_V0` does not read."""
     if name.startswith("_R"):
         try:
-            path, end = _v0_path(name, 2)
-        except (_NotSimple, ValueError, IndexError):
+            return _V0(name[2:]).symbol()
+        except (_NotV0, ValueError, OverflowError, RecursionError):
             return name
-        # Anything after the path is the instantiating crate, which a reader
-        # of a size list does not need.
-        return path if end <= len(name) else name
     if not (name.startswith("_ZN") and name.endswith("E")):
         return name
     body, parts, i = name[3:-1], [], 0

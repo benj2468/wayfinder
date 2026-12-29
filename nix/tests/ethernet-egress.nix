@@ -77,7 +77,7 @@ testers.nixosTest {
           enable = true;
           interface = "eth2";
         };
-        config = {
+        nodes.wayfinder.config = {
           local_egress = {
             type = "RawL2Egress";
             interface = "eth2";
