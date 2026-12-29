@@ -65,7 +65,7 @@ impl PyNeighborStats {
         let NeighborStats {
             neighbor_ident,
             last_tq,
-            // Breaks a tie between paths at TQ 0, which no sim inspects yet.
+            // Internal to selection; no Python reader needs it.
             last_ttl: _,
             last_seqno,
             last_heard,
@@ -141,6 +141,7 @@ impl PyOriginatorRecord {
             // What this node last told its neighbours, a bound on selection.
             advertised_tq: _,
             advertised_ttl: _,
+            withheld: _,
             last_seqno,
             // Re-flood dedup bookkeeping, not routing state a sim inspects.
             resync_watch: _,

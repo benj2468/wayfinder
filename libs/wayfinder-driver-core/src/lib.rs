@@ -1786,6 +1786,8 @@ pub fn plan_dispatch<'a, R: RouterOps>(
 /// Only the `Tag` form counts. `NonceTag` (a proof response) and `Fanout`
 /// (one transmission, several audiences) are left out, as the receiving side
 /// leaves them out of `accepted`, so the form is re-read from the body here.
+/// Of the tagged frames the ledger counts only those carrying data, which it
+/// decides itself, by one rule for both ends.
 ///
 /// Kept out of line on purpose. Inlined, the ledger's table scans made
 /// `plan_dispatch` large enough that the compiler stopped inlining its egress
@@ -1801,7 +1803,7 @@ fn note_directed_sent<R: RouterOps>(router: &mut R, dst: Mac, protocol: u16, bod
         return;
     }
     if let Some(auth) = router.auth_mut() {
-        auth.note_directed_sent(dst);
+        auth.note_directed_sent(dst, body);
     }
 }
 
@@ -3964,6 +3966,13 @@ mod tests {
     /// doubles as coverage that an honest proof exchange still completes.
     fn prove_peer(router: &mut CentralRouter, peer: &mut OgmAuth) {
         use wayfinder::batman::wire::BatmanNextHopResponsePacket;
+
+        // A neighbour's first answer only starts its delivery count (design 36
+        // §4.4). The second, below, is the one that is credited.
+        let auth = router.auth_mut().expect("auth is on");
+        let nonce = auth.issue_challenge(mac(2)).expect("a live neighbour");
+        let first = peer.answer_challenge(mac(1), &nonce).expect("live");
+        assert!(!auth.verify_challenge_response(mac(2), &first));
 
         let mut chal = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
         let (target, challenge) = router

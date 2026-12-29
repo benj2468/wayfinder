@@ -778,8 +778,9 @@ intruder as admitted.
 
 `Simulation.wormhole(a, b)` models two colluding keyless radios that repeat
 each other's frames verbatim (`wayfinder_sim.wormhole`); pass
-`passes=control_only` for one that swallows the data it attracts. The battery's
-wormhole case is a **GAP**.
+`passes=control_only` for one that swallows the data it attracts. The battery
+holds most wormholes that swallow data (design 36). One that carries part of the
+data is BY DESIGN, and three cases are still a **GAP** (wf-rjwp).
 
 ### Reports
 
