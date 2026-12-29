@@ -475,26 +475,16 @@ impl<
         reached != 0 && reached & !self.no_data == 0
     }
 
-    /// Whether the copy of `orig`'s OGM `seqno` that `from` just brought, its
-    /// path already noted, is the one to re-flood. That is the first copy
-    /// (`first`), not counting any from a neighbour this node sends no data to.
+    /// Whether this node can send data by way of `neighbor`. A sequence number
+    /// is re-flooded only once such a neighbour brings it
+    /// ([`OriginatorRecord::reflood_owed`]).
     ///
-    /// Such a copy says nothing about the path this node offers. Passing its
-    /// number on would make an old offer look new, and nodes that route in a
-    /// ring would renew it on every OGM they hear from `orig` itself.
-    fn reflood_due(&self, orig: Mac, from: Mac, seqno: u32, first: bool) -> bool {
-        if self.no_data == 0 {
-            return first;
-        }
-        let mut brought = self
-            .originator_table
-            .get(&orig)
-            .filter(|record| record.last_seqno == seqno)
-            .into_iter()
-            .flat_map(|record| &record.paths)
-            .filter(|p| p.last_seqno == seqno && !self.sends_no_data_to(p.neighbor_ident))
-            .map(|p| p.neighbor_ident);
-        brought.next() == Some(from) && brought.next().is_none()
+    /// A copy from any other says nothing about the path this node offers.
+    /// Passing its number on would make an old offer look new, and nodes that
+    /// route in a ring would renew it on every OGM they hear from the
+    /// originator itself.
+    fn carries_data(&self, now: core::time::Duration, neighbor: Mac) -> bool {
+        self.selectable(now, neighbor) && !self.sends_no_data_to(neighbor)
     }
 
     /// The path to offer neighbours in a re-flood: the one this node forwards
@@ -2115,6 +2105,7 @@ impl<
                 max_tq: 0,
                 advertised_tq: None,
                 advertised_ttl: 0,
+                reflood_owed: false,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -2208,6 +2199,7 @@ impl<
         if admission.high_water_written() {
             record.advertised_tq = None;
             record.advertised_ttl = 0;
+            record.reflood_owed = is_new_seqno && !already_flooded;
         }
         if matches!(admission, crate::SeqnoAdmission::Resynchronised { .. }) {
             self.seqno_resyncs = self.seqno_resyncs.saturating_add(1);
@@ -2393,18 +2385,17 @@ impl<
             }
 
             // --- REACTIVE STEP: Forward OGM (Flood Routing Propagation) ---
-            // Re-flood only the first time we see a sequence number, and only
-            // while TTL remains, so each (originator, seqno) is forwarded by this
-            // node at most once.
-            if !already_flooded
-                && ogm.ttl > 1
-                && if echoed {
-                    // Our dead route is owed to neighbours whoever says so.
-                    is_new_seqno
-                } else {
-                    self.reflood_due(orig_ident, frame.src, incoming_seqno, is_new_seqno)
-                }
-            {
+            // Re-flood each sequence number once, on the first copy from a
+            // neighbour this node can send data to, and only while TTL remains.
+            // Our dead route is owed to neighbours whoever says so.
+            let from_usable = echoed || self.carries_data(now, frame.src);
+            let due = from_usable
+                && self
+                    .originator_table
+                    .get_mut(&orig_ident)
+                    .filter(|record| record.last_seqno == incoming_seqno)
+                    .is_some_and(|record| core::mem::take(&mut record.reflood_owed));
+            if due && ogm.ttl > 1 {
                 // The re-flood describes the path *this node* would forward
                 // on, which need not be the one this copy arrived on: its next
                 // hop to `orig`, by the same selection forwarding makes, and a
@@ -2574,7 +2565,8 @@ impl<
     }
 
     /// Whether the next hop to `orig` has missed its keep-alives and neighbours
-    /// have not been told so for `seqno`, which is newer than any seen.
+    /// have not been told so for `seqno`, which is newer than any seen or
+    /// still [owed](OriginatorRecord::reflood_owed) a re-flood.
     ///
     /// Without this a dead route holds itself up (wf-g8wy). Neighbours that
     /// route through this node name it on every re-flood, so their paths are
@@ -2582,7 +2574,8 @@ impl<
     /// from this node they keep its old offer until that ages out.
     fn dead_route_owes(&self, now: core::time::Duration, orig: Mac, seqno: u32) -> bool {
         self.originator_table.get(&orig).is_some_and(|record| {
-            seqno.wrapping_sub(record.last_seqno).cast_signed() > 0
+            let ahead = seqno.wrapping_sub(record.last_seqno).cast_signed();
+            (ahead > 0 || (ahead == 0 && record.reflood_owed))
                 && self
                     .select_path(now, record, None)
                     .is_some_and(|p| self.keepalive_missed(now, p.neighbor_ident))
@@ -5188,6 +5181,7 @@ mod tests {
         let secs = core::time::Duration::from_secs;
         let mut engine = BatmanEngine::<4>::new(mac(1));
         engine.set_require_proof(true);
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
         engine.note_proven(secs(0), mac(2), 0);
         feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
         feed(&mut engine, 0, &keepalive_frame(2, 1));
@@ -5415,7 +5409,7 @@ mod tests {
             &mut (),
         );
         assert_originator_invariants(engine);
-        if reply.protocol == 0 {
+        if reply.protocol == 0 || reply.payload[0] == BatmanPacketType::OgmEcho.as_u8() {
             return None;
         }
         let ogm = BatmanOgmPacket::ref_from_prefix(reply.payload).unwrap().0;
@@ -5425,21 +5419,22 @@ mod tests {
     }
 
     /// A re-flood describes the path this node would forward on, not the one
-    /// the copy arrived on (design 29, #120). Naming the unproven sender let
-    /// the proven next hop select this node back: a two-node loop.
+    /// the copy arrived on (design 29, #120). Naming the sender let the next hop
+    /// select this node back: a two-node loop.
     #[test]
-    fn a_reflood_names_the_next_hop_rather_than_the_unproven_sender() {
+    fn a_reflood_names_the_next_hop_rather_than_the_sender() {
         let mut engine = proving_engine();
         engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        engine.note_proven(core::time::Duration::ZERO, mac(4), 0);
         assert_eq!(
             reflood_claim(&mut engine, 0, &ogm_via(3, 2, 1, 200)),
             Some((Some(mac(2)), 190))
         );
 
         assert_eq!(
-            reflood_claim(&mut engine, 0, &ogm_via(3, 4, 2, 255)),
-            Some((Some(mac(2)), 190)),
-            "the better claim came from a neighbour this node will not use"
+            reflood_claim(&mut engine, 0, &ogm_via(3, 4, 2, 150)),
+            Some((Some(mac(2)), 140)),
+            "4 brought the number first, on a worse path"
         );
     }
 

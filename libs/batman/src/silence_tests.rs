@@ -71,6 +71,7 @@ fn add_route(engine: &mut BatmanEngine<8>, dest: u8, paths: &[NeighborStats]) {
         max_tq: 0,
         advertised_tq: None,
         advertised_ttl: 0,
+        reflood_owed: false,
         last_seqno: paths[0].last_seqno,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),

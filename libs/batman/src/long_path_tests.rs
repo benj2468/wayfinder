@@ -6,10 +6,12 @@ use interfaces::engine::MeshRoutingEngine;
 use interfaces::frame::LinkFrame;
 use interfaces::frame::LinkFrameDataMut;
 use interfaces::frame::Mac;
+use interfaces::time::Millis;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
 
 use crate::BatmanEngine;
+use crate::KeepAliveStats;
 use crate::wire::BATMAN_VERSION;
 use crate::wire::BatmanOgmPacket;
 use crate::wire::BatmanPacketType;
@@ -185,23 +187,27 @@ fn a_new_number_forgets_the_ttl_advertised() {
     assert_eq!(node.next_hop(), Some(mac(3)));
 }
 
-/// A node on an authenticated mesh whose next hop is 2, and which hears 4 but
-/// cannot route through it.
-fn node_hearing_an_unusable_neighbour(ttl: u8) -> Node {
+/// A node whose next hop is 2, and which hears 4 but ranks it last, because 4
+/// has missed its keep-alives.
+fn node_hearing_a_failing_neighbour(ttl: u8) -> Node {
     let mut node = Node::new();
+    let silent = KeepAliveStats {
+        last_heard: Millis::from_duration(Duration::ZERO),
+        interval_estimate_ms: 100,
+    };
+    node.0.keepalive.insert(mac(4), silent).unwrap();
     node.hear(2, (1, 0, ttl));
-    node.0.set_require_proof(true);
-    node.0.note_proven(NOW, mac(2), 0);
+    assert!(node.0.keepalive_missed(NOW, mac(4)));
     assert_eq!(node.next_hop(), Some(mac(2)));
     node
 }
 
 /// Design 66 §4: 4's copy arrives first and has come a short way, over a link
-/// this node cannot use. Its TTL would say this node is close, and a neighbour
+/// this node will not use. Its TTL would say this node is close, and a neighbour
 /// of 2's would route back through here.
 #[test]
-fn a_first_copy_from_an_unusable_neighbour_does_not_lend_its_ttl() {
-    let mut node = node_hearing_an_unusable_neighbour(20);
+fn a_first_copy_from_a_failing_neighbour_does_not_lend_its_ttl() {
+    let mut node = node_hearing_a_failing_neighbour(20);
     assert_eq!(node.hear_and_reflood(4, (2, 0, 45)), Some((0, 19)));
 }
 
@@ -214,7 +220,7 @@ fn a_node_upstream_does_not_route_back_through_the_reflooder() {
     assert_eq!(upstream.hear_and_reflood(3, (2, 0, 22)), Some((0, 21)));
 
     // Two hops on, this node's own path has a TTL of 20.
-    let mut node = node_hearing_an_unusable_neighbour(20);
+    let mut node = node_hearing_a_failing_neighbour(20);
     let (tq, ttl) = node.hear_and_reflood(4, (2, 0, 45)).unwrap();
 
     upstream.hear(5, (2, tq, ttl));
@@ -236,17 +242,16 @@ fn a_held_reflood_is_capped_when_it_leaves() {
 fn with_tq_left_a_refloods_ttl_is_the_copys() {
     let mut node = Node::new();
     node.hear(2, (1, 100, 20));
-    node.0.set_require_proof(true);
-    node.0.note_proven(NOW, mac(2), 0);
-    let held = node.hear(4, (2, 200, 45)).unwrap();
-    assert_eq!(tq_ttl(&held), (90, 44));
-    assert_eq!(node.refresh(&held), Some((90, 44)));
+    let held = node.hear(4, (2, 50, 45)).unwrap();
+    assert_eq!(node.next_hop(), Some(mac(2)));
+    assert_eq!(tq_ttl(&held), (40, 44));
+    assert_eq!(node.refresh(&held), Some((40, 44)));
 }
 
 /// Capped to nothing, it is spent: the same as a copy with a TTL of 1.
 #[test]
 fn a_reflood_capped_to_no_ttl_is_not_sent() {
-    let mut node = node_hearing_an_unusable_neighbour(1);
+    let mut node = node_hearing_a_failing_neighbour(1);
     assert_eq!(node.hear(4, (2, 0, 45)), None);
 
     let mut node = Node::new();
