@@ -1,13 +1,13 @@
 ---
 # wf-wkph
 title: 'fix(routing): a flow can loop for ten seconds with keep-alives on'
-status: todo
+status: completed
 type: bug
 priority: low
 tags:
     - area::routing
 created_at: 2026-12-24T03:16:19Z
-updated_at: 2026-12-24T20:03:18Z
+updated_at: 2026-12-27T17:59:42Z
 ---
 
 🤖 **ml-engineer**: on main at dca87e0 (after wf-l00p's fix), `sim/scenarios/reroute_sweep.py` loses packets in routing loops in the 10 s before any radio is switched off. The stream sends 5 packets a second. Seeds 0-39, four OGM schedule draws, one flow a field; every run that lost any:
@@ -36,3 +36,14 @@ The recipe above no longer picks this flow: today `pick_flow` chooses n1 to n5 o
 **A rule that stops it, tried and not kept.** `select_path` ignores a path at TQ 0 unless its next hop is the destination. Seed 1 goes from 34 looped packets to 3. On 78 random fields (the seeds and pinning are on wf-0vwm) nothing else moves clearly: delivery after the failure -0.1 ±0.6 points with adverts alone, +0.4 ±0.7 at 1000 ms, +1.0 ±0.8 at 250 ms, and before it -0.4 ±0.4 at 1000 ms. All loops together: 65 to 61. It would also refuse a sound route of more than 25 hops, since each hop takes 10 off a TQ that starts at 255.
 
 What it does cost is airtime, since a looping packet is sent again until its TTL runs out. Lowered to low.
+
+## Summary of Changes
+
+Covered by the fix for wf-f4yk and wf-laeb: a relay that sees a packet come back leaves that path until the next advert and sends the packet another way once. No code was added for this bean.
+
+Simulation, 20 s of traffic at 5 packets a second, `main` against that fix:
+
+- Seed 1 at 250 ms, the case to trace: 19 of 100 packets loop, now 3. At 1000 ms, 7 and 4. The other five rows no longer loop on `main` either.
+- 100 random fields, two OGM schedules, adverts alone and 250 ms keep-alives, the flow `pick_flow` chooses and first radio to last (792 pairs of runs): looped packets 47 to 21, runs with 5 or more 5 to 1, delivery 88.8% in both (+0.03 ±0.04 points), frames sent slightly fewer.
+
+What is left is mostly one flow, n0 to n9 on seed 1. It has almost no path: at most 9 of 100 packets arrive in its worst remaining run, where 8 loop (6 before). `select_path` still picks between paths at TQ 0, as traced above, so a packet there can still go round before it is dropped. That remainder is wf-q0tr.

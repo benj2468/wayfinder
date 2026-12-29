@@ -16,6 +16,9 @@ use zerocopy::FromBytes;
 use zerocopy::Immutable;
 use zerocopy::IntoBytes;
 
+use crate::relay_log::Pass;
+use crate::relay_log::RelayLog;
+
 /// Log a field-free drop of a remotely-supplied frame, with `reason` as a
 /// field.
 ///
@@ -224,6 +227,7 @@ impl<
         let in_use = eligible.clone().find(|p| {
             Some(p.neighbor_ident) == current
                 && !self.sends_no_data_to(p.neighbor_ident)
+                && !Self::looped(p)
                 && !self.keepalive_missed(now, p.neighbor_ident)
         });
         let refused = in_use.is_some_and(|p| self.refused(p.neighbor_ident));
@@ -301,8 +305,9 @@ impl<
     /// The best of `record`'s paths that `keep` admits, by the one ranking every
     /// selection shares: a neighbor this node
     /// [can send data to](Self::sends_no_data_to), then one that has not missed
-    /// its keep-alives, then a path that is not [late](Self::path_late), then the
-    /// highest [`effective_tq`](Self::effective_tq), and between paths where that is 0,
+    /// its keep-alives, then a path no packet has [come back](Self::looped) by,
+    /// then one that is not [late](Self::path_late), then the highest
+    /// [`effective_tq`](Self::effective_tq), and between paths where that is 0,
     /// the one whose OGM has come the fewest hops (design 66), with refused
     /// neighbors placed as [`rank`](Self::rank) says. A tie goes to the next hop
     /// in use, and failing that to the later path.
@@ -344,29 +349,40 @@ impl<
     /// [offers as a last resort](Self::offered_as_last_resort), because either
     /// may lead back through this node. That would be a loop, and with every
     /// offer in it at TQ 0 nothing would end it.
+    ///
+    /// A path a packet has [come back](Self::looped) by goes behind every path
+    /// that is alive, late ones included, unless one of `others` is refused. Then
+    /// it stays in good order: a member can make an honest path look like a loop
+    /// (design 62 §3.3), and one that swallows data would win the route back.
     fn rank<'a>(
         &self,
         now: core::time::Duration,
         path: &NeighborStats,
-        others: impl Iterator<Item = &'a NeighborStats>,
+        others: impl Iterator<Item = &'a NeighborStats> + Clone,
         seed_ms: u32,
-    ) -> (bool, u8, bool, bool, u8, u8) {
+    ) -> (bool, u8, bool, bool, bool, u8, u8) {
         let now_ms = Millis::from_duration(now);
         let gets_data = self.no_data == 0
             || (!self.sends_no_data_to(path.neighbor_ident)
                 && !Self::path_silent(now_ms, path, seed_ms));
         let alive = !self.keepalive_missed(now, path.neighbor_ident);
+        let straight = !Self::looped(path);
+        let no_loop = straight || others.clone().any(|p| self.refused(p.neighbor_ident));
         let on_time = !self.path_late(now_ms, path, others, seed_ms);
         let tier = if self.refused(path.neighbor_ident) {
             u8::from(alive)
-        } else if alive && on_time && !Self::offered_as_last_resort(path.last_tq, path.last_ttl) {
+        } else if alive
+            && no_loop
+            && on_time
+            && !Self::offered_as_last_resort(path.last_tq, path.last_ttl)
+        {
             2
         } else {
             0
         };
         let tq = self.effective_tq(now, path);
         let ttl = if tq == 0 { path.last_ttl } else { 0 };
-        (gets_data, tier, alive, on_time, tq, ttl)
+        (gets_data, tier, alive, straight, on_time, tq, ttl)
     }
 
     /// Whether some node on the path that a copy with `tq` and `ttl` describes
@@ -479,6 +495,45 @@ impl<
                             || !self.refused(q.neighbor_ident)
                             || !self.heard_within(now, path.neighbor_ident, late_ms)))
             })
+    }
+
+    /// Whether a packet this node sent along `path` came back to it since the
+    /// last OGM there ([`note_loop`](Self::note_loop)). No OGM leaves a path
+    /// like this, because a relay sends none with a TTL of 0.
+    fn looped(path: &NeighborStats) -> bool {
+        path.last_tq == 0 && path.last_ttl == 0
+    }
+
+    /// Note that a packet for `destination` came back after this node sent it
+    /// to `via` at `sent`, so what `via` last offered is no longer true. The
+    /// path ranks below every other until its next OGM, and is still used if it
+    /// is all there is.
+    ///
+    /// `false` if `via` has sent an OGM since: the packet says nothing about
+    /// what that one offers, and the path is left alone.
+    fn note_loop(
+        &mut self,
+        now: core::time::Duration,
+        destination: Mac,
+        via: Mac,
+        sent: Millis,
+    ) -> bool {
+        self.loops_met = self.loops_met.saturating_add(1);
+        trace!(?destination, ?via, "a relayed packet came back");
+        if let Some(path) = self
+            .originator_table
+            .get_mut(&destination)
+            .and_then(|record| record.paths.iter_mut().find(|p| p.neighbor_ident == via))
+        {
+            let now_ms = Millis::from_duration(now);
+            if now_ms.elapsed_since(path.last_heard) < now_ms.elapsed_since(sent) {
+                return false;
+            }
+            path.last_tq = 0;
+            path.last_ttl = 0;
+        }
+        self.refresh_selection(now, destination);
+        true
     }
 
     /// Whether `neighbor` has brought an OGM, of any originator, in the last
@@ -2992,6 +3047,9 @@ impl<
     /// exhausted, no live route to the destination is known, or the packet is
     /// shorter than `header_len`, the size of its own type's header.
     ///
+    /// A packet that comes back is sent on by another path once
+    /// ([`RelayLog`]).
+    ///
     /// One body for all of them, because they share the fields a relay reads
     /// ([`BatmanUnicastPacket`]'s, pinned in `wire.rs`) and a copy per type is
     /// flash on every board.
@@ -3024,10 +3082,38 @@ impl<
             return RoutingAction::Consumed; // Drop packet, expired
         }
 
-        // Rule 3: We are an intermediate relay node. Look up the next live hop
+        // Rule 3: A packet we have relayed before went round a loop. Send it by
+        // another path once, and drop it if that brings it back too.
+        let packet = RelayLog::name(&frame.payload);
+        let came_back_from = match self.relay_log.pass(packet, unicast_hdr.ttl) {
+            Pass::First => None,
+            Pass::Returned { via, sent } => self.note_loop(now, dst, via, sent).then_some(via),
+            Pass::ReturnedAgain => {
+                trace_drop("unicast came round a loop twice");
+                return RoutingAction::Consumed;
+            }
+        };
+
+        // Rule 4: We are an intermediate relay node. Look up the next live hop
         // for the final destination (stale hops are skipped, and so is the
         // neighbour that handed us the packet).
         if let Some(next) = self.relay_next_hop(now, dst, frame.src) {
+            if Some(next) == came_back_from {
+                trace_drop("unicast came round a loop, no other path");
+                return RoutingAction::Consumed;
+            }
+            // The destination keeps what it is handed, so no loop runs through
+            // it. Remembering the packet would only let a copy of it, repeated
+            // or forged, take a direct link out of use.
+            if next != dst {
+                self.relay_log.note(
+                    packet,
+                    unicast_hdr.ttl,
+                    next,
+                    Millis::from_duration(now),
+                    came_back_from.is_some(),
+                );
+            }
             // Re-write the mutable scratchpad/response buffer with the updated
             // header and preserve the inner application payload after the header.
             let mut updated_hdr = unicast_hdr;
