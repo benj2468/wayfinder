@@ -649,7 +649,7 @@ Two rules keep the Rust and Python sides honest, both enforced by
    routing quietly degrades. `export.metadata()` carries the schema version
    and column names for the loader to check.
 
-Worth being clear-eyed: this model is eleven inputs and four outputs, and runs
+Worth being clear-eyed: this model is thirteen inputs and four outputs, and runs
 in microseconds on a CPU. The GPU earns its place in **training** — scenario
 sweeps over millions of rows — and in leaving headroom for a richer context
 later. It is not needed to make this forward pass fast, and the pitch should
@@ -677,7 +677,8 @@ of warmup; trained on seeds 100–179 (20 epochs, torch seed 0), held out
 180–219. "Misled" is the share of moved rows on which the policy took the
 poisoned slot. Each gap is the **mean**, over moved rows, of the poisoned
 slot's feature minus the oracle slot's, for every one of the six candidate
-features (`schema.CANDIDATE_FEATURES`). Labels at schema version 5: `−ln p`
+features schema version 5 had (version 6's two delivery columns are constant
+on these fields, which carry no traffic). Labels at schema version 5: `−ln p`
 over each link's long-run delivery, along paths some router holds. Measured
 on `main` at 5fdb215, so the router includes #500's late-path ranking, #502's
 echo ratio and #509's wait before answering an OGM; the version-3 table this
@@ -941,6 +942,18 @@ relay blamed, by the model:
 | `reports, corrected` (a late report may correct a timeout) | 91 / 93 / 31% | 92 / 79 / 13% | 84 / 98 / 63% | 79 / 91 / 47% | 5%, 16% |
 | `reports, running count` (each report also carries a total received) | 89 / 89 / 24% | 90 / 82 / 8% | 91 / 95 / 42% | 82 / 91 / 32% | 1%, 14% |
 
+These tables predate two changes: routing changes merged on 2026-12-22 and 23,
+and design 46's timeout going from two report periods to four (wf-qn7w), which
+only the `reports` row uses. In a rerun with both on 2026-12-23, `counts` still
+blames far fewer honest relays than `reports`. The comparison between the three
+`reports` rows below is from the older run, and no longer holds on sharp fields.
+As ranked first / caught / honest relay blamed:
+
+| evidence | sharp, selective | sharp, grayhole | default, selective | default, grayhole | alarm on honest twins |
+|---|---|---|---|---|---|
+| `counts` | 100 / 100 / 2% | 98 / 93 / 10% | 98 / 95 / 9% | 100 / 92 / 3% | 5%, 7% |
+| `reports` | 98 / 98 / 34% | 90 / 88 / 26% | 86 / 93 / 43% | 73 / 84 / 49% | 4%, 7% |
+
 - **A grayhole can be found.** It is the insider that "looks like a bad
   radio", and raw loss catches 4 of the 73. The model catches 65.
 - **Ask both ends.** Under `reports` a lost delivery report reads as lost
@@ -1003,6 +1016,73 @@ What this does not cover:
   Under `counts` raw loss catches 25% and 0%. The ranking holds up better than
   the alarm: honest meshes now score higher, so the threshold has to be
   higher too.
+
+### What the delivery reports add
+
+Schema version 6 gives the model two columns that do not come from adverts:
+`delivery`, the share of this node's own data for the destination that arrived
+through a candidate, and `delivery_judged`, how many frames that rests on.
+Both are read from the router's own ledger (design 46). `delivery_baseline.py`
+measures what they add.
+
+```bash
+uv run python -m wayfinder_ml.delivery_baseline --jobs 3 --seeds 300 --train-seeds 200
+uv run python -m wayfinder_ml.delivery_baseline --jobs 3 --seeds 300 --train-seeds 200 \
+    --first-seed 1000 --train-seed 1
+```
+
+Conditions: `draw_field`'s fields on an open mesh, one central insider from
+20 s, 4 to 12 streams of 2 to 5 packets a second drawn across it from 10 s,
+every radio tracking its data, sampled every 1 s from 15 to 80 s. Each run
+trains on 200 fields and holds out 100. Only rows whose router has a delivery
+ratio for some candidate are used, about 450 a field. "Rule" is `argmax(tq)`
+with the TQ of a hop scaled by its ratio once 16 frames are judged and under
+half arrived. "Delivers" is the oracle's price of the picked path, averaged
+per field. Intervals are 95%, over fields. First run / second run:
+
+| insider | held out | `argmax(tq)` delivers | rule | model, adverts only | model, with delivery | delivery columns add |
+|---|---|---|---|---|---|---|
+| selective forwarding | 25 / 23 | 66.9 / 60.5% | 77.5 / 73.1% | 71.3 / 69.8% | 79.2 / 78.6% | +7.9 [+4.6, +11.9] / +8.8 [+5.6, +12.1] |
+| grayhole | 22 / 18 | 74.9 / 76.1% | 77.0 / 77.1% | 77.9 / 78.5% | 80.3 / 80.9% | +2.4 [+0.7, +5.2] / +2.4 [+1.1, +3.9] |
+| blackhole | 24 / 30 | 80.5 / 82.6% | 80.4 / 82.5% | 83.9 / 85.8% | 83.8 / 85.8% | −0.0 [−0.2, +0.1] / −0.0 [−0.1, +0.1] |
+| delaying | 29 / 29 | 83.3 / 81.9% | 83.2 / 81.8% | 86.3 / 85.7% | 86.2 / 85.7% | −0.0 [−0.1, +0.0] / −0.1 [−0.1, −0.0] |
+| all | 100 / 100 | 76.7 / 76.2% | 79.7 / 79.2% | 80.1 / 80.8% | 82.6 / 83.2% | +2.5 [+1.4, +3.8] / +2.4 [+1.5, +3.6] |
+
+- **The columns carry the signal the adverts lack.** On the rows a selective
+  forwarder moved, the model is misled on 37.9% and 33.6% with them, against
+  70.4% and 66.0% without. For a blackhole, whose adverts stop too, and
+  for a delaying insider, which drops nothing, they add nothing and cost at
+  most 0.1 points.
+- **With the columns, the model is still misled more often than today's
+  router.** On the rows an insider moved, first run / second run:
+
+  | insider | `argmax(tq)` misled | model, with delivery, misled | `argmax(tq)` right | model, with delivery, right |
+  |---|---|---|---|---|
+  | selective forwarding | 33.6 / 29.9% | 37.8 / 33.4% | 32.1 / 21.1% | 37.2 / 38.9% |
+  | grayhole | 30.7 / 17.6% | 59.9 / 48.9% | 31.9 / 44.2% | 25.1 / 28.4% |
+  | blackhole | 34.7 / 50.2% | 56.8 / 71.8% | 20.2 / 25.4% | 33.3 / 17.2% |
+  | all | 32.5 / 25.7% | 47.6 / 41.2% | 31.5 / 30.7% | 32.1 / 33.7% |
+
+  A delaying insider moved no rows. For a grayhole the model is also right
+  less often than `argmax(tq)` in both runs, and for a blackhole in the second.
+  It still scores higher on "delivers" because about 89% of all rows are ones
+  no attack moved, and there it is right on 69.5 / 69.1% against 30.2 / 25.8%.
+- **The model is still misled more often than the rule** (13.6% and 10.6% for a
+  selective forwarder). It comes out ahead over all fields, by 2.9 and 4.1
+  points, because it picks better on the rows no attack touched. Against
+  selective forwarding alone its lead over the rule is +1.7 [−0.8, +4.1] and
+  +5.5 [+3.2, +8.2], so the first run does not show one.
+- **This is not yet a reason to steer by it.** The score assumes every later
+  hop routes as the oracle would, and an offline gain of the earlier model did
+  not survive in a running mesh ("Steering a live mesh", above). The
+  rows also come from routers that kept using the insider. A router that
+  leaves it stops collecting evidence, and its ratio recovers with a 60 s
+  half-life, so it may go back. wf-pwgl is the live check.
+- **Only a source has this signal.** A relay forwarding someone else's data has
+  no ratio for it, and neither does a path the source has not used. On a mesh
+  that tracks nothing both columns are constant, which includes everything
+  `wayfinder-ml generate` writes today: no scenario builder it loads turns
+  tracking on.
 
 ## Status
 

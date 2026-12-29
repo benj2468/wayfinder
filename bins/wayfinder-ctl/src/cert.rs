@@ -9,6 +9,7 @@
 //! carries: to `csr install`, or to a `wayfinder-tap` config the operator
 //! themselves points at them.
 
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -45,7 +46,7 @@ pub enum CertCommand {
     /// node that mints its own identity is enrolled through `csr request`
     /// instead, and never needs this.
     Keygen {
-        /// Where to write the 32-byte seed.
+        /// Where to write the 32-byte seed. Refused if the file exists.
         #[arg(long)]
         out_seed: Option<PathBuf>,
     },
@@ -62,7 +63,8 @@ pub enum CertCommand {
         /// Generate a fresh root seed instead of reading one.
         #[arg(long, requires = "out_seed")]
         generate: bool,
-        /// Where to write a generated root seed (with `--generate`).
+        /// Where to write a generated root seed (with `--generate`). Refused if
+        /// the file exists.
         #[arg(long)]
         out_seed: Option<PathBuf>,
         /// Where to write the trust anchor.
@@ -666,14 +668,36 @@ pub(crate) fn read_seed(path: &Path) -> anyhow::Result<[u8; 32]> {
         .map_err(|_| anyhow::anyhow!("seed {} must be exactly 32 bytes", path.display()))
 }
 
-/// Write secret key material with owner-only permissions where supported.
+/// Write secret key material to a new file, readable only by its owner where
+/// supported.
+///
+/// Refuses to replace a file that is already there. What it writes is generated
+/// on the spot and exists nowhere else, so what it would replace may be the only
+/// copy too: overwriting a mesh's root seed orphans every certificate it issued.
 pub(crate) fn write_secret(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    std::fs::write(path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // At creation rather than afterwards, so the secret is never on disk under
+    // the umask's wider mode.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("setting permissions on {}", path.display()))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => bail!(
+            "{} already exists, and replacing a key cannot be undone: \
+             move it away first, or name another file",
+            path.display()
+        ),
+        Err(e) => return Err(e).with_context(|| format!("writing {}", path.display())),
+    };
+    if let Err(e) = file.write_all(bytes) {
+        // Ours, and holding part of a key at most: left behind, it would only
+        // stop the retry.
+        let _ = std::fs::remove_file(path);
+        return Err(e).with_context(|| format!("writing {}", path.display()));
     }
     Ok(())
 }
@@ -693,7 +717,6 @@ pub(crate) fn parse_u32(s: &str) -> Result<u32, std::num::ParseIntError> {
 
 #[cfg(test)]
 mod tests {
-    use beans_rs::known_bug;
 
     use super::*;
 
@@ -1207,7 +1230,6 @@ mod tests {
 
     /// Running `cert init-ca --generate` again must not replace the mesh's root
     /// key: without a backup, every certificate it issued is then orphaned.
-    #[known_bug("wf-86oj", expected = "the root seed was replaced")]
     #[test]
     fn init_ca_generate_keeps_an_existing_root_seed() {
         let dir = tempfile::tempdir().unwrap();
@@ -1225,8 +1247,20 @@ mod tests {
         assert!(again.is_err(), "and the operator is told why");
     }
 
+    /// A seed file is its owner's alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_written_seed_is_readable_only_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let seed = dir.path().join("identity.seed");
+        keygen(&Some(seed.clone())).unwrap();
+        let mode = std::fs::metadata(&seed).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     /// The same for a node's identity seed.
-    #[known_bug("wf-86oj", expected = "the identity seed was replaced")]
     #[test]
     fn keygen_keeps_an_existing_identity_seed() {
         let dir = tempfile::tempdir().unwrap();

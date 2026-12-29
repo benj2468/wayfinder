@@ -65,6 +65,13 @@ grid, team → HQ at 10 pkt/s, the relay carrying it captured at t = 40 s, seeds
 | selective forwarding | 0.000 / 0.000 / 0.384 | 157.4 → 156.9 |
 | blackhole (silent) | 0.958 / 0.914 / 0.973 | 157.4 → 156.7 |
 
+(Measured again on 2026-12-25, on `main` at `d24e56e` over four OGM schedules:
+the selective forwarder now lets a median of 0.447 through. Since #514 the
+team's route alternates between two relays, honest or not, so the captured one
+is handed about half the packets. It still takes everything it is handed.
+wf-dt0k has the cause and why it is left alone; `selective_forwarding.py` has
+the table.)
+
 The blackhole is routed around in 1.3–5.0 s, so on every seed an honest
 detour exists. The selective forwarder keeps the route at the same TQ until
 the run ends. The red-team battery records this as a GAP (#290, design 09
@@ -662,13 +669,16 @@ The source judges each seqno once, at the first of:
 1. **A report with a valid tag that covers it**: received if its bit is set,
    lost if not.
 2. **Its group's timeout**: still unjudged `timeout` after the *last* send into
-   its group of 8, `timeout = 2 × period + 1 s` with `period` computed as in
+   its group of 8, `timeout = 4 × period + 1 s` with `period` computed as in
    §3.3 from the row's own `gap_ms`. Lost. Timing a group from its last frame
    errs late, never early: no frame is past its deadline before a report could
    have covered it, at any rate. The report's worst case is one period after
    the frame arrives plus the trip back; the second period absorbs a
    destination whose inter-arrival gap runs up to twice the source's
-   inter-send gap (loss up to 50%), and the 1 s covers the trip.
+   inter-send gap (loss up to 50%), and the 1 s covers the trip. The other two
+   absorb reports that are themselves lost: with two periods, as this rule
+   first had, losing two in a row on a flow that delivered everything read as a
+   dropper (wf-qn7w, measured in §3.5).
 3. **Leaving the ring**: when `seqno + 64` is sent and `seqno` is still
    unjudged. Lost. A report's bitmap covers 64 seqnos, so nothing older could
    be covered anyway. It bounds an honest flow: verdicts stay correct while
@@ -702,9 +712,10 @@ verdict.
 
 **How long detection takes.** About `timeout` + one group's span + one more
 window, because the EWMA needs a second bad window to fall from 1.0 below 0.5.
-At 10 pkt/s that is 5 + 0.7 + 0.8 = 6.5 s, which is what §3.5 measures. At
-1 pkt/s it is 9 + 7 + 8 ≈ 24 s; at one frame per 20 s, 161 + 140 + 160 s,
-about 8 min.
+At 1 pkt/s that is 17 + 7 + 8 = 32 s; at one frame per 20 s, 321 + 140 + 160 s,
+about 10 min. Above about 7 pkt/s a frame leaves the ring (rule 3) before its
+timeout, so at 10 pkt/s two windows take 6.4 + 1.6 = 8 s. A dropper that lets
+some frames through is often caught sooner, by reports that deny the rest.
 
 ### 3.5 What the sim reference says
 
@@ -712,14 +723,14 @@ about 8 min.
 per-packet traces (`Flow.sent`, `Flow.hops` for each packet's first hop,
 `Flow.received`), and `sim/scenarios/delivery_reports.py` produces every
 number below (`uv run --group sim python sim/scenarios/delivery_reports.py`,
-about 2.5 min). It is deterministic per seed, and `sim/tests/test_delivery.py`
+about 6 min). It is deterministic per seed, and `sim/tests/test_delivery.py`
 pins its rules. It assumes a lossless report path with a 0.2 s trip. A lost
 report can only turn a verdict into "lost", so *detection* would be no
-slower. The honest-field result below (one alarm on the 23 fields that delivered
-≥ 90%) is the one that leans on the assumption: a lossy or adversarial return
-path would lower those ratios, and §4.2's report-path insider lowers them on
-purpose. Any later ranking proposal's sweep (§3.6) must carry reports over
-the simulated reverse route.
+slower. The honest-field result is the one that leans on the assumption, so the
+script also reads the real router on the same fields, whose reports cross the
+same lossy links as the data. An adversarial return path would lower those
+ratios, and §4.2's report-path insider lowers them on purpose. Any later ranking
+proposal's sweep (§3.6) must carry reports over the simulated reverse route.
 
 **The simulator's insider only drops.** It does not forward header-only or
 junk frames and does not replay reports, so these numbers say nothing about
@@ -740,6 +751,13 @@ battery.
   and the alarm rose on 6 fields. Of the 23 fields that delivered ≥ 90%
   overall, one had a low window and was alarmed (seed 30, 91% delivered). The
   other five alarmed fields delivered 48–82%: real loss.
+- **The same honest fields, the router's own ledger**, its reports as lossy as
+  its data (about 80% arrive). The alarm rose on 4 of the 39 fields, which
+  delivered 23–75%, and on none of the 26 that delivered ≥ 90%. With
+  the first version's timeout of two periods it rose on 9, and on 3 of the 26,
+  one of which delivered 98%. Given the reports that really arrived, the
+  reference and the router agree within 0.01 on every first hop. Tracking adds
+  the reports to the air, so these are not the same runs packet for packet.
 
 These numbers were measured on 2026-12-23, with the reference starting at 1.0
 as §3.4 says (wf-mcj9). The first version of this section had 16 alarmed fields.
@@ -791,8 +809,17 @@ not rediscovered:
   the reroute and mobility sweeps, reports carried over the reverse route):
   delivery and reroute time with and without the factor, how long a
   report-path dropper on an asymmetric topology holds a flow it was not
-  carrying, how often the factor moves a route on accidental loss (§3.5: 6
-  of 39 honest fields alarm), and the still-field loop share (#294).
+  carrying, how often the factor moves a route on accidental loss (§3.5: the
+  router alarms on 4 of 39 honest fields), and the still-field loop share (#294).
+
+**Measured since, on captured relays** (`sim/scenarios/delivery_rank_shadow.py`,
+seeds 0-19 on two OGM schedules, signed fields). Ranking by TQ times the ratio
+costs honest fields about 1.6 points of delivery. Applying the ratio only to a
+hop the §5 alarm would name costs them nothing measurable: with the four busiest
+relays dropping data, a prototype router delivers 46% instead of 35%. The
+report-path dropper above, which drops reports and carries data, is not measured
+yet, nor are the reroute and mobility sweeps and the loop share. wf-6u6g carries
+the numbers and asks for the proposal.
 
 ### 3.7 Who handles which packet type
 
@@ -1318,8 +1345,8 @@ same verdicts.
   tracked links shows); and
   whether this node is tracking its own traffic at all (`boot_epoch` present,
   seqnos not exhausted).
-  This is `GetDeliveryStatus`, read by `wayfinderctl delivery`, the TUI's
-  Metrics tab and the Prometheus exporter. It gives the node's own boot epoch
+  This is `GetDeliveryStatus`, read by `wayfinderctl delivery`, the TUI's and
+  the web dashboard's Metrics tabs, and the Prometheus exporter. It gives the node's own boot epoch
   rather than a yes or no, so that a reader can pair the counts of both ends of
   a flow.
 - `trace!` on each report sent or received (metadata only, per the logging
@@ -1357,7 +1384,7 @@ None of this needs a Rust change from the ml lane (1 and 2 are built, wf-mcj9):
    -> list[(dest, neighbour, ratio, judged)]`, with `ratio` 0..1, or `None`
    before the first window. A simulated node tracks with
    `Node(track_data=True)`.
-3. **Features (`ml/src/.../schema.py`, schema v3).** Two per-candidate columns,
+3. **Features (`ml/src/.../schema.py`, schema v6; built).** Two per-candidate columns,
    `delivery` (ratio, 1.0 if unknown) and `delivery_judged`
    (log-scaled count). The oracle already labels around an insider
    (`oracle.withhold`), so roadmap 2.2's retrain needs no label change.
@@ -1626,7 +1653,8 @@ Keeping it out of A is what keeps A's out-of-lane edits behaviour-free. C, D and
    leaving the out-of-lane crates unbuilt until a lane owns them, leaves the
    design unbuildable: not even A compiles without driver-core.
 5. **Constants.** `REPORT_EVERY_FRAMES` 16; report period
-   `clamp(4 × gap, 2 s, 120 s)`; `timeout = 2 × period + 1 s`; groups of 8,
+   `clamp(4 × gap, 2 s, 120 s)`; `timeout = 4 × period + 1 s` (2 when this was
+   accepted; raised by wf-qn7w); groups of 8,
    timed from their last send; ring 64; `MIN_JUDGED` 8; `RATIO_HALF_LIFE_MS`
    60,000; alarm below 0.5 with 16 judged, clear above 0.7; receiver rows
    released after 120 s without an advance; data tag 8 bytes, report tag 16,

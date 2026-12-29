@@ -45,29 +45,27 @@ least `CONNECTED_DELIVERY` noiseless delivery. A route across d hops needs
 at least d advert relays, and each relay waits for its own Trickle interval,
 so first full coverage is expected to grow with depth and with `i_min`.
 
-What drawing the jitter moved is in `sim/README.sim.md`, "A seed does not pick
-the OGM schedule unless asked".
+What drawing the jitter moved is in `sim/README.sim.md`, "A seed picks
+the OGM schedule too".
 
 Run: `uv run --group sim python sim/scenarios/convergence_sweep.py [--seeds N]
-[--mac-offset N] [--export DIR]`
+[--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
+import functools
 import itertools
 import math
 import statistics
 from collections.abc import Iterable, Sequence
-from pathlib import Path
 
 import wayfinder_py as wf
-from wayfinder_sim.node import Node
 from wayfinder_sim.randomise import FieldDraw, FieldRanges, draw_field
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import MacSeed
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
-from wayfinder_sim.topology import shared_lan
+from wayfinder_sim.sweep import arguments, run_over
 
 RANGES = FieldRanges(mobile_fraction=(0.0, 0.0))
 """`FieldRanges`' defaults with nothing moving. Cold-start convergence is a
@@ -147,21 +145,12 @@ def run_field(
     trickle_ms: tuple[int, int],
     *,
     end_s: float = END_S,
-    mac_seed: int | None = None,
+    mac_seed: MacSeed = None,
 ) -> Convergence:
     """Power on `draw` with every radio on `trickle_ms`, run to `end_s` with
     no traffic, and time its route coverage. `mac_seed` draws the radios' OGM
     schedule (`Simulation`'s parameter of that name)."""
-    nodes = [
-        Node(n, mobility=m, trickle=trickle_ms)
-        for n, m in zip(draw.names, draw.mobilities)
-    ]
-    sim = Simulation(
-        nodes,
-        shared_lan(list(draw.names), draw.radio),
-        seed=draw.seed,
-        mac_seed=mac_seed,
-    )
+    sim = draw.build_simulation(trickle_ms=trickle_ms, mac_seed=mac_seed)
     pairs = list(itertools.permutations(draw.names, 2))
     sim.record(
         "coverage",
@@ -248,30 +237,34 @@ def summarise(
     ]
 
 
+def _run_seed(
+    seed: int, schedules: Sequence[tuple[int, int]], end_s: float, mac_offset: int
+) -> list[Convergence] | None:
+    try:
+        draw = draw_field(seed, RANGES)
+    except ValueError:
+        return None
+    return [
+        run_field(draw, t, end_s=end_s, mac_seed=seed + mac_offset) for t in schedules
+    ]
+
+
 def run_sweep(
     seeds: Iterable[int] = SEEDS,
     schedules: Sequence[tuple[int, int]] = SCHEDULES_MS,
     *,
     end_s: float = END_S,
     mac_offset: int = 0,
+    jobs: int = 1,
 ) -> tuple[list[Convergence], list[int]]:
     """Every seed under every schedule, each seed on OGM jitter of its own
     (`mac_seed = seed + mac_offset`): another `mac_offset` is another draw of
     the jitter over the same fields. Returns the runs and the seeds whose
     field could not be drawn (`draw_field` found no connected placement)."""
-    runs: list[Convergence] = []
-    skipped: list[int] = []
-    for seed in seeds:
-        try:
-            draw = draw_field(seed, RANGES)
-        except ValueError:
-            skipped.append(seed)
-            continue
-        runs.extend(
-            run_field(draw, t, end_s=end_s, mac_seed=seed + mac_offset)
-            for t in schedules
-        )
-    return runs, skipped
+    run = functools.partial(
+        _run_seed, schedules=schedules, end_s=end_s, mac_offset=mac_offset
+    )
+    return run_over(run, seeds, jobs=jobs)
 
 
 def _label(trickle_ms: tuple[int, int]) -> str:
@@ -457,21 +450,12 @@ def showcase(runs: Sequence[Convergence], *, seeds: int) -> Showcase:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
-    parser.add_argument(
-        "--mac-offset",
-        type=int,
-        default=0,
-        help="draw every seed's OGM jitter from seed + this, over the same fields",
-    )
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
-    args = parser.parse_args(argv)
+    args = arguments(__doc__, seeds=len(SEEDS)).parse_args(argv)
     wf.init_tracing()
 
-    runs, skipped = run_sweep(seeds=range(args.seeds), mac_offset=args.mac_offset)
+    runs, skipped = run_sweep(
+        seeds=range(args.seeds), mac_offset=args.mac_offset, jobs=args.jobs
+    )
     print_summary(runs, skipped)
     for r in runs:
         print(

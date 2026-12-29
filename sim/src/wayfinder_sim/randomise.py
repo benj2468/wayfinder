@@ -76,8 +76,9 @@ from .channel import FreeSpacePathLoss
 from .fading import Faded, Fading
 from .insider import Insider
 from .mobility import Mobility, Static, Vec3, Waypoints
-from .node import Node
-from .scenario import Simulation
+from .node import DEFAULT_TRICKLE, Node
+from .scenario import MacSeed, Simulation
+from .security import Credential, Mesh
 from .topology import shared_lan
 
 ANTENNA_HEIGHT_M = 2.0
@@ -407,27 +408,46 @@ class FieldDraw:
     def build_simulation(
         self,
         *,
+        trickle_ms: tuple[int, int] = DEFAULT_TRICKLE,
         keepalive_ms: int | None = None,
         delivery_seed: int | str | None = None,
+        mac_seed: MacSeed = None,
+        track_data: bool = False,
+        mesh: Mesh | None = None,
     ) -> Simulation:
         """A fresh `Simulation` of this field, seeded with the draw's seed,
         with each insider's misbehaviour and each stream already scheduled
         (the streams' `Flow`s are `Simulation.flows`, in `streams` order).
         Every radio sits
-        on one uncontended shared segment. `keepalive_ms` gives every radio
+        on one uncontended shared segment. `trickle_ms` is every radio's
+        `(i_min, i_max)` OGM schedule (`Node.trickle`). `keepalive_ms` gives every radio
         that keep-alive heartbeat (`Node.tx_keepalive_interval_ms`); the
-        default sends none. `delivery_seed` re-rolls only the channel's
+        default sends none. `track_data` has every radio track whether its own
+        traffic arrives (`Node.track_data`). `delivery_seed` re-rolls only the channel's
         per-frame draws (`Simulation`'s parameter of that name); left unset
-        they come from the draw's seed."""
+        they come from the draw's seed. `mac_seed` draws the radios' OGM
+        jitter (likewise `Simulation`'s); left unset, that too comes from the
+        draw's seed. `mesh` signs the field: every radio, a captured one
+        included, is enrolled in it. A signed radio's MAC comes from its key,
+        so then the mesh's root draws the jitter and `mac_seed` does nothing."""
         nodes = [
-            Node(n, mobility=m, tx_keepalive_interval_ms=keepalive_ms)
+            Node(
+                n,
+                mobility=m,
+                trickle=trickle_ms,
+                tx_keepalive_interval_ms=keepalive_ms,
+                track_data=track_data,
+                credential=Credential() if mesh else None,
+            )
             for n, m in zip(self.names, self.mobilities)
         ]
         sim = Simulation(
             nodes,
             shared_lan(list(self.names), self.radio),
             seed=self.seed,
+            mesh=mesh,
             delivery_seed=delivery_seed,
+            mac_seed=mac_seed,
         )
         for i in self.insiders:
             sim.misbehave(i.node, i.insider, at_s=i.at_s)

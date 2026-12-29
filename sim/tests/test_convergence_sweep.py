@@ -34,6 +34,7 @@ from convergence_sweep import (
 from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.randomise import FieldDraw, draw_field
+from wayfinder_sim.scenario import FIXED_MACS
 from wayfinder_sim.showcase import showcase_dict
 
 
@@ -136,7 +137,7 @@ def test_the_same_seed_and_schedule_measure_the_same():
 
 def test_run_field_passes_its_mac_seed_to_the_routers_schedule():
     draw = draw_field(1, RANGES)
-    fixed = run_field(draw, (200, 2000), end_s=10.0)
+    fixed = run_field(draw, (200, 2000), end_s=10.0, mac_seed=FIXED_MACS)
     drawn = [
         run_field(draw, (200, 2000), end_s=10.0, mac_seed=m) for m in (1, 1001, 5001)
     ]

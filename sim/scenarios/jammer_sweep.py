@@ -35,21 +35,25 @@ stand-off reach: the farthest of `STANDOFFS_M` at which the jammer still
 denied half the traffic (`reach_m`).
 
 **Results.** Seeds 0-19 of `RANGES`, at `POWERS_DBM` (5 and 20 dBm; the
-field's radios transmit 14 to 18 dBm). No placement tried did worse than
-beside the gateway, on any field at either power: it kept at most 0.25% of
-the traffic. At 20 dBm many other spots tie it, so "worst" there means
+field's radios transmit 14 to 18 dBm), on each of three draws of the OGM
+schedule (`--mac-offset` 0, 1000, 5000). A range is over the three draws. The
+grid was run on the first only: on all three the gateway placement kept under
+`TIE` of the traffic, so no other could have been worse by more. No placement
+tried did worse than beside the gateway, on any field at either power: it kept
+at most 1% of the traffic. At 20 dBm many other spots tie it, so "worst" there means
 "no better". The busiest relay towards the gateway carried a median 43% of
-the field's flows. A 5 dBm jammer beside it kept a median 46% (under half on
-11 of 20 fields): roughly the flows that never crossed the relay, and on
+the field's flows. A 5 dBm jammer beside it kept a median 52-62% (under half on
+8 to 10 of 20 fields): roughly the flows that never crossed the relay, and on
 several fields less, because the jammer also deafens the relay's
-neighbours. Only on 6 of 20 did clearly more survive than missed the relay
+neighbours. Only on 6 to 9 of 20 did clearly more survive than missed the relay
 (`relay_rerouted`), so the mesh routing around the relay is the exception
 here, not the rule. A 20 dBm one kept a median 0% from the same spot and
 under half on all 20. The stand-offs show what power buys: reach. A 5 dBm
-jammer 100 m off the gateway halved traffic on 17 of 20 fields, at 200 m on
+jammer 100 m off the gateway halved traffic on 15 or 16 of 20 fields, at 200 m on
 4 and at 400 m on none. A 20 dBm one did so at 400 m on all 20 and at 800 m
-on 17. Median kept by stand-off (0, 100, 200, 400, 800 m): 5 dBm 0.00, 0.19,
-0.76, 0.99, 1.00; 20 dBm 0.00, 0.00, 0.00, 0.02, 0.27. With no jammer at all
+on 16 or 17. Median kept by stand-off on the second and third draws (0, 100,
+200, 400, 800 m): 5 dBm 0.00, 0.20-0.39, 0.88-0.90, 1.00-1.01, 0.99-1.01;
+20 dBm 0.00, 0.00, 0.00, 0.02-0.03, 0.30. With no jammer at all
 `kept` stays within about 8% of 1, far from these numbers. So on a
 single-gateway mesh what decides the damage is how close to the gateway a
 jammer gets: the busiest relay costs a weak jammer about half the traffic,
@@ -57,17 +61,16 @@ the gateway costs it all of it. A second gateway is the defence this points at;
 the sweep does not model one.
 
 Run: `uv run --group sim python sim/scenarios/jammer_sweep.py [--seeds N]
-[--export DIR]`
+[--mac-offset N] [--jobs N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
+import functools
 import math
 import statistics
 from collections.abc import Sequence
-from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim.interference import Jammer
@@ -79,7 +82,9 @@ from wayfinder_sim.randomise import (
     draw_field,
     relay_load,
 )
+from wayfinder_sim.scenario import MacSeed
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+from wayfinder_sim.sweep import arguments, run_over
 
 RANGES = FieldRanges(
     tx_power_dbm=(14.0, 18.0),
@@ -288,12 +293,17 @@ def placements(draw: FieldDraw) -> list[Placement]:
 
 
 def run_placement(
-    draw: FieldDraw, placement: Placement | None, power_dbm: float
+    draw: FieldDraw,
+    placement: Placement | None,
+    power_dbm: float,
+    *,
+    mac_seed: MacSeed = None,
 ) -> JamRun:
     """Stream every radio to the gateway on a fresh run of `draw`, switch a
     jammer on at `placement` (none if `None`), and measure delivery before
-    and during."""
-    sim = draw.build_simulation()
+    and during. `mac_seed` draws the run's OGM schedule
+    (`FieldDraw.build_simulation`)."""
+    sim = draw.build_simulation(mac_seed=mac_seed)
     flows = [
         sim.stream(
             n,
@@ -335,22 +345,35 @@ def run_placement(
     )
 
 
-def run_field(draw: FieldDraw, power_dbm: float) -> FieldResult:
-    """Every placement on `draw` at `power_dbm`."""
+def run_field(
+    draw: FieldDraw, power_dbm: float, *, mac_seed: MacSeed = None
+) -> FieldResult:
+    """Every placement on `draw` at `power_dbm`, all on the OGM schedule
+    `mac_seed` draws."""
     return FieldResult(
         seed=draw.seed,
         power_dbm=power_dbm,
-        runs=tuple(run_placement(draw, p, power_dbm) for p in placements(draw)),
+        runs=tuple(
+            run_placement(draw, p, power_dbm, mac_seed=mac_seed)
+            for p in placements(draw)
+        ),
     )
 
 
-def run_sweep(seeds: Sequence[int] = SEEDS) -> list[FieldResult]:
-    """Every field of `seeds` at every power of `POWERS_DBM`."""
-    out = []
-    for seed in seeds:
-        draw = draw_field(seed, RANGES)
-        out += [run_field(draw, p) for p in POWERS_DBM]
-    return out
+def _run_seed(seed: int, mac_offset: int) -> list[FieldResult]:
+    draw = draw_field(seed, RANGES)
+    return [run_field(draw, p, mac_seed=seed + mac_offset) for p in POWERS_DBM]
+
+
+def run_sweep(
+    seeds: Sequence[int] = SEEDS, *, mac_offset: int = 0, jobs: int = 1
+) -> list[FieldResult]:
+    """Every field of `seeds` at every power of `POWERS_DBM`, each on an OGM
+    schedule of its own (`mac_seed = seed + mac_offset`)."""
+    results, _ = run_over(
+        functools.partial(_run_seed, mac_offset=mac_offset), seeds, jobs=jobs
+    )
+    return results
 
 
 def _at(results: Sequence[FieldResult], power_dbm: float) -> list[FieldResult]:
@@ -531,15 +554,10 @@ def showcase(results: Sequence[FieldResult], *, seeds: int) -> Showcase:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument("--seeds", type=int, default=len(SEEDS))
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
-    args = parser.parse_args(argv)
+    args = arguments(__doc__, seeds=len(SEEDS)).parse_args(argv)
     wf.init_tracing()
 
-    results = run_sweep(range(args.seeds))
+    results = run_sweep(range(args.seeds), mac_offset=args.mac_offset, jobs=args.jobs)
     print_summary(results)
     if args.export and results:
         print(

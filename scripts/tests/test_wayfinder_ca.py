@@ -8,8 +8,6 @@ import os
 import subprocess
 from pathlib import Path
 
-import pytest
-
 SCRIPT = Path(__file__).resolve().parent.parent / "wayfinder-ca.sh"
 
 # Drop the options and the `root@host`, and run what is left.
@@ -56,7 +54,44 @@ def test_secrets_succeeds_when_the_ca_starts(tmp_path):
     assert "wayfinder.service restarted" in result.stdout
 
 
-@pytest.mark.known_bug("wf-5dpa", raises=AssertionError)
 def test_secrets_fails_when_the_ca_does_not_start(tmp_path):
     result = run_secrets(tmp_path, '[ "$1" != is-active ]')
     assert result.returncode != 0, result.stdout
+
+
+def test_purge_names_the_dashboard_host_rather_than_the_zone(tmp_path):
+    (tmp_path / "scripts").mkdir()
+    script = tmp_path / "scripts" / SCRIPT.name
+    script.write_text(SCRIPT.read_text())
+    infra = tmp_path / "infra" / "oracle"
+    infra.mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    curl = bin_dir / "curl"
+    curl.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{tmp_path}/curl.log"\n'
+        'echo \'{"success": true, "result": {"name": "example.org"}}\'\n'
+    )
+    curl.chmod(0o755)
+    for setting, host in (
+        ("", "dash.example.org"),
+        ('dashboard_name = "ui"\n', "ui.example.org"),
+    ):
+        (infra / "terraform.tfvars").write_text(f'cloudflare_zone_id = "z1"\n{setting}')
+        (tmp_path / "curl.log").unlink(missing_ok=True)
+        result = subprocess.run(
+            ["bash", str(script), "purge"],
+            env={
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "HOME": str(tmp_path),
+                "CLOUDFLARE_API_TOKEN": "t",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        log = (tmp_path / "curl.log").read_text()
+        assert f"https://{host}/pkg/wayfinder-web.wasm" in log
+        assert "https://example.org/" not in log

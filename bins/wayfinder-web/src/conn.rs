@@ -266,7 +266,8 @@ impl NodeConnection {
     /// of ten.
     ///
     /// On failure — whether connecting or inside `op` — the client is dropped so
-    /// the next call reconnects. A half-consumed stream is unusable for framing
+    /// the next call reconnects, and so it is when the caller abandons this
+    /// future part-way. A half-consumed stream is unusable for framing
     /// reasons anyway: a response that arrived late would be read as the answer
     /// to the *next* request, which is worse than reconnecting.
     ///
@@ -290,22 +291,33 @@ impl NodeConnection {
         let mut guard = self.state.lock().await;
         let node = self.target.label();
 
+        // Taken out for the length of the exchange, and put back only once it
+        // has read everything it asked for. A caller can also drop this future
+        // at any `.await` (a browser that disconnects does), and then nothing
+        // below runs, so the safe state has to be the one it is left in.
+        //
         // `stage` rides along with the error so the report below can name which
         // half failed without inspecting the error's text.
-        let outcome = match guard.client.as_mut() {
-            Some(client) => op(client).await.map_err(|e| ("request", e)),
+        let connected = match guard.client.take() {
+            Some(client) => Ok(client),
             None => {
                 debug!(%node, "opening a management connection");
-                match self.target.connect().await {
-                    Ok(client) => {
-                        debug!(%node, "management connection established");
-                        op(guard.client.insert(client))
-                            .await
-                            .map_err(|e| ("request", e))
-                    }
-                    Err(e) => Err(("connect", anyhow::Error::new(NotConnected(e)))),
-                }
+                self.target
+                    .connect()
+                    .await
+                    .inspect(|_| debug!(%node, "management connection established"))
+                    .map_err(|e| ("connect", anyhow::Error::new(NotConnected(e))))
             }
+        };
+        let outcome = match connected {
+            Ok(mut client) => {
+                let result = op(&mut client).await;
+                if result.as_ref().err().is_none_or(stream_is_sound) {
+                    guard.client = Some(client);
+                }
+                result.map_err(|e| ("request", e))
+            }
+            Err(e) => Err(e),
         };
 
         match outcome {
@@ -323,8 +335,6 @@ impl NodeConnection {
                 Err(e)
             }
             Err((stage, e)) => {
-                // Drop the client on any failure; see the doc comment above.
-                guard.client = None;
                 // `{e:#}` renders the whole `anyhow` chain on one line — the
                 // outer context ("TLS handshake with the management API") is
                 // rarely the part that identifies the fault.

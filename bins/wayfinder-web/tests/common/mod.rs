@@ -155,8 +155,21 @@ impl SiteRoot {
         );
         let path = std::env::temp_dir().join(unique);
         std::fs::create_dir_all(path.join("pkg")).unwrap();
-        std::fs::write(path.join("pkg").join("wayfinder-web.wasm"), b"\0asm-stub").unwrap();
-        Self { path }
+        let site = Self { path };
+        site.write_bundle(b"\0asm-stub");
+        site
+    }
+
+    /// Replace the bundle, dated 1970 as every file in a Nix store path is.
+    pub fn write_bundle(&self, bytes: &[u8]) {
+        let path = self.path.join("pkg").join("wayfinder-web.wasm");
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
     }
 
     /// [`LeptosOptions`] pointed at this directory.

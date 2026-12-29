@@ -903,7 +903,7 @@ mod tests {
         const V0: usize = 27;
         const V1: usize = 19;
         let fits = |len: usize| (len <= MAX_REASSEMBLED_LEN).then(|| fragment_count(len).unwrap());
-        let secured: [(&str, usize, [Option<usize>; 3]); 11] = [
+        let secured: [(&str, usize, [Option<usize>; 3]); 12] = [
             (
                 "lazy-auth OGM, originated",
                 112,
@@ -924,11 +924,8 @@ mod tests {
                 161,
                 [Some(2), Some(2), Some(2)],
             ),
-            (
-                "next-hop challenge or response",
-                56,
-                [Some(1), Some(1), Some(1)],
-            ),
+            ("next-hop challenge", 56, [Some(1), Some(1), Some(1)]),
+            ("next-hop response", 64, [Some(1), Some(1), Some(1)]),
             ("RenewReq", 283, [Some(3), Some(3), Some(3)]),
             ("RenewReply", 203, [Some(2), Some(3), Some(2)]),
         ];

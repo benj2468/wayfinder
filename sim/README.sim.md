@@ -107,9 +107,9 @@ uses all three to kill the relay a flow is crossing on each of 40 fields and
 time the reroute, comparing keep-alive settings on the fields measured under
 every one. It charges every packet lost before the failure, and after each
 reroute's first clean 2 s, to a cause (a loop, a marginal or a strong link,
-the dead relay), and records the best noiseless detour around the victim, so
-a reroute that does not hold says whether the field or the route was to
-blame. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
+the dead relay), and works out what the best route around the victim would
+have delivered, so a reroute that does not hold says whether the field or the
+route was to blame. On 86 of 147 it was the field: no route delivers 90%. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
 fields to one gateway and tries a jammer beside the gateway, beside the
 relay the most gateway-bound paths cross (`relay_load(towards=...)`), at stand-off distances from the gateway and on
 a grid, to find the worst placement and how far from the gateway it still
@@ -128,26 +128,34 @@ half the radios on waypoint routes at 2 to 20 m/s (and each field's static
 twin), judging every pair's route every 0.5 s by walking it hop by hop against
 the geometry: working, missing, over a weak (grey-zone) link, over a gone link
 (a neighbour out of earshot), a dead end or a loop. Gone links, dead ends and
-loops together are what movement costs; on the default fields loops were
-most of it.
+loops together are what movement costs: nothing measurable on the default
+fields, and on the deep ones mostly gone links (figures in its docstring).
 Terrain and a contended medium are not drawn yet.
 
-### A seed does not pick the OGM schedule unless asked
+### A seed picks the OGM schedule too
 
 A router seeds its Trickle jitter from bytes 2-5 of its MAC
-(`batman::engine::jitter_seed`), and a node without an explicit or
-credential-derived MAC is `02:00:00:00:00:<n>`, numbered from 1 in file order,
-in every run. So every `seed` of a scenario runs each node on the same OGM
-schedule (wf-k9ff), and a mean over seeds samples one schedule per node: its
-standard error leaves out the schedule's variance. `Simulation(mac_seed=...)`
-numbers those MACs under a prefix drawn from `mac_seed` instead (`0x02`, then
-four drawn bytes, then the number). The jitter reads only the last three drawn
-bytes and the number, so a `mac_seed` picks one of 2^24 schedules. And a sandbox file's optional `mac_seed`
-does the same in both engines, which draw the same MACs from it. Pass
-`mac_seed=seed` for a sweep whose error bars should cover the schedule. It is
-off by default because every published result and pinned preset seed was
-measured with the fixed MACs. `sim/scenarios/convergence_sweep.py` passes it;
-`FieldDraw.build_simulation()` and the other sweeps do not yet (wf-zywu).
+(`batman::engine::jitter_seed`). `Simulation` numbers automatic MACs under a
+prefix drawn from the run's seed (`0x02`, then four drawn bytes, then the
+node's number), so each `seed` runs its nodes on an OGM schedule of its own and
+a mean over seeds covers the schedule's variance (wf-k9ff). The jitter reads
+only the last three drawn bytes and the number, so there are 2^24 schedules.
+
+- `mac_seed=N` draws another schedule for the same seed. Every sweep takes
+  `--mac-offset N`, which draws all its seeds' schedules from `seed + N`.
+- `mac_seed=FIXED_MACS` numbers MACs `02:00:00:00:00:<n>` whatever the seed. Every run
+  did that before, so all the seeds of a sweep shared one schedule. "Fixed
+  MACs" below means that.
+- A sandbox file with no `mac_seed` runs on the fixed MACs in both engines,
+  because the sandbox's own engine numbers them that way.
+- An explicit MAC is kept. So is a signed node's, which comes from its key and
+  so from the mesh root: a scenario that signs draws its `root_seed` from the
+  seed (`captured_device.mesh`), or all its seeds share one schedule.
+
+Do not quote one schedule as a result: on a grid of 132 radios, delivery to HQ was
+99.5% on the fixed MACs and 90 to 96% on five drawn schedules
+(`scale.py`), and in `pulse_jam_sweep.py` one cost read 13.6 points and is 8 to
+9.
 
 Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
 Python engine, on `main` at 166b7d3 plus the `mac_seed` change), mean delivered and its spread across
@@ -181,6 +189,40 @@ shifted. So on these scenes the fixed MACs are not measurably biasing either
 the mean or the spread. A scene whose result turns on when OGMs go out can
 still differ, which is why the sweeps should sample the schedule (wf-zywu).
 
+`mobility_sweep.py` judges routes rather than timing them, and there the fixed
+MACs biased only the advert cost. Seeds 0-39 on `main` at 4fa8ac1, 200-2000 ms,
+fixed MACs against four schedule draws (`--mac-offset` 0, 1000, 5000, 9000).
+Shares are percent of reachable pairs, pooled; the last column is the draws'
+average minus fixed, with a 95% bootstrap interval (1000 resamples of whole
+fields):
+
+| fields, speed | measure | fixed | drawn | difference |
+| --- | --- | --- | --- | --- |
+| default, still | working | 95.55 | 95.50 to 95.62 | 0.00 [-0.36, +0.34] |
+| default, still | stale | 0.020 | 0.007 to 0.024 | -0.002 [-0.013, +0.008] |
+| default, 20 m/s | working | 94.35 | 94.11 to 94.26 | -0.16 [-0.32, -0.02] |
+| default, 20 m/s | stale | 0.027 | 0.012 to 0.028 | -0.006 [-0.020, +0.008] |
+| deep, still | working | 72.20 | 71.77 to 72.20 | -0.20 [-1.25, +0.83] |
+| deep, still | stale | 0.280 | 0.217 to 0.286 | -0.028 [-0.081, +0.024] |
+| deep, 20 m/s | working | 56.51 | 55.80 to 56.72 | -0.12 [-0.72, +0.62] |
+| deep, 20 m/s | stale | 0.889 | 0.883 to 0.943 | +0.016 [-0.072, +0.110] |
+
+Frames per radio per second rise by 0.04 to 0.06 (each interval excludes
+zero), about half a percent. The one share whose interval misses zero, working
+routes on default fields at 20 m/s, is one of eight and not a finding: it is
+weak links, and against four re-rolls of the channel alone the draws' weak-link
+share differs by +0.20 points [-0.02, +0.44].
+
+At 50-500 ms, run on the deep fields only and on two draws (offsets 0 and
+1000), stale routes at 20 m/s read 0.58 and 0.62 against 0.67 fixed, a
+difference of -0.07 [-0.15, 0.00]: borderline, and not resolved here.
+
+The sweep's conclusion stands on the draws. Movement at 20 m/s adds 0.65 points
+of stale routes on deep fields [+0.34, +1.04], and nothing measurable on default
+ones, 0.003 [-0.006, +0.010]. What one run cannot support is how much of the
+deep figure is loops: speed adds 0.03 to 0.15 points of them depending on the
+draw, and two of the four intervals include zero.
+
 `convergence_sweep.py` is the first sweep moved, and there the fixed MACs did
 bias one figure: what a schedule costs on the air. Over its seeds 0-199 (static
 fields, 60 s, `main` at 8d0eb19), frames per radio per second, fixed MACs
@@ -211,6 +253,79 @@ the four schedule draws, 5.1 s with the fixed MACs, and 1.0 to 7.6 s across the
 four channel draws. The sweep's headline therefore quotes only depths with at
 least 15 fields (`MIN_MEDIAN_FIELDS`). A run too short to give two such depths
 (the default 40 seeds only just does) quotes every depth, and says so.
+
+`reroute_sweep.py` is the second. The fixed MACs did not measurably bias its
+reroute times, but one run of it cannot be trusted to a second. Over seeds
+0-39 on `main` at dca87e0, the median seconds to the first clean 2 s after the
+relay dies, on the 15 to 20 fields each run times under every setting. The
+schedule draws are `--mac-offset` 0, 1000, 5000 and 9000. The channel draws
+are the control above, in the probe that picks the flow as well as in the runs:
+
+| detection | fixed | schedule draws | channel draws |
+| --- | --- | --- | --- |
+| adverts only | 3.2 | 3.4, 2.9, 4.0, 3.4 | 3.4, 3.6, 3.2, 8.4 |
+| + keep-alive 1000 ms | 2.5 | 3.0, 5.0, 3.2, 2.6 | 2.2, 2.8, 2.4, 2.8 |
+| + keep-alive 500 ms | 2.5 | 3.6, 1.5, 1.4, 8.2 | 1.6, 1.6, 1.6, 3.2 |
+| + keep-alive 250 ms | 2.7 | 1.2, 1.2, 2.0, 2.6 | 0.8, 1.0, 1.2, 1.2 |
+
+Part of that is the flow: the sweep times the strongest multi-hop flow on each
+field, many are nearly as strong, and a re-roll of either kind keeps the fixed
+MACs' choice on only 8 to 15 of the 39 fields. So the draws have to be pooled.
+The tables below compare each setting with adverts alone two ways, in seconds:
+
+- **Difference of medians**: the setting's median minus adverts' median, over
+  the same field-draws. This is the gap between two rows of the table above.
+- **Median paired difference**: the setting minus adverts on each field-draw,
+  then the median of those. It is what a typical flow gains.
+
+A flow that never came back counts as an infinite time, not as 60 s and not
+left out. If both sides of a pair never came back, the pair is a tie. That is
+11 of the 548 times in all (on 5 of the 69 schedule field-draws and 4 of the
+68 channel ones), and no median or interval end is infinite. Brackets are 95%
+bootstrap intervals (4000 resamples of whole fields, all draws of a field
+together).
+
+The four schedule draws alone, which is the sweep as it now runs (69
+field-draws):
+
+| against adverts only | difference of medians | median paired difference | faster / slower / tied |
+| --- | --- | --- | --- |
+| keep-alive 1000 ms | -0.4 [-1.2, +1.9] | 0.0 [-0.4, +0.2] | 34 / 29 / 6 |
+| keep-alive 500 ms | -1.6 [-2.6, 0.0] | -0.6 [-1.2, 0.0] | 44 / 21 / 4 |
+| keep-alive 250 ms | -1.6 [-2.8, -0.7] | -1.6 [-2.4, -1.2] | 48 / 20 / 1 |
+
+All eight draws, half of them channel re-rolls on the fixed MACs (137
+field-draws):
+
+| against adverts only | difference of medians | median paired difference | faster / slower / tied | marginal-link losses before the failure, packets a flow |
+| --- | --- | --- | --- | --- |
+| keep-alive 1000 ms | -0.8 [-1.4, +0.6] | -0.4 [-0.8, 0.0] | 75 / 51 / 11 | +0.4 [+0.0, +0.8] |
+| keep-alive 500 ms | -1.8 [-2.5, -1.0] | -1.0 [-1.4, -0.6] | 91 / 40 / 6 | +0.8 [+0.4, +1.3] |
+| keep-alive 250 ms | -2.4 [-3.0, -1.2] | -1.8 [-2.5, -1.4] | 99 / 36 / 2 | +0.7 [+0.3, +1.2] |
+
+So only the 250 ms setting is shown to heal a flow sooner on the sweep as it
+now runs. At 500 ms the gain is shown only on the pooled draws: on the
+schedule draws alone both intervals reach zero, and the default run by itself
+reads 3.6 s against 3.4 s for adverts alone. The 1000 ms setting the sweep
+headlines is not shown to help on either set: its fixed-MAC figures, 3.2 s
+against 2.5 s, read as a gain that one run cannot support. The fixed MACs did
+overstate what the faster keep-alive settings send before the stream starts, by
+0.12 frames/s/radio at 500 ms (SE 0.05) and 0.16 at 250 ms (SE 0.04), under 1%
+of either.
+
+### What the sweeps share
+
+`wayfinder_sim.sweep` holds what every population sweep does the same way, so a
+new `sim/scenarios/*_sweep.py` writes only its experiment:
+
+- `run_over(run, items, jobs=)` runs `run(item)` for each seed over several
+  processes, keeps the order, and returns the items `run` skipped.
+- `arguments(__doc__, seeds=)` is the command line: `--seeds`, `--mac-offset`,
+  `--jobs` (one process per core unless told) and `--export`.
+
+`FieldDraw.build_simulation` builds the run, with `trickle_ms=` and
+`keepalive_ms=` for a sweep over either. `sweep.run_sweep` is the other kind of
+sweep: one scenario over values of one parameter.
 
 ### A browser-sandbox scenario file
 
@@ -612,6 +727,35 @@ Delaying data alone also loses some: the relay's control traffic overtakes the
 held frames, and the next hop refuses their older replay counters. Pass
 `Insider.delaying(ms, None)` to hold every frame, which keeps the order.
 
+`Insider.junk_forwarding()` relays the header of directed data over a payload of
+zeros, or none with `strip=True`, and signs it for the next hop with the
+captured radio's own key (`forge.pairwise_key`, `forge.directed_trailer`).
+`sim.insider_junked(node)` counts the frames. The next hops carry it and the
+destination hands it to its host. With delivery reports on, a signed mesh reads
+it as lost and an open one as delivered.
+
+`sim.replay(node, frame, at_s=...)` has a captured radio send a frame it
+recorded again, numbered and proved with its own key, so that the next hop takes
+it (`inject` of the same bytes is refused). Record with a wiretap:
+
+```python
+tap = sim.wiretap("relay-hq")
+sim.run(until_s=40)
+for i, heard in enumerate(tap.by_source(sim.mac("relay"))):
+    if heard.packet_type == forge.PACKET_UNICAST_TRACKED:
+        sim.replay("relay", heard.raw, at_s=41 + i * 0.1)
+```
+
+`sim.insider_replayed(node)` counts them. The destination's host gets a replayed
+packet a second time: nothing on the mesh removes duplicates of directed data
+(`wf-7yh3`).
+
+`sim/scenarios/delivery_rank_shadow.py` asks what routing by delivery reports
+(design 46) would do about it, on the real router without changing it: which next
+hop each source would pick, and what the route from there would deliver. It also
+runs `ReportDropper`, an insider that drops the reports of flows it does not
+carry, so that honest next hops look bad and it looks good.
+
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps
 routing into the radio; going wholly silent gets it routed around.
@@ -620,6 +764,8 @@ between honest radios against how many are captured (0 to 4), placed at
 random or on the busiest relays (`AttackRanges.placement`), each episode's
 loss paired against the same field streaming the same pairs with nobody
 captured, from an onset where every flow is checked to have a route.
+It also reports how much of the traffic already crossed the captured radios,
+and what would arrive had they gone silent and been routed around.
 
 #### Asking the right question about membership
 
@@ -634,8 +780,9 @@ intruder as admitted.
 
 `Simulation.wormhole(a, b)` models two colluding keyless radios that repeat
 each other's frames verbatim (`wayfinder_sim.wormhole`); pass
-`passes=control_only` for one that swallows the data it attracts. The battery's
-wormhole case is a **GAP**.
+`passes=control_only` for one that swallows the data it attracts. The battery
+holds most wormholes that swallow data (design 36). One that carries part of the
+data is BY DESIGN, and three cases are still a **GAP** (wf-rjwp).
 
 ### Reports
 
@@ -854,10 +1001,10 @@ Four primitives for the resilience and capacity scenarios:
   for a continuous and a reactive jammer, parked on one channel or spread
   over the band, counting over a whole number of hop cycles at every hop
   count. The continuous parked jammer pays n times more per denial. The
-  reactive one pays 0.25-0.29 mJ per denial at every hop count from 2 to 128,
+  reactive one pays 0.25-0.31 mJ per denial at every hop count from 2 to 128,
   because it transmits only when it hears a frame on its channel: hopping
   bounds it to 1/n of the traffic but does not raise its price. On a fixed
-  channel it pays 0.11 mJ, less still, because the packets dropped for want
+  channel it pays 0.12-0.13 mJ, less still, because the packets dropped for want
   of a route after jammed OGMs cost it nothing.
   A mesh can also stay on one channel and leave it only when jammed.
   `Simulation.tune` puts one radio of a contended link on a channel of its own
@@ -879,13 +1026,25 @@ Four primitives for the resilience and capacity scenarios:
   margin; LoRa's processing gain against plain noise (about -7.5 dB SNR at
   SF7, -12.5 dB at SF9) would leave an equal-power noise source denying
   less. The same sweep runs every coding rate from 4/5 to 4/8: at 1%, CR
-  4/7 (one lost symbol corrected per block) leaves the link 45% of its
-  packets at SF7 and 24% at SF9 under the jammer's best pulse, where CR 4/5
-  left 0.3% and 11%, at the cost of jammer-free delivery from its longer
-  frames (4 points at SF7, 12 at SF9). CR 4/5 is the sim's default; the
-  WL55 and F411 relays are configured at 4/8, which by this model leaves 39%
-  at SF7 and 22% at SF9 under the best 1% pulse, against 45% and 24% at 4/7.
-  No code helps against 10%.
+  4/7 (one lost symbol corrected per block) leaves the link 43-44% of its
+  packets at SF7 and 24-26% at SF9 under the jammer's best pulse, where CR 4/5
+  left under 1% and 9-10%, at the cost of jammer-free delivery from its longer
+  frames (5 points at SF7, 8 to 9 at SF9). CR 4/5 is the sim's default; the
+  WL55 and F411 relays are configured at 4/8, which by this model leaves
+  37-39% at SF7 and 20-22% at SF9 under the best 1% pulse. No code helps
+  against 10%. Ranges are over four draws of the radios' OGM schedule
+  (`--mac-offset` 0, 1000, 5000, 9000; seeds 0-9 each). The jammer-free
+  figures come from seeds 0-49, because the fixed MACs had biased them at SF9:
+
+  | SF9, no jammer, delivered | fixed MACs | drawn schedules | paired difference (SE) |
+  | --- | --- | --- | --- |
+  | CR 4/5 | 49.8% | 47.6 to 48.6% | -1.7 points (0.4) |
+  | CR 4/7 | 36.2% | 38.7 to 40.0% | +3.4 points (0.5) |
+  | CR 4/8 | 35.0% | 36.4 to 37.1% | +1.8 points (0.5) |
+  | cost of 4/7 over 4/5 | 13.6 points | 8.0 to 9.2 points | |
+
+  At SF7 no such figure moved measurably. Under the jammer's best 1% pulse CR
+  4/7 keeps the most, and 4/8 the next most, on the fixed MACs and every draw.
 
 Static nodes behind a channel with a hard `max_range_m` are pruned from each
 other's receiver sets once, which is what makes 150-node grids tractable.
@@ -913,6 +1072,60 @@ Under arrival timing a node also waits a random time before it answers another
 node's OGM, as every driver shell does (design 61): up to 4 ms, 40 ms or 2 s,
 by `Link.speed`. The browser sandbox does the same. Tick timing leaves the wait
 off, since a wait shorter than a tick would be rounded up to one.
+
+### Small meshes joined by Linux gateways
+
+One mesh works best small, so a large or mixed network is better as several,
+joined by IP routing on Linux machines with a node in each (design 65).
+`gateway.JoinedMeshes(sim, meshes, gateways)` plays those machines: hosts send
+IPv4 packets in Ethernet frames, each mesh carries them with the real routing
+code, and `JoinedMeshes.stream` returns the same `Flow` a mesh's own stream
+does. The first gateway is active and the rest stand by. When it dies the next
+takes over after `TAKEOVER_S`, 3.6 s, against 3.0 to 3.2 s measured with real
+Linux gateways and keepalived. The gateways' own keep-alive messages and ARP are
+not modelled. Give each mesh links of its own, or its nodes hear the others' and
+the meshes merge.
+
+**Under water** a link carries sound. `acoustic.AcousticChannel` has a modem's
+range, the absorption that grows with pitch, the sea's noise, and sound's
+1.5 km/s: `ChannelSample.latency_ms` on a `Medium` link is travel time, so
+frames collide where and when they arrive, not when they are sent. Echoes,
+layers of water and Doppler are left out, and Wayfinder has no driver for an
+acoustic modem.
+
+`sim/scenarios/ocean_survey.py` joins six drones on Wi-Fi and six subs on sound
+through Linux buoys, and sinks one buoy half way. Means of 20 seeds:
+
+| | readings to base, before / after | instructions to subs, before / after | adverts' transmit time, all nodes added up, as a share of the time |
+| --- | --- | --- | --- |
+| one mesh | 20% / 32% | 12% / 14% | 77% |
+| one mesh, slow | 83% / 77% | 81% / 76% | 5% |
+| joined, one buoy | 90% / 0% | 88% / 0% | 2% |
+| joined, two buoys | 86% / 89% | 89% / 88% | 2% |
+
+In one mesh the drones' adverts fill the water. Advertising as rarely as the
+subs do fixes most of that, but then the drones' adverts come up to five minutes
+apart too. Two meshes let each side keep its own pace.
+
+`sim/scenarios/valley_rescue.py` joins search teams in two valleys through boxes
+on the ridge, and takes the battery out of the one carrying a call for a minute.
+40 seeds, and the longest silence on the call in each:
+
+| | delivered while it is down | median silence | worst | over 5 s |
+| --- | --- | --- | --- | --- |
+| one gateway | 0% | 68.0 s | 106.0 s | 40 of 40 |
+| two gateways | 91% | 3.7 s | 21.1 s | 9 of 40 |
+| two gateways, keep-alives | 92% | 3.7 s | 42.5 s | 2 of 40 |
+| one mesh | 85% | 7.4 s | 25.7 s | 27 of 40 |
+| one mesh, keep-alives | 94% | 2.0 s | 14.6 s | 8 of 40 |
+
+So a second gateway removes the single point of failure, and most calls are back
+as soon as it takes over. The rest wait for the routing inside a valley, where
+some radios reached the second box through the first. Keep-alives make those
+fewer: a radio notices a dead next hop sooner, and tells the neighbours that
+route through it. The 42.5 s that is left is a loop. Two radios each hold the
+other's old route, and the looping call fills the channel until an advert gets
+through (wf-laeb).
 
 ### Showcase scenarios and the results page
 

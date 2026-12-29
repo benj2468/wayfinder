@@ -17,8 +17,8 @@ Read the root `CLAUDE.md` first, then the two designs that are your spec:
   power, the `[[host]]` Linux node and how a job reaches the rig (§4.7). Its §10
   orders the work in phases and lists the failing tests to write first.
 
-Then read `scripts/agents/roadmap.md`. Its HIL section is your backlog, after
-any bug in your lane (`rules.md`, bugs before features).
+Your backlog is the beans tagged `agent::hil`, after any bug in your lane
+(`rules.md`, bugs before features).
 
 ## Lane
 
@@ -36,7 +36,8 @@ any bug in your lane (`rules.md`, bugs before features).
     different PR (design 21 §6.3);
   - the management API and the wire (`libs/wayfinder-protos`,
     `libs/wayfinder-tls-mgmt`): the security-engineer's, or Ben's;
-  - `flake.nix`, `nix/default.nix`, the `justfile` and `ci.yml`. Design 43
+  - `flake.nix`, `nix/default.nix`, the `justfile` and `ci.yml`: the
+    infra-engineer's. Design 43
     puts the archive and firmware derivations in `nix/default.nix` and a
     `hil-list` change in the `justfile`; such a PR may carry them, and then
     waits for Ben with those files listed.

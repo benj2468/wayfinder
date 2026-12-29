@@ -1164,15 +1164,15 @@ mod tests {
     fn unreported_data_is_judged_lost_in_time() {
         let mut pair = Pair::open();
         pair.send(0);
-        assert_eq!(pair.source.next_delivery_after(at(0)), Some(at(5_000)));
-        assert!(drain(&mut pair.source, 5_000).is_empty());
+        assert_eq!(pair.source.next_delivery_after(at(0)), Some(at(9_000)));
+        assert!(drain(&mut pair.source, 9_000).is_empty());
         let row = pair
             .source
-            .delivery_by_first_hop(at(5_000))
+            .delivery_by_first_hop(at(9_000))
             .next()
             .expect("row");
         assert_eq!((row.judged, row.delivered), (1, 0));
-        assert_eq!(pair.source.next_delivery_after(at(5_000)), None);
+        assert_eq!(pair.source.next_delivery_after(at(9_000)), None);
     }
 
     /// Design 46 test 5d. What an open mesh taught the ledgers says nothing on

@@ -135,7 +135,7 @@ vpn_settings() {
 mesh_settings() {
     # shellcheck disable=SC2016
     (cd "$REPO_ROOT" && nix eval --raw \
-        ".#nixosConfigurations.wayfinder-ca.config.services.wayfinder.config.links" \
+        ".#nixosConfigurations.wayfinder-ca.config.services.wayfinder.nodes.wayfinder.config.links" \
         --apply 'ls: if ls == [ ] then "" else
                    let l = builtins.head ls; in "${(l.name or "udpm0")} ${l.bind_addr}"' 2>/dev/null)
 }
@@ -343,6 +343,7 @@ cmd_secrets() {
     # script just copied, and the node has no variable holding it.
     # shellcheck disable=SC2029
     ssh "root@$ip" "
+        set -e
         chown wayfinder:wayfinder $remote
         chmod 0400 $remote
         systemctl restart wayfinder.service
@@ -353,7 +354,8 @@ cmd_secrets() {
         # non-fatal, since a deployment without selfJoin has no such unit.
         # '\$0 verify' is what reports a real failure here, with somewhere to
         # go next.
-        systemctl restart wayfinder-headscale-selfjoin.service || true"
+        systemctl restart wayfinder-headscale-selfjoin.service || true" \
+        || die "the CA did not take this trust material, or did not start on it: ssh root@$ip systemctl status wayfinder.service"
     info "trust material in place; wayfinder.service restarted"
 }
 
@@ -370,15 +372,16 @@ tfvar() {
     printf '%s' "${value:-$default}"
 }
 
-# The dashboard's public name, asked of Cloudflare rather than configured here.
+# The dashboard's public name: its record name from terraform.tfvars (defaulting
+# as infra/oracle/tunnel.tf does), under a zone name asked of Cloudflare.
 #
-# The zone id is the only thing terraform.tfvars records; the zone's *name* lives
-# only in Cloudflare. Deriving it from the id keeps the hostname in exactly one
+# terraform.tfvars records the zone only by id; the zone's *name* lives only in
+# Cloudflare. Deriving it from the id keeps the hostname in exactly one
 # place — a second copy in tfvars or in this script is a copy that goes stale
 # the day the zone is renamed, and the failure would be a purge that silently
 # hits nothing.
 dashboard_hostname() {
-    local zone_id="$1" body
+    local zone_id="$1" body name
 
     body="$(curl -sf --max-time 15 \
         -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
@@ -386,24 +389,21 @@ dashboard_hostname() {
 
     # `result.name` specifically, not the first "name" in the document: the zone
     # object embeds an `account` and an `owner`, each carrying a name of its own.
-    printf '%s' "$body" | python3 -c '
+    name="$(printf '%s' "$body" | python3 -c '
 import json, sys
 zone = json.load(sys.stdin)
 if not zone.get("success"):
     sys.exit(1)
-print(zone["result"]["name"])' || return 1
+print(zone["result"]["name"])')" || return 1
+    printf '%s.%s' "$(tfvar dashboard_name dash)" "$name"
 }
 
 # Drop the built bundle from Cloudflare's edge cache.
 #
-# Necessary because the dashboard ships from a Nix store path, where every file
-# carries the same mtime (1970-01-01T00:00:01) in every build. `ServeDir` serves
-# `/pkg` with `Last-Modified` as its only validator and emits no `ETag`, so that
-# constant is all a conditional request has to go on — and the origin answers
-# `304 Not Modified` for a file whose bytes did change. Cloudflare caches `.css`
-# and `.js` by extension regardless of the `no-cache` the dashboard sets, then
-# revalidates into that wrong answer and keeps the previous build's stylesheet
-# indefinitely. The visible result is today's markup with yesterday's CSS.
+# The dashboard serves `/pkg` as `private` with a content `ETag`, so an edge
+# should hold none of it. This clears what an earlier build, or a cache rule in
+# the zone, left there: a stylesheet or bundle from one build under another
+# build's markup leaves the page looking wrong, or dead.
 #
 # Purged by explicit URL rather than by hostname or prefix, which Cloudflare
 # offers only on an Enterprise plan. The list is the whole build output:
@@ -798,7 +798,7 @@ cmd_verify() {
         # relay between two spokes.
         check_skipped "this deployment configures no mesh link on the CA." \
             "Nothing below applies. If that is unexpected, the link is declared in" \
-            "nix/machines/wayfinder-ca/common.nix and rendered into services.wayfinder.config."
+            "nix/machines/wayfinder-ca/common.nix and rendered into the node's config."
     else
         verify_mesh_link "$ip" "$link_name" "$bind_addr"
     fi

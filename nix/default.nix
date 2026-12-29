@@ -12,6 +12,11 @@
 }:
 with pkgs.craneLib;
 let
+  # The pinned stable release, for the packages below that need more than
+  # nixpkgs' rustc has (a wasm32 or musl `rust-std`). See `./rust-manifest.nix`.
+  rustManifest = import ./rust-manifest.nix;
+  rust = pkgs.fenix.fromManifestFile rustManifest;
+
   protoFilter = path: type: builtins.match ".*proto$" path != null;
   # `bins/wayfinder-web`'s stylesheet is a build input to `cargo leptos`, and
   # `filterCargoSources` keeps only Rust/Cargo files — without this the web
@@ -142,9 +147,9 @@ let
       targetEnv = builtins.replaceStrings [ "-" ] [ "_" ] target;
       cc = static.stdenv.cc;
       toolchain = pkgs.fenix.combine [
-        pkgs.fenix.stable.cargo
-        pkgs.fenix.stable.rustc
-        pkgs.fenix.targets.${target}.stable.rust-std
+        rust.cargo
+        rust.rustc
+        (pkgs.fenix.targets.${target}.fromManifestFile rustManifest).rust-std
       ];
       craneLibStatic = pkgs.craneLib.overrideToolchain toolchain;
       args =
@@ -321,12 +326,12 @@ let
   # error building tokio at `opt-level=3`, which is exactly what the release
   # build this package performs does. Nothing here needs nightly.
   webToolchain = pkgs.fenix.combine [
-    (pkgs.fenix.stable.withComponents [
+    (rust.withComponents [
       "cargo"
       "rustc"
       "rust-src"
     ])
-    pkgs.fenix.targets.wasm32-unknown-unknown.stable.rust-std
+    (pkgs.fenix.targets.wasm32-unknown-unknown.fromManifestFile rustManifest).rust-std
   ];
   craneLibWeb = pkgs.craneLib.overrideToolchain webToolchain;
 

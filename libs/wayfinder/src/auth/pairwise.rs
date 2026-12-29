@@ -27,8 +27,10 @@ impl<
     /// its replay counters are reset.
     pub(super) fn evict_neighbor(&mut self, mac: Mac) {
         tracing::trace!("auth: evicting neighbor: {:?}", mac);
-        if let Some(i) = self.neighbors.iter().position(|n| n.cert.mac == mac) {
-            self.neighbors.swap_remove(i);
+        let before = self.neighbors.len();
+        // Not `swap_remove`: `cache_neighbor` relies on the order.
+        self.neighbors.retain(|n| n.cert.mac != mac);
+        if self.neighbors.len() != before {
             self.key_generation = self.key_generation.wrapping_add(1);
         }
         if let Some(i) = self.recv_counters.iter().position(|(m, _)| *m == mac) {
@@ -233,7 +235,8 @@ impl<
                 // too-late frame never counts as delivered. The identity is the
                 // one whose key just checked the tag, so the key table is not
                 // searched a second time (design 36 §4.7).
-                self.note_directed_accepted(src, ed_pubkey);
+                self.note_directed_accepted(src, ed_pubkey, frame);
+                self.renew_hold(src);
                 true
             }
             CounterVerdict::Stale => {
@@ -442,12 +445,41 @@ impl<
                 CounterVerdict::Stale
             };
         }
-        let row = (src, ReplayWindow::starting_at(counter, now));
-        if self.recv_counters.push(row).is_ok() {
+        if self.insert_recv_window(src, ReplayWindow::starting_at(counter, now)) {
             CounterVerdict::Accepted
         } else {
             CounterVerdict::NoSlot
         }
+    }
+
+    /// Store `window` for `src`, which must have no row yet. Returns whether it
+    /// was stored.
+    ///
+    /// With the table full, it takes the row silent for longest among those
+    /// whose member has no entry in `neighbors`: no frame from such a member
+    /// can verify until it is cached again. `neighbors` has the same capacity,
+    /// so a `src` that is cached, as every caller's is, always finds a row.
+    ///
+    /// The member that lost its row is judged afresh if it is cached again, so
+    /// frames recorded from it are accepted once more, until a newer one of its
+    /// own arrives. That is why a row is kept until its space is needed, and
+    /// not dropped with the key.
+    fn insert_recv_window(&mut self, src: Mac, window: ReplayWindow) -> bool {
+        let Err(row) = self.recv_counters.push((src, window)) else {
+            return true;
+        };
+        let neighbors = &self.neighbors;
+        let Some(reused) = self
+            .recv_counters
+            .iter_mut()
+            .filter(|(m, _)| !neighbors.iter().any(|n| n.cert.mac == *m))
+            .min_by_key(|(_, w)| w.period)
+        else {
+            return false;
+        };
+        tracing::trace!(gone = ?reused.0, ?src, "auth: replay-counter row reused");
+        *reused = row;
+        true
     }
 
     /// The cached keys for `mac`, treating an expired certificate as absent.
@@ -509,9 +541,9 @@ impl<
     /// spent before, which is not a recovery.
     ///
     /// Returns whether the anchor was actually stored. `false` means `src` had
-    /// no row and `recv_counters` is full, so nothing changed and the peer stays
-    /// refused — the caller must say so rather than report a re-anchor that did
-    /// not happen. Not reachable through the restart path as written (a
+    /// no row and [`insert_recv_window`](Self::insert_recv_window) found none
+    /// for it, so nothing changed and the peer stays refused — the caller must
+    /// say so rather than report a re-anchor that did not happen. Not reachable through the restart path as written (a
     /// [`Stale`](CounterVerdict::Stale) verdict means the row exists), which is
     /// why it is reported rather than handled.
     #[must_use]
@@ -521,7 +553,7 @@ impl<
             e.1 = window;
             return true;
         }
-        self.recv_counters.push((src, window)).is_ok()
+        self.insert_recv_window(src, window)
     }
 
     /// Drop every cached neighbor whose certificate has expired.
@@ -555,7 +587,91 @@ impl<
         }
     }
 
+    /// Keep `mac`'s key for the next [`key_hold`](Self::set_key_hold) seconds
+    /// however many others are cached. Called when `mac` answers a challenge.
+    ///
+    /// Only an answer **starts** a hold, because only an answer is bound to a
+    /// nonce this node just drew, and a hold is what an attacker filling the
+    /// cache needs. Nothing a recording can reproduce does:
+    ///
+    /// - an OGM, a keep-alive or a fan-out frame is signed for everyone, so a
+    ///   recording of one verifies at any node it is played to;
+    /// - a directed frame the replay guard accepted may be a recording too, once
+    ///   its sender's row has been reused
+    ///   ([`insert_recv_window`](Self::insert_recv_window));
+    /// - an end-to-end tag verifies again whenever it is replayed.
+    ///
+    /// Nor does a frame this node *sends*: it challenges every address an OGM
+    /// reaches it from, so a replayed OGM would earn a hold.
+    ///
+    /// An accepted directed frame does **renew** a hold that is running
+    /// ([`renew_hold`](Self::renew_hold)). The answer moved the high-water to
+    /// the neighbor's present counter, and its row stays while its key is
+    /// cached, so older recordings are refused. The exception is a neighbor
+    /// that restarted: recordings from its previous session can verify, once
+    /// each ([`anchor_recv_counter`](Self::anchor_recv_counter)), and so keep a
+    /// hold it did earn for longer.
+    pub(crate) fn hold_key(&mut self, mac: Mac) {
+        let until = self.now_secs().saturating_add(self.key_hold);
+        if let Some(n) = self.neighbors.iter_mut().find(|n| n.cert.mac == mac) {
+            n.held_until = until;
+        }
+    }
+
+    /// Extend `mac`'s hold if it has one. If not, and the cache is full so that
+    /// a hold matters, ask for the challenge that would earn it one: this node
+    /// challenges the neighbors it routes through, and `mac` may only be
+    /// routing through it.
+    fn renew_hold(&mut self, mac: Mac) {
+        let now = self.now_secs();
+        if self
+            .neighbors
+            .iter()
+            .any(|n| n.cert.mac == mac && n.held_until > now)
+        {
+            self.hold_key(mac);
+        } else if self.neighbors.is_full() {
+            self.unheld_sender = Some(mac);
+        }
+    }
+
+    /// The neighbor [`renew_hold`](Self::renew_hold) last asked a challenge for,
+    /// unless its key has been displaced since: no challenge can be made then.
+    pub(crate) fn unheld_sender(&self) -> Option<Mac> {
+        self.unheld_sender.filter(|m| self.has_live_key(*m))
+    }
+
+    /// Take [`unheld_sender`](Self::unheld_sender), to challenge it or drop it.
+    pub(crate) fn take_unheld_sender(&mut self) -> Option<Mac> {
+        let sender = self.unheld_sender();
+        self.unheld_sender = None;
+        sender
+    }
+
+    /// The monotonic clock in whole seconds, as `held_until` counts it.
+    pub(super) fn now_secs(&self) -> u32 {
+        u32::try_from(self.now.as_secs()).unwrap_or(u32::MAX)
+    }
+
     /// Insert or refresh a verified neighbor's keys.
+    ///
+    /// # When the table is full
+    ///
+    /// This table takes a key for every originator whose OGM verifies, most of
+    /// them nodes this one never exchanges a frame with, so on a board it is
+    /// routinely full. The newcomer takes the slot of the key cached longest ago
+    /// among those not held ([`hold_key`](Self::hold_key)). `neighbors` is kept
+    /// in the order its entries were first cached, so that is the first such
+    /// entry.
+    ///
+    /// With every key held the newcomer is refused. Displacing the least
+    /// recently used neighbor instead would let whoever sends most choose who
+    /// is displaced, and with more neighbors than slots each would lose its key
+    /// before its next frame. The cost: a radio with a certificate per slot can
+    /// take every slot that comes free and shut newcomers out until it stops.
+    /// It cannot take a slot from a neighbor in use.
+    ///
+    /// # When the address is taken
     ///
     /// One address, one identity, for as long as that identity's certificate
     /// is live. A second CA-signed certificate for a MAC this node already
@@ -625,10 +741,7 @@ impl<
     ///   An *anchored* board is [`Clocked::AtLeast`], which judges windows, so
     ///   the rule does apply there and closes as boards gain anchors. It stays
     ///   open for an unanchored one, and the candidate if that ever matters is
-    ///   a rule keyed on *recency* — the shared uptime clock every target
-    ///   already has — which needs a per-entry timestamp `NeighborKeys` does
-    ///   not carry, and at 64 × 360 bytes that is a real budget on exactly the
-    ///   node it would protect.
+    ///   a rule keyed on *recency*, which `held_until` now records.
     /// - **The comparison is on `ed_pubkey` alone**, matching the authority's
     ///   issued-certificate lock. An agreement-key-only rotation is something
     ///   the CA will sign for a live member, so a rule keyed on anything wider
@@ -641,7 +754,7 @@ impl<
     ///
     /// - **It is first-writer-wins.** Whoever is cached first owns the address
     ///   for the life of its certificate, and at each release point (expiry, a
-    ///   revocation, a reboot, or the table-full eviction below) it is briefly
+    ///   revocation, a reboot, or a displacement from a full table) it is briefly
     ///   open. Before the binding this was a real exposure, because an attacker
     ///   could hold a certificate for the victim's address and flood for that
     ///   boundary. It can no longer obtain one, so what remains is the ordering
@@ -665,31 +778,33 @@ impl<
             .iter_mut()
             .find(|n| n.cert.mac == keys.cert.mac)
         {
+            // The hold was earned by an identity, not by an address.
+            let held_until = if slot.cert.ed_pubkey == keys.cert.ed_pubkey {
+                slot.held_until
+            } else {
+                0
+            };
             *slot = keys;
+            slot.held_until = held_until;
         } else if self.neighbors.push(keys).is_err() {
-            // Table full: overwrite the first entry rather than dropping the
-            // freshly verified neighbor (bounded, simple eviction).
-            //
-            // Note what this does *not* do: the slot it takes may hold a live
-            // member, and replacing that entry severs its data plane exactly
-            // the way the refusal above exists to prevent. An adversary who
-            // can fill the table — which costs a certificate per slot, so a
-            // mass misissuance rather than the single one this rule is scoped
-            // to — can therefore still push a live member out and then take
-            // its address. Left as it is deliberately: refusing to evict a
-            // live entry instead would mean a full table could never admit a
-            // new neighbor, which is a worse and more easily reached denial.
-            // See the MR for #50 and the follow-up it names.
-            if let Some(first) = self.neighbors.first_mut() {
-                *first = keys;
-                // The displaced member's keys are gone under its own address —
-                // the same loss expiry inflicts, to be reconciled the same way
-                // (see `key_generation`). This is the path that makes that
-                // counter's consumer a *reconciliation* rather than an expiry
-                // handler: no clock is involved here at all.
-                self.key_generation = self.key_generation.wrapping_add(1);
+            let now = self.now_secs();
+            let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now) else {
                 crate::load::report_full_table(Severity::Warning, "neighbor_keys");
+                return Cached::RefusedFull;
+            };
+            // Not `remove`, whose return value is a 352-byte entry on the
+            // WL55's stack, under signature verification.
+            self.neighbors.copy_within(oldest + 1.., oldest);
+            if let Some(last) = self.neighbors.last_mut() {
+                *last = keys;
             }
+            // The displaced member's keys are gone under its own address,
+            // the same loss expiry inflicts, to be reconciled the same way
+            // (see `key_generation`). No clock need have moved: this is the
+            // path that makes that counter's consumer a *reconciliation*
+            // rather than an expiry handler.
+            self.key_generation = self.key_generation.wrapping_add(1);
+            crate::load::report_full_table(Severity::Info, "neighbor_keys");
         }
         Cached::Stored
     }
@@ -792,7 +907,6 @@ mod tests {
     use super::*;
 
     use super::super::testutil::*;
-    use beans_rs::known_bug;
     use wayfinder_auth::Authority;
 
     /// **Gap 3.** Certificate expiry is the mesh's *passive* revocation
@@ -1457,7 +1571,7 @@ mod tests {
     }
 
     /// Once the neighbor table is at capacity, a newly verified neighbor evicts
-    /// the crude first slot (matching `cache_neighbor`'s eviction policy) —
+    /// the one cached first when none is in use (`cache_neighbor`'s policy) —
     /// its cached cert is gone too, not just its `VerifiedCert`.
     #[test]
     fn neighbor_cert_evicted_with_table_slot() {
@@ -1477,7 +1591,7 @@ mod tests {
             "first entry present pre-eviction"
         );
 
-        // One more distinct originator: the crude policy overwrites slot 0.
+        // One more distinct originator takes the slot of the first.
         let mut over = member(&authority, 200, mac(200), 1_000_000);
         let (mut buf, len) = bare_ogm(mac(200), 1);
         let len = over.augment_ogm(0, &mut buf, len).unwrap();
@@ -2049,7 +2163,6 @@ mod tests {
     /// The replay-counter rows of members that have left must not keep a
     /// member that arrives later from being heard. None of the senders here is
     /// in the neighbour cache, which is what a member that left looks like.
-    #[known_bug("wf-0gqn", expected = "a new neighbour's frame was dropped")]
     #[test]
     fn a_new_neighbor_is_heard_after_as_many_departed_ones_as_there_are_rows() {
         let authority = Authority::from_seed(&[7u8; 32], 42);
@@ -2066,5 +2179,355 @@ mod tests {
             CounterVerdict::Accepted,
             "a new neighbour's frame was dropped"
         );
+    }
+
+    /// The same through the public path, on a node with two rows: the member
+    /// that takes a row over is heard, and the row it takes is the one whose
+    /// key is gone. The other row is the older of the two, but its member's key
+    /// is still cached, so dropping it would let a recorded frame in again.
+    #[test]
+    fn a_reused_row_never_belongs_to_a_neighbor_whose_key_is_cached() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let kp = Keypair::from_seed(&[9; 32]);
+        let cert = authority.issue_cert(mac(9), kp.ed_pubkey(), kp.x_pubkey(), 0, 1000);
+        let mut node: OgmAuth<2, 4, 2, 2> =
+            OgmAuth::with_capacities(kp, cert, authority.trust_anchor());
+        node.set_time(Duration::from_secs(100), Clocked::At(100));
+
+        // A member's verified OGM caches its key; its tagged frame takes a row.
+        let admit = |node: &mut OgmAuth<2, 4, 2, 2>, n: u8| {
+            let mut peer = member(&authority, n, mac(n), 1000);
+            let (mut buf, len) = bare_ogm(mac(n), 1);
+            let len = peer.augment_ogm(0, &mut buf, len).expect("augment");
+            assert_eq!(node.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+            let node_cert = authority
+                .trust_anchor()
+                .verify_cert(&node.cert, Clocked::At(100))
+                .expect("the node's own certificate is valid");
+            let key = peer
+                .keypair
+                .pairwise_key(&node_cert.x_pubkey)
+                .expect("a seeded test key is contributory");
+            let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+            trailer[..8].copy_from_slice(&1u64.to_be_bytes());
+            trailer[8..].copy_from_slice(&frame_tag(&key, 1, &mac(n).0, b"frame"));
+            trailer
+        };
+        let from_1 = admit(&mut node, 1);
+        let from_2 = admit(&mut node, 2);
+        assert!(node.verify_directed(mac(2), b"frame", &from_2));
+        node.set_time(Duration::from_secs(110), Clocked::At(110));
+        assert!(node.verify_directed(mac(1), b"frame", &from_1));
+
+        // Long after both fell silent, the third member's key displaces the
+        // first cached, member 1's.
+        node.set_time(Duration::from_secs(1000), Clocked::At(110));
+        let from_3 = admit(&mut node, 3);
+        assert!(!node.has_live_key(mac(1)) && node.has_live_key(mac(2)));
+
+        assert!(
+            node.verify_directed(mac(3), b"frame", &from_3),
+            "the new neighbour is heard"
+        );
+        assert!(
+            !node.verify_directed(mac(2), b"frame", &from_2),
+            "a frame already accepted from a cached neighbour stays refused"
+        );
+        assert!(
+            !node.verify_directed(mac(3), b"frame", &from_3),
+            "the reused row guards its new owner"
+        );
+    }
+
+    /// Among rows whose key is gone, the one silent for longest is reused. A
+    /// member still on the air whose key was displaced keeps its record.
+    #[test]
+    fn the_row_silent_for_longest_is_reused_first() {
+        let authority = Authority::from_seed(&[7u8; 32], 42);
+        let mut auth = member(&authority, 1, mac(1), 1000);
+        let departed = |n: usize| Mac([2, 0, 0, 0, 1, n as u8]);
+        for n in 0..MAX_NEIGHBOR_KEYS {
+            let _ = auth.accept_recv_counter(departed(n), 1);
+        }
+        auth.set_time(Duration::from_secs(110), Clocked::At(110));
+        assert_eq!(
+            auth.accept_recv_counter(departed(0), 2),
+            CounterVerdict::Accepted
+        );
+
+        assert_eq!(
+            auth.accept_recv_counter(Mac([2, 0, 0, 0, 2, 0]), 1),
+            CounterVerdict::Accepted
+        );
+        assert_eq!(auth.recv_high_water(departed(0)), 2, "heard most recently");
+        assert_eq!(auth.recv_high_water(departed(1)), 0, "its row was reused");
+    }
+
+    /// A node that can hold four neighbours' keys, enrolled as member 100.
+    fn small_node(authority: &Authority) -> OgmAuth<4, 4, 2, 2> {
+        let kp = Keypair::from_seed(&[100; 32]);
+        let cert = authority.issue_cert(mac(100), kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000_000);
+        let mut node = OgmAuth::with_capacities(kp, cert, authority.trust_anchor());
+        node.set_time(Duration::from_secs(100), Clocked::At(100));
+        // A node is seeded at boot, and one that is not must not challenge.
+        let entropy = wayfinder_auth::SessionEntropy::from_random_bytes([100; 32]);
+        node.install_session(NonceSession::new(entropy));
+        node
+    }
+
+    /// Member `n` as `node` hears it: its signed OGM verifies at `node`, and it
+    /// has verified `node`'s, so each can hold the other's key.
+    fn heard(authority: &Authority, node: &mut OgmAuth<4, 4, 2, 2>, n: u8) -> OgmAuth {
+        let mut peer = member(authority, n, mac(n), 1_000_000);
+        let (mut buf, len) = bare_ogm(mac(100), 1);
+        let len = node.augment_ogm(0, &mut buf, len).expect("augment");
+        assert_eq!(peer.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+        hear_again(node, &mut peer, 1);
+        peer
+    }
+
+    /// `node` verifies another OGM of `peer`'s.
+    fn hear_again(node: &mut OgmAuth<4, 4, 2, 2>, peer: &mut OgmAuth, seqno: u32) {
+        let (mut buf, len) = bare_ogm(Mac(peer.cert.node_mac), seqno);
+        let len = peer.augment_ogm(0, &mut buf, len).expect("augment");
+        assert_eq!(node.verify_ogm(&buf[..len]), OgmVerdict::Verified);
+    }
+
+    /// `peer` sends `node` a directed frame, which verifies.
+    fn talks_to(peer: &mut OgmAuth, node: &mut OgmAuth<4, 4, 2, 2>) {
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        peer.tag_directed(mac(100), b"frame", &mut trailer)
+            .expect("the peer holds the node's key");
+        assert!(node.verify_directed(Mac(peer.cert.node_mac), b"frame", &trailer));
+    }
+
+    /// `peer` answers a challenge from `node`, as it goes over the air: the
+    /// response is a directed frame of its own.
+    fn proves_itself(peer: &mut OgmAuth, node: &mut OgmAuth<4, 4, 2, 2>) {
+        let m = Mac(peer.cert.node_mac);
+        let nonce = node.issue_challenge(m).expect("the node holds its key");
+        let body = peer
+            .answer_challenge(mac(100), &nonce)
+            .expect("the peer holds the node's key");
+        let mut frame = vec![BatmanPacketType::NextHopResponse.as_u8()];
+        frame.extend_from_slice(&body);
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        peer.tag_directed(mac(100), &frame, &mut trailer)
+            .expect("the peer holds the node's key");
+        assert!(node.verify_directed_nonce_fresh(m, &frame, &trailer));
+        // Whether the first answer is credited is not what these tests are about.
+        node.verify_challenge_response(m, &body);
+    }
+
+    /// wf-k3y5: a node caches a key for every originator it hears of, however
+    /// far away. More of them than there are slots must not push out the key of
+    /// a neighbour it is exchanging frames with.
+    #[test]
+    fn a_neighbor_in_use_keeps_its_key_when_the_cache_overflows() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut neighbor = heard(&authority, &mut node, 1);
+        proves_itself(&mut neighbor, &mut node);
+
+        for n in 2..40 {
+            let _ = heard(&authority, &mut node, n);
+            assert!(node.has_live_key(mac(1)), "pushed out by originator {n}");
+            assert!(node.has_live_key(mac(n)), "originator {n} got no slot");
+        }
+    }
+
+    /// Once a neighbour has answered a challenge its frames renew its hold, so
+    /// one that keeps talking is never challenged for it again. When it stops,
+    /// the hold runs out.
+    #[test]
+    fn frames_renew_a_hold_that_an_answer_started() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        node.set_key_hold(Duration::from_secs(60));
+        let mut neighbor = heard(&authority, &mut node, 1);
+        proves_itself(&mut neighbor, &mut node);
+
+        let mut others = 2..;
+        let mut fill = |node: &mut OgmAuth<4, 4, 2, 2>| {
+            for n in others.by_ref().take(4) {
+                let _ = heard(&authority, node, n);
+            }
+            node.has_live_key(mac(1))
+        };
+        for t in [150, 200, 250] {
+            node.set_time(Duration::from_secs(t), Clocked::At(100));
+            assert!(fill(&mut node), "at {t} s");
+            talks_to(&mut neighbor, &mut node);
+        }
+        node.set_time(Duration::from_secs(312), Clocked::At(100));
+        assert!(!fill(&mut node), "silent for longer than the hold");
+    }
+
+    /// A neighbour's frames recorded while it was here verify once more after
+    /// its replay row is reused (see `insert_recv_window`), so playing them
+    /// back must neither start a hold nor renew one that has run out.
+    #[test]
+    fn recorded_frames_cannot_hold_a_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut gone = heard(&authority, &mut node, 1);
+        proves_itself(&mut gone, &mut node);
+        let recorded = [(); 3].map(|()| {
+            let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+            gone.tag_directed(mac(100), b"frame", &mut trailer)
+                .expect("the peer holds the node's key");
+            trailer
+        });
+
+        // Its key goes, and its replay row with it.
+        node.set_time(Duration::from_secs(10_000), Clocked::At(10_000));
+        for n in 2..=5 {
+            let mut peer = heard(&authority, &mut node, n);
+            talks_to(&mut peer, &mut node);
+        }
+        node.set_time(Duration::from_secs(20_000), Clocked::At(20_000));
+        // Its advert comes round again, then the recording, in order.
+        hear_again(&mut node, &mut gone, 2);
+        for trailer in &recorded {
+            assert!(node.verify_directed(mac(1), b"frame", trailer), "setup");
+        }
+        for n in 6..=9 {
+            let _ = heard(&authority, &mut node, n);
+        }
+        assert!(!node.has_live_key(mac(1)), "held by a recording");
+    }
+
+    /// A key held for one identity is not held for another that takes its
+    /// address once its certificate has lapsed.
+    #[test]
+    fn a_new_identity_does_not_inherit_a_hold() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut b = member(&authority, 100, mac(100), 1_000_000);
+        let first = colliding_neighbor(&authority, 1, mac(1), 200, &b);
+        assert_eq!(b.cache_neighbor(first), Cached::Stored);
+        b.hold_key(mac(1));
+        // The first certificate has lapsed; the sweep has not run yet.
+        b.wall = Clocked::At(300);
+        let second = colliding_neighbor(&authority, 2, mac(1), 1_000, &b);
+        assert_eq!(b.cache_neighbor(second), Cached::Stored);
+        assert_eq!(b.neighbors().len(), 1);
+        assert_eq!(b.neighbors()[0].held_until, 0);
+    }
+
+    /// An advert says nothing about whether its sender is near: anyone can
+    /// replay one, and this node then challenges the address it names. Neither
+    /// may hold a slot, or adverts recorded elsewhere would fill the cache.
+    #[test]
+    fn being_challenged_or_sent_to_does_not_keep_a_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut trailer = [0u8; DIRECTED_TRAILER_LEN];
+        for n in 1..=4 {
+            let _ = heard(&authority, &mut node, n);
+            assert!(node.issue_challenge(mac(n)).is_some());
+            assert!(node.tag_directed(mac(n), b"frame", &mut trailer).is_some());
+        }
+
+        let mut neighbor = heard(&authority, &mut node, 5);
+        assert!(node.has_live_key(mac(5)), "a real neighbour got no slot");
+        talks_to(&mut neighbor, &mut node);
+    }
+
+    /// A signed keep-alive names no receiver, so a recording made near its
+    /// sender verifies anywhere. It must not hold a slot either.
+    #[test]
+    fn a_keepalive_does_not_keep_a_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=4 {
+            let mut peer = heard(&authority, &mut node, n);
+            let (mut buf, len) = bare_keepalive();
+            let len = peer.augment_keepalive(&mut buf, len).expect("augment");
+            assert!(node.verify_keepalive(mac(n), &buf[..len]));
+        }
+
+        let _ = heard(&authority, &mut node, 5);
+        assert!(node.has_live_key(mac(5)), "a real neighbour got no slot");
+    }
+
+    /// One radio holding many certificates can make every one of them talk to
+    /// this node. That fills the free slots and no more: a neighbour in use
+    /// keeps its key, however fast the others come.
+    #[test]
+    fn many_talking_identities_cannot_push_out_a_neighbor_in_use() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut neighbor = heard(&authority, &mut node, 1);
+        proves_itself(&mut neighbor, &mut node);
+
+        for n in 2..40 {
+            node.set_time(
+                Duration::from_secs(100) + Duration::from_millis(u64::from(n) * 100),
+                Clocked::At(100),
+            );
+            let mut sybil = heard(&authority, &mut node, n);
+            if node.has_live_key(mac(n)) {
+                proves_itself(&mut sybil, &mut node);
+            }
+            assert!(node.has_live_key(mac(1)), "pushed out by identity {n}");
+        }
+        talks_to(&mut neighbor, &mut node);
+    }
+
+    /// With every key in use a newcomer's advert is still believed, but its
+    /// key is not kept, and the node says its table is full.
+    #[test]
+    fn a_newcomer_is_refused_a_slot_while_every_key_is_in_use() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=4 {
+            let mut peer = heard(&authority, &mut node, n);
+            proves_itself(&mut peer, &mut node);
+        }
+
+        let raised = crate::load::alarms(|| {
+            let _ = heard(&authority, &mut node, 5);
+        });
+        assert!((1..=4).all(|n| node.has_live_key(mac(n))));
+        assert!(!node.has_live_key(mac(5)));
+        assert_eq!(raised.len(), 1, "{raised:?}");
+        assert_eq!(raised[0].detail.as_str(), "table=neighbor_keys");
+    }
+
+    /// A neighbour that has gone gives its slot up, though its adverts are
+    /// still being relayed here; one still talking does not.
+    #[test]
+    fn a_neighbor_that_went_silent_gives_its_slot_up() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        let mut peers: Vec<_> = (1..=4).map(|n| heard(&authority, &mut node, n)).collect();
+        for peer in &mut peers {
+            proves_itself(peer, &mut node);
+        }
+
+        node.set_time(Duration::from_secs(100_000), Clocked::At(100_000));
+        for peer in &mut peers {
+            hear_again(&mut node, peer, 2);
+        }
+        proves_itself(&mut peers[0], &mut node);
+        for n in 5..=7 {
+            let _ = heard(&authority, &mut node, n);
+            assert!(node.has_live_key(mac(n)), "{n} got no slot");
+        }
+        assert!(node.has_live_key(mac(1)), "still talking");
+        assert!((2..=4).all(|n| !node.has_live_key(mac(n))));
+    }
+
+    /// Among keys nobody is using, the one cached first goes first, so a
+    /// neighbour just heard has the longest to be challenged and answer.
+    #[test]
+    fn the_unused_key_cached_first_goes_first() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=6 {
+            let _ = heard(&authority, &mut node, n);
+        }
+        assert!((1..=2).all(|n| !node.has_live_key(mac(n))));
+        assert!((3..=6).all(|n| node.has_live_key(mac(n))));
     }
 }

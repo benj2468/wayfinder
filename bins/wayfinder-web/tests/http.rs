@@ -296,8 +296,8 @@ async fn the_wasm_bundle_is_revalidated_rather_than_reused_blind() {
             .headers()
             .get("cache-control")
             .and_then(|v| v.to_str().ok()),
-        Some("no-cache"),
-        "and must be revalidated before a cached copy is reused"
+        Some("private, no-cache"),
+        "kept out of shared caches, and revalidated before a cached copy is reused"
     );
 }
 
@@ -325,16 +325,19 @@ async fn revalidating_the_bundle_costs_a_304_not_another_copy() {
         )
         .await
         .unwrap();
-    let last_modified = first
+    let etag = first
         .headers()
-        .get("last-modified")
+        .get("etag")
         .expect("the bundle is served with a validator to revalidate against")
-        .clone();
+        .to_str()
+        .unwrap()
+        .to_owned();
 
     let second = app
         .oneshot(
             Request::get("/pkg/wayfinder-web.wasm")
-                .header("if-modified-since", last_modified)
+                // Weak, as a proxy that compressed the body sends it back.
+                .header("if-none-match", format!("W/{etag}"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -348,6 +351,49 @@ async fn revalidating_the_bundle_costs_a_304_not_another_copy() {
     );
     let body = second.into_body().collect().await.unwrap().to_bytes();
     assert!(body.is_empty(), "and carries no body");
+}
+
+/// A bundle that changed is sent again even though its mtime did not.
+///
+/// Every file in a Nix store path is dated 1970, so a date cannot tell two
+/// builds apart. A `304` here pairs a new page with an old bundle, for good.
+#[tokio::test]
+async fn a_new_bundle_with_the_old_mtime_is_sent_again() {
+    let site = common::SiteRoot::new();
+    let conn = common::serve_mock_node().await;
+    let app = wayfinder_web::server::build_router(
+        site.options(),
+        common::static_access(conn),
+        common::test_hosts(),
+    );
+    let get = |header: &str, value: &str| {
+        app.clone().oneshot(
+            Request::get("/pkg/wayfinder-web.wasm")
+                .header(header, value)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+
+    site.write_bundle(b"old build");
+    let old = get("accept", "*/*").await.unwrap();
+    let etag = old.headers()["etag"].to_str().unwrap().to_owned();
+    assert!(
+        !old.headers().contains_key("last-modified"),
+        "no date is offered as a validator"
+    );
+
+    site.write_bundle(b"new build");
+    for (header, value) in [
+        ("if-none-match", etag.as_str()),
+        // What a browser that cached a bundle before `ETag` existed sends.
+        ("if-modified-since", "Thu, 01 Jan 1970 00:00:01 GMT"),
+    ] {
+        let response = get(header, value).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{header}");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"new build", "{header}");
+    }
 }
 
 /// The page itself must not be cached either: served stale, it would hand the

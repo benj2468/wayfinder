@@ -136,8 +136,10 @@ test-workspace:
 # failure. Copy `example.hil.toml` to get started.
 #
 # To flash a DK, run `just flash-nrf52840`: it writes the bootloader, then runs
-# the application's `cargo run --release`, whose runner flashes it and attaches
-# RTT. Other boards: `cargo run --release` in the board's own directory.
+# the application, whose runner flashes it and attaches RTT. Every other board
+# has its own `just flash-<board>`. Prefer these to a bare `cargo run --release`
+# in a board's directory, which builds with the devShell's nightly and not with
+# the compiler the stack gate checked.
 
 [doc("Run the hardware tests against the boards in hil.toml.")]
 hil *ARGS:
@@ -177,9 +179,7 @@ hil-list:
 # - Single-board bench, so no `--probe` selector — the same assumption
 #   `hil-list` makes.
 [doc("Erase the DK, reflash it, and run the tests that need a blank board.")]
-hil-fresh:
-    cd bins/wayfinder-nrf52840-boot && cargo build --release --locked
-    cd bins/wayfinder-nrf52840 && cargo build --release
+hil-fresh: (_ci-rust "bins/wayfinder-nrf52840-boot" "cargo build --release --locked") build-nrf52840-release
     probe-rs erase --chip nRF52840_xxAA
     probe-rs download --chip nRF52840_xxAA \
         bins/wayfinder-nrf52840-boot/target/{{ bare_metal_target }}/release/wayfinder-nrf52840-boot
@@ -491,7 +491,7 @@ clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle cli
 # property of the compiler: on one tree the devShell's nightly put the WL55's
 # deepest chain at 49% of its stack and CI's 1.96 put it at 67%, so a local
 # pass meant nothing. `_ci-rust` runs each recipe below on the toolchain CI's
-# image carries -- kept in step with `FROM rust:1.96-slim` and its `rustup`
+# image carries -- kept in step with `FROM rust:1.100.1-slim` and its `rustup`
 # lines in `containers/testenv.Dockerfile` -- and the recipes repeat CI's
 # `build-stack-budget` commands rather than depending on the devShell's
 # `build-*` ones.
@@ -499,13 +499,18 @@ clippy-embedded: clippy-nrf52840 clippy-nrf52840-boot clippy-nrf52840-dongle cli
 stack-budget: stack-budget-nrf52840 stack-budget-nrf52840-dongle stack-budget-stm32f411 stack-budget-wl55jc stack-budget-esp32c6
 
 # Runs `cmd` in `dir` with CI's stable Rust first on `PATH`: the same channel as
-# `containers/testenv.Dockerfile`'s `FROM rust:1.96-slim`, with the
+# `containers/testenv.Dockerfile`'s `FROM rust:1.100.1-slim`, with the
 # bare-metal targets and `llvm-tools-preview` it adds (`scripts/stack-budget.py`
 # finds `llvm-objdump` through `rustc --print sysroot`). Built from the flake's
 # locked `fenix` input on first use and cached in the store after, rather than
 # put in the devShell, so a shell does not download a second toolchain it may
-# never use. Bump `channel` and `sha256` together when the image moves
-# (`nix-prefetch-url https://static.rust-lang.org/dist/channel-rust-<v>.toml`).
+# never use. The release is `nix/rust-manifest.nix`'s.
+#
+# The recipes that build an image to flash go through this too (wf-pbkg). The
+# gate says nothing about a board running another compiler's image: one tree's
+# WL55 chain has differed by 3.4 KB between the two. The debug `build-*` and the
+# `clippy-*` recipes stay on the devShell's toolchain, since nobody flashes what
+# they produce.
 [private]
 [positional-arguments]
 _ci-rust dir cmd:
@@ -514,16 +519,13 @@ _ci-rust dir cmd:
     toolchain="$(nix build --impure --no-link --print-out-paths --expr '
       let
         fenix = (builtins.getFlake "{{justfile_directory()}}").inputs.fenix.packages.${builtins.currentSystem};
-        channel = {
-          channel = "1.96.1";
-          sha256 = "sha256-h+t2xTBz5yt2YIO+1VMIIGlCU7gyp2LYOFvaV1nwOXU=";
-        };
+        manifest = import "{{justfile_directory()}}/nix/rust-manifest.nix";
       in
       fenix.combine [
-        ((fenix.toolchainOf channel).withComponents [ "cargo" "rustc" "llvm-tools-preview" ])
-        (fenix.targets.thumbv7em-none-eabihf.toolchainOf channel).rust-std
-        (fenix.targets.thumbv7em-none-eabi.toolchainOf channel).rust-std
-        (fenix.targets.riscv32imac-unknown-none-elf.toolchainOf channel).rust-std
+        ((fenix.fromManifestFile manifest).withComponents [ "cargo" "rustc" "llvm-tools-preview" ])
+        (fenix.targets.thumbv7em-none-eabihf.fromManifestFile manifest).rust-std
+        (fenix.targets.thumbv7em-none-eabi.fromManifestFile manifest).rust-std
+        (fenix.targets.riscv32imac-unknown-none-elf.fromManifestFile manifest).rust-std
       ]')"
     cd "$1"
     PATH="$toolchain/bin:$PATH" sh -c "$2"
@@ -556,8 +558,11 @@ _ci-rust dir cmd:
 # body and the steady-state loop share one coroutine. Splitting bring-up from
 # the run loop is the fix; raising this percentage is not, and a third increase
 # should be spent on that instead.
+#
+# Built with a firmware key, as `stack-budget-esp32` is and for its reason:
+# without one the image has no update path, and `footprint` measures this image.
 [doc("Check the nRF52840-DK image's stack budget.")]
-stack-budget-nrf52840: (_ci-rust "bins/wayfinder-nrf52840" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18")
+stack-budget-nrf52840: (_ci-rust "bins/wayfinder-nrf52840" "WAYFINDER_FIRMWARE_KEY=\"${WAYFINDER_FIRMWARE_KEY:-" + dummy_firmware_key + "}\" cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18")
 
 [doc("Check the nRF52840 dongle image's stack budget.")]
 stack-budget-nrf52840-dongle: (_ci-rust "bins/wayfinder-nrf52840-dongle" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 --task-poll-pct 18")
@@ -593,13 +598,13 @@ clean-embedded: clean-esp32 clean-esp32s3
 build-nrf52840:
     cd bins/wayfinder-nrf52840 && cargo build --locked
 
-# The profile that is actually flashed (`cargo run --release`), and so the one
-# `stack-budget-nrf52840` reads. `build-nrf52840` stays on `debug` because that
+# The profile and the compiler that are actually flashed, as in
+# `stack-budget-nrf52840`, which adds a dummy firmware key when the environment
+# has none. `build-nrf52840` stays on `debug` because that
 # is what CI's cross-compile check wants -- a fast type-and-link check of the
 # bare-metal target.
 [doc("Build the nRF52840-DK firmware in release, as flashed.")]
-build-nrf52840-release:
-    cd bins/wayfinder-nrf52840 && cargo build --release --locked
+build-nrf52840-release: (_ci-rust "bins/wayfinder-nrf52840" "cargo build --release --locked")
 
 [doc("Lint the nRF52840-DK firmware.")]
 clippy-nrf52840:
@@ -608,14 +613,14 @@ clippy-nrf52840:
 # The bootloader first: the application links at 0x7000 and runs only behind
 # it. Its runner is `probe-rs download`, which returns; the application's is
 # `probe-rs run`, which resets the part (starting the bootloader, which jumps
-# to the application) and attaches RTT. Once a DK has the bootloader, a bare
-# `cargo run --release` in `bins/wayfinder-nrf52840` reflashes the
-# application alone; this recipe is for a blank DK or one still on the
-# pre-A/B layout.
+# to the application) and attaches RTT. Once a DK has the bootloader,
+# `flash-nrf52840-app` reflashes the application alone; this recipe is for a
+# blank DK or one still on the pre-A/B layout.
 [doc("Flash the nRF52840-DK: its bootloader, then the firmware (attaches RTT).")]
-flash-nrf52840:
-    cd bins/wayfinder-nrf52840-boot && cargo run --release --locked
-    cd bins/wayfinder-nrf52840 && cargo run --release --locked
+flash-nrf52840: (_ci-rust "bins/wayfinder-nrf52840-boot" "cargo run --release --locked") flash-nrf52840-app
+
+[doc("Flash the nRF52840-DK's firmware alone, behind the bootloader it already has.")]
+flash-nrf52840-app: (_ci-rust "bins/wayfinder-nrf52840" "cargo run --release --locked")
 
 # Its own workspace so the application's `embassy-nrf` features never unify into
 # it (design 31 §10). Its `build.rs` reads the DK's `memory.x` for its linker
@@ -635,8 +640,12 @@ build-nrf52840-dongle:
     cd bins/wayfinder-nrf52840-dongle && cargo build --locked
 
 [doc("Build the nRF52840 dongle firmware in release, as flashed.")]
-build-nrf52840-dongle-release:
-    cd bins/wayfinder-nrf52840-dongle && cargo build --release --locked
+build-nrf52840-dongle-release: (_ci-rust "bins/wayfinder-nrf52840-dongle" "cargo build --release --locked")
+
+# Over USB DFU, so hold the reset button until LD2 pulses red first; see
+# `bins/wayfinder-nrf52840-dongle/runner.sh`.
+[doc("Flash the nRF52840 dongle over its bootloader's USB DFU.")]
+flash-nrf52840-dongle: (_ci-rust "bins/wayfinder-nrf52840-dongle" "cargo run --release --locked")
 
 [doc("Lint the nRF52840 dongle firmware.")]
 clippy-nrf52840-dongle:
@@ -645,8 +654,10 @@ clippy-nrf52840-dongle:
 # `--release` is not optional here: 512 KB of flash doesn't fit the crypto stack
 # unoptimized.
 [doc("Build the NUCLEO-F411RE firmware.")]
-build-stm32f411:
-    cd bins/wayfinder-stm32f411 && cargo build --release --locked
+build-stm32f411: (_ci-rust "bins/wayfinder-stm32f411" "cargo build --release --locked")
+
+[doc("Flash the NUCLEO-F411RE (attaches RTT).")]
+flash-stm32f411: (_ci-rust "bins/wayfinder-stm32f411" "cargo run --release --locked")
 
 [doc("Lint the NUCLEO-F411RE firmware.")]
 clippy-stm32f411:
@@ -657,8 +668,10 @@ clippy-stm32f411:
 # at all (design 25 4.1, where the unoptimized figure is 333 KB). A debug build
 # is not a smaller version of what ships.
 [doc("Build the NUCLEO-WL55JC firmware.")]
-build-wl55jc:
-    cd bins/wayfinder-wl55jc && cargo build --release --locked
+build-wl55jc: (_ci-rust "bins/wayfinder-wl55jc" "cargo build --release --locked")
+
+[doc("Flash the NUCLEO-WL55JC (attaches RTT).")]
+flash-wl55jc: (_ci-rust "bins/wayfinder-wl55jc" "cargo run --release --locked")
 
 # `--examples` too: `hil_reyax_echo` is built only by a hardware test, so this
 # is the one place that keeps it compiling. Built without
@@ -730,8 +743,7 @@ footprint-diff base head:
 # afterwards, the management API. `--monitor` shows that API's binary framing,
 # not logs; read those with `wayfinderctl --serial <port> logs`.
 [doc("Flash the ESP32-C6 over its native USB port.")]
-flash-esp32c6:
-    cd bins/wayfinder-esp32c6 && cargo run --locked --release
+flash-esp32c6: (_ci-rust "bins/wayfinder-esp32c6" "cargo run --release --locked")
 
 # `blue`'s nRF backend is unwired: both nRF boards moved to 802.15.4, which
 # contends with BLE for the same RADIO peripheral, so nothing links

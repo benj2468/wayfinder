@@ -3,6 +3,7 @@
 use core::time::Duration;
 use std::sync::Arc;
 
+use interfaces::frame::LinkFrame;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -14,6 +15,7 @@ use wayfinder_alarm::SharedBoard;
 use wayfinder_alarm::with_board;
 use wayfinder_server::PolledServer;
 use wayfinder_tick_driver::Driver;
+use zerocopy::FromBytes;
 
 use crate::auth::PyKeypair;
 use crate::auth::PyMembershipCert;
@@ -165,6 +167,20 @@ impl PyDriver {
         Ok(())
     }
 
+    /// Take back `frame`, one [`poll_egress`](Self::poll_egress) returned that
+    /// will not be sent, so this node does not count it as lost by the
+    /// neighbour it was for. Raises `MalformedFrameError` if `frame` doesn't
+    /// parse as an on-wire link frame.
+    fn void_sent(&mut self, frame: &[u8]) -> PyResult<()> {
+        let frame = LinkFrame::ref_from_bytes(frame).map_err(|_| {
+            MalformedFrameError::new_err("frame does not parse as a well-formed on-wire link frame")
+        })?;
+        if let Some(auth) = self.inner.router_mut().auth_mut() {
+            auth.void_directed_sent(frame.dst, &frame.payload);
+        }
+        Ok(())
+    }
+
     /// Pop the next frame staged for transmission on interface `idx`, if any
     /// (on-wire bytes, ready to hand to whatever carries that interface).
     fn poll_egress<'py>(&mut self, py: Python<'py>, idx: usize) -> Option<Bound<'py, PyBytes>> {
@@ -243,8 +259,8 @@ impl PyDriver {
     }
 
     /// `(used, capacity)` of the originator table. At capacity the
-    /// least-recently-heard originator is evicted to admit a new one, so a
-    /// saturated table changes what the candidate set means.
+    /// originator that has gone longest without carrying traffic is evicted to
+    /// admit a new one, so a saturated table changes what the candidate set means.
     fn originator_occupancy(&self) -> (usize, usize) {
         self.inner.router().originator_occupancy()
     }
@@ -264,7 +280,8 @@ impl PyDriver {
     /// Pair this with [`set_epoch_unix`](Self::set_epoch_unix). Certificate
     /// validity is judged in unix seconds while `tick` counts monotonic
     /// milliseconds from zero, so without an epoch the auth clock never leaves
-    /// 0 and every validity window is judged against the wrong time.
+    /// 0 and every validity window is judged against the wrong time. Pair it
+    /// with [`seed_session`](Self::seed_session) too, or it proves no next hop.
     fn set_auth(&mut self, keypair: &PyKeypair, cert: &PyMembershipCert, anchor: &PyTrustAnchor) {
         self.inner
             .router_mut()
@@ -275,8 +292,8 @@ impl PyDriver {
     /// entropy (design 51 §4.4), as a real node does from its RNG at every
     /// boot. A second call is ignored.
     ///
-    /// Without it, challenge nonces repeat across a simulated reboot and an
-    /// answer recorded before it proves the neighbour again (wf-qnp6). The
+    /// Without it, a node with auth on proves no neighbour and so routes to
+    /// nobody, because its nonces would repeat across a reboot (wf-qnp6). The
     /// simulator derives the bytes from its run seed, the node and its boot
     /// count, so a run stays reproducible.
     ///
@@ -369,6 +386,18 @@ impl PyDriver {
             .auth()
             .map(|auth| auth.neighbors().iter().map(|n| PyMac(n.cert.mac)).collect())
             .unwrap_or_default()
+    }
+
+    /// The conditions this node has raised and not cleared, each as its kind
+    /// and what it is about (a node as colon-separated hex), both as the node
+    /// logs them.
+    fn alarms(&self) -> Vec<(&'static str, String)> {
+        self.alarms
+            .snapshot()
+            .alarms
+            .iter()
+            .map(|a| (a.kind.as_str(), a.subject.to_string()))
+            .collect()
     }
 
     /// Whether `mac` currently holds a valid next-hop proof — it answered a

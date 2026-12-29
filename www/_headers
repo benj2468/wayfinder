@@ -44,3 +44,6 @@
 # logo; a day's cache spares a repeat visit three downloads.
 /fonts/*
   Cache-Control: public, max-age=86400
+
+# No "no-transform" on the pages, though it stops Cloudflare rewriting them: it
+# also turns compression off, which made / 28 KB instead of 8 (wf-f80t).

@@ -57,6 +57,16 @@ def test_a_first_hop_that_drops_everything_raises_the_alarm_within_the_timeout()
     assert raised - 20.0 <= delivery.timeout_s(0.1) + 1.5
 
 
+def test_three_lost_reports_in_a_row_do_not_alarm():
+    # Reports cross the same lossy air as the data: a flow that delivers
+    # everything must not read as failing because some of them did not arrive.
+    flow = make_flow(rate_hz=5.0, end_s=60.0)
+    lost = {t for t, _, _ in delivery.report_times(flow)[8:11]}
+    ledger = delivery.judge(flow, report_arrives=lambda t: t not in lost)
+    assert all(v.received for v in ledger.verdicts)
+    assert not ledger.alarms
+
+
 def test_the_first_window_folds_from_one_like_any_other():
     # Design 46 §3.4: an unjudged first hop reads 1.0, so its first window
     # counts for half.

@@ -108,7 +108,6 @@ wayfinder-clock-trust = { path = "./libs/wayfinder-clock-trust" }
 wayfinder-storage = { path = "./libs/wayfinder-storage", default-features = false }
 wayfinder-driver-core = { path = "./libs/wayfinder-driver-core" }
 wayfinder-driver = { path = "./libs/wayfinder-driver" }
-wayfinder-embedded-driver = { path = "./libs/wayfinder-embedded-driver" }
 wayfinder-client = { path = "./libs/wayfinder-client" }
 beans-rs = { path = "./libs/beans-rs" }
 # **No features here, and that is deliberate.** Cargo features are additive and

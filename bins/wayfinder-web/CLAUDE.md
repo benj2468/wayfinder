@@ -241,8 +241,10 @@ revalidate subresources. The favicon opts out with its own header; anything else
 that wants a cache must do the same, deliberately.
 
 `/pkg` gets its own `ServeDir` rather than riding leptos's static-file fallback,
-only because that fallback ignores `If-Modified-Since` — under `no-cache` it
-would re-send the whole wasm bundle on every page view instead of a `304`.
+so that `validate_by_content` can wrap it: an `ETag` hashed from the bytes, and
+`private` to keep Cloudflare from storing it. **Never validate the bundle by
+date.** Every file in a Nix store path is dated 1970, so `Last-Modified` answers
+`304` to a browser holding any older build, and a deploy leaves it dead.
 
 cargo-leptos's `hash-files` would make the drift *impossible* rather than merely
 detectable, by putting a content hash in the bundle filenames. It is off: the

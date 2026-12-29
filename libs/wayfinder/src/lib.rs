@@ -516,6 +516,16 @@ pub struct InterfaceThroughput {
     pub tx_fps: f64,
 }
 
+/// The `i_max` of an interface's OGM schedule in milliseconds, or the default
+/// one's where none is configured.
+fn i_max_ms(timer: Option<&batman::TrickleTimer>) -> u32 {
+    timer
+        .map_or(batman::DEFAULT_OGM_INTERVAL, |t| t.i_max())
+        .as_millis()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
 /// Wire length of a link frame carrying a `payload_len`-byte payload: the
 /// Ethernet-shaped header `[dst: Mac][src: Mac][protocol: u16]` plus the
 /// payload.  The receive path measures throughput in these whole-frame bytes so
@@ -1000,6 +1010,7 @@ impl<
     pub fn set_link_features(&mut self, idx: usize, features: crate::features::LinkFeatures) {
         if idx < INTERFACES {
             self.link_features[idx] = features;
+            self.batman.set_sends_data(idx, features.tx_data);
             self.touch_iface(idx);
         }
     }
@@ -1073,7 +1084,7 @@ impl<
                 reflood::Due::Reflood(slot, _) => {
                     let ogm = self.refloods.ogm(slot);
                     let Some(len) = self.batman.refresh_reflood(now, ogm, tx_buf) else {
-                        trace_drop("route gone while its OGM waited to be re-flooded");
+                        trace_drop("no route left to offer when its OGM was due to be re-flooded");
                         self.refloods.forget(slot);
                         continue;
                     };
@@ -1333,6 +1344,13 @@ impl<
         self.batman.ogm_refloods_suppressed()
     }
 
+    /// How many times a better path took the slot of one a full record already
+    /// held, across every originator: see
+    /// [`batman::BatmanEngine::path_displacements`].
+    pub fn path_displacements(&self) -> u32 {
+        self.batman.path_displacements()
+    }
+
     /// How many OGMs this node dropped as its own re-flood, echoed back by a
     /// neighbour — see [`batman::BatmanEngine::ogm_echoes_dropped`].
     pub fn ogm_echoes_dropped(&self) -> u32 {
@@ -1541,9 +1559,11 @@ impl<
         // Routes, link-quality, ident mappings, and broadcast-dedup state were
         // all learned under the previous (or no) auth regime and are stale the
         // instant this node's identity/anchor changes — drop them so the node
-        // re-converges cleanly under the new auth.  The engine reset also latches
-        // a topology change, so the node re-announces promptly.
+        // re-converges cleanly under the new auth. The neighbors do not know
+        // this node under it either, and its schedule may have backed off while
+        // it was silent, so it announces itself now.
         self.batman.reset();
+        self.batman.announce();
         self.ident_table.clear();
         self.link_quality.clear();
     }
@@ -1591,9 +1611,16 @@ impl<
     /// [`apply_runtime_lazy_cert_distribution`](Self::apply_runtime_lazy_cert_distribution).
     /// Kept distinct from the plain setter so startup wiring never spuriously
     /// marks the node as running a runtime override.
+    ///
+    /// A node this unlocks announces itself at once: its schedule backed off
+    /// while it was silent, and its neighbors do not know it.
     pub fn apply_runtime_require_auth(&mut self, require: bool) {
+        let was_locked = self.auth_locked();
         self.require_auth = require;
         self.runtime_config_active = true;
+        if was_locked && !self.auth_locked() {
+            self.batman.announce();
+        }
     }
 
     /// Set the lazy-cert-distribution policy: when `true`,
@@ -1733,29 +1760,30 @@ impl<
     ///
     /// Every shell that runs a real node calls this once at startup, whether
     /// or not auth is configured, and before or after restoring a stored
-    /// credential: the two orders give the same state. Without it, challenge
-    /// and renewal nonces fall back to a key that is the same in every
-    /// session, so a node's `k`-th nonce repeats after every restart and an
-    /// answer recorded in an earlier session proves the neighbour again
-    /// (wf-qnp6, design 51).
+    /// credential: the two orders give the same state. Without it the node
+    /// issues and answers no next-hop challenge and requests no renewal, since
+    /// its nonces would repeat after every restart and an answer recorded in
+    /// an earlier session would prove the neighbour again (wf-qnp6, design 51
+    /// §4.2). It counts what it refused in
+    /// [`challenges_refused_unseeded`](auth::OgmAuth::challenges_refused_unseeded).
     ///
     /// A second call is ignored, wherever the first session is held, so
     /// nothing can restart the counter under a new key mid-session. Its only
     /// callers are shells' startup paths, so a second call is a programming
     /// error in one function and is not counted.
     pub fn seed_session(&mut self, entropy: wayfinder_auth::SessionEntropy) {
-        let session = auth::NonceSession::new(entropy);
         match self.auth.as_mut() {
-            Some(auth) if !auth.has_session() => auth.install_session(session),
-            None if self.nonce_session.is_none() => self.nonce_session = Some(session),
+            Some(auth) if !auth.has_session() => auth.seed_session(entropy),
+            None if self.nonce_session.is_none() => {
+                self.nonce_session = Some(auth::NonceSession::new(entropy));
+            }
             _ => debug!("nonce session already seeded; ignoring a second seed"),
         }
     }
 
     /// Whether this node holds a nonce session, in the router or in its
-    /// installed auth state. `false` means its challenge nonces repeat across
-    /// restarts: a shell that never called
-    /// [`seed_session`](Self::seed_session).
+    /// installed auth state. `false` means it can prove no neighbour: a shell
+    /// that never called [`seed_session`](Self::seed_session).
     pub fn nonce_session_seeded(&self) -> bool {
         self.nonce_session.is_some() || self.auth.as_ref().is_some_and(auth::OgmAuth::has_session)
     }
@@ -1836,9 +1864,10 @@ impl<
         // tick prunes on the same predicate, but a management read landing
         // between the two would still show the node an operator was just told
         // is gone — which is exactly what it looked like from the dashboard.
-        let batman = &self.batman;
+        // By the shun rather than by the routing table: a new neighbour whose
+        // OGM brought the revocation is measured already and not yet routed.
         self.link_quality
-            .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+            .retain_live(|neighbor| !auth.is_shunned(neighbor));
     }
 
     /// Give back revocation records this node stored before a restart, and
@@ -1916,6 +1945,9 @@ impl<
     /// authority re-admitted carries its new certificate only inside those, and
     /// caching it is the one thing that clears the shun.
     ///
+    /// A frame whose link source is this node's own address is dropped after
+    /// its throughput is counted, whatever it carries: no neighbor sent it.
+    ///
     /// [`auth_locked`]: CentralRouter::auth_locked
     /// [`OgmAuth::is_shunned`]: crate::auth::OgmAuth::is_shunned
     pub fn handle_frame_with_metrics<'rx, 'tx>(
@@ -1976,6 +2008,9 @@ impl<
         // reaches the frames no pairwise tag can cover — broadcasts — which is
         // the class a revoked node on a shared segment actually floods.
         let shunned = self.auth.as_ref().is_some_and(|auth| auth.is_shunned(src));
+        // Our own frame, heard back on another interface of the same segment,
+        // or a forgery. Dropped below, once the wire is accounted.
+        let own = src == self.self_ident();
 
         // 0. Update the link-quality table for the sender, keyed on the
         //    interface this frame arrived on.  Done before any further
@@ -2001,11 +2036,25 @@ impl<
         //    before the demux is what makes the clamp bite on the frame being
         //    clamped; a shunned sender is exempt only because its frames are
         //    dropped below anyway, so there is no clamp left to preserve.
-        if !shunned {
+        if !shunned && !own {
             let quality = normalize_quality(&metrics);
-            let full =
+            let now_ms = Millis::from_duration(now);
+            // The configured speeds even with auth on, unlike
+            // `interface_toward`: which row is dropped decides no route.
+            let (speeds, timers) = (&self.link_speeds, &self.batman.ogm_timers);
+            let link = |i| {
+                Some(EgressLink {
+                    speed: speeds.get(i).copied().unwrap_or_default(),
+                    i_max_ms: i_max_ms(timers.get(i)),
+                })
+            };
+            let full = self
+                .link_quality
+                .observe(now_ms, frame.src, iface_idx, quality, link);
+            if packet_type == Some(BatmanPacketType::Keepalive) {
                 self.link_quality
-                    .update(Millis::from_duration(now), frame.src, iface_idx, quality);
+                    .note_keepalive(now_ms, frame.src, iface_idx);
+            }
             if full {
                 // `Info`, since anyone in range can cause it.
                 load::report_full_table(Severity::Info, "link_quality");
@@ -2020,6 +2069,10 @@ impl<
         //     interface's real load. Excluding it would make the one metric
         //     that could explain a saturated link read zero.
         self.record_rx(iface_idx, link_frame_wire_len(frame.payload.len()), now);
+        if own {
+            trace_drop("frame from our own address");
+            return RxOutcome::empty();
+        }
         // A shunned sender is silenced for everything but the auth control
         // plane, which is deliberately still admitted.  A node the authority
         // re-admitted carries its new certificate only inside an OGM (resolved,
@@ -2158,7 +2211,7 @@ impl<
             _ => {}
         }
 
-        match self.authenticate_inbound(frame, packet_type) {
+        match self.authenticate_inbound(iface_idx, frame, packet_type) {
             auth::OgmVerdict::Verified => {}
             auth::OgmVerdict::Rejected => return RxOutcome::empty(),
             auth::OgmVerdict::NeedCert { orig, fp } => {
@@ -2234,6 +2287,7 @@ impl<
     #[inline(always)]
     fn authenticate_inbound(
         &mut self,
+        iface_idx: usize,
         frame: &LinkFrame,
         packet_type: Option<BatmanPacketType>,
     ) -> auth::OgmVerdict {
@@ -2264,7 +2318,13 @@ impl<
         // been copied into two tickets and a merge request as though
         // it still were.
         if packet_type == Some(BatmanPacketType::Ogm) {
-            return auth.verify_ogm(&frame.payload);
+            let verdict = auth.verify_ogm(&frame.payload);
+            if verdict == auth::OgmVerdict::Verified {
+                let i_max = i_max_ms(self.batman.ogm_timers.get(iface_idx));
+                let i_max = core::time::Duration::from_millis(i_max.into());
+                auth.note_neighbor_hash(frame.src, iface_idx, i_max, &frame.payload);
+            }
+            return verdict;
         }
         // Opt-in control-plane segregation for keep-alives too: when
         // auth is enabled, a keep-alive whose signature does not
@@ -2338,7 +2398,7 @@ impl<
             return RxOutcome {
                 forward: self
                     .auth
-                    .as_ref()
+                    .as_mut()
                     .and_then(|auth| auth.answer_challenge_frame(frame.src, body, tx_buf)),
                 deliver_local: None,
                 // Link-local by construction: the answer must go
@@ -2347,18 +2407,20 @@ impl<
                 pin_egress_iface: Some(iface_idx),
             };
         }
-        let tag = Self::inner_body(&frame.payload);
+        let body = Self::inner_body(&frame.payload);
         // Verifying is the auth module's; *crediting* the proof is
         // the engine's, and this is the seam between them. The
         // module never touches the proof table, so it can never
         // install a route on its own.
-        let proven = self
-            .auth
-            .as_mut()
-            .is_some_and(|auth| auth.verify_challenge_response(frame.src, tag));
-        if proven {
+        if let Some(auth) = self.auth.as_mut()
+            && auth.verify_challenge_response(frame.src, body)
+        {
             debug!(neighbor = ?frame.src, "auth: next hop proved itself");
+            // One that is not delivering still proves itself, and the engine
+            // then prefers any other way.
+            let refused = auth.is_quarantined(frame.src);
             self.batman.note_proven(now, frame.src, iface_idx);
+            self.batman.note_refused(now, frame.src, refused);
         }
         RxOutcome::empty()
     }
@@ -2383,8 +2445,7 @@ impl<
             && auth.take_trickle_reset_hint()
         {
             self.batman.reset_ogm_timers(now);
-            self.batman.revoke_originators(auth.macs_to_purge());
-            self.batman.purge_stale(now);
+            self.purge_revoked(now);
         }
         false
     }
@@ -2407,54 +2468,34 @@ impl<
         // decremented TTL, so the incoming size is the right
         // bound for those.
         let forward = if reply.protocol != 0 {
-            // A re-flood of an OGM *is* advertising its originator
-            // as reachable through us. Suppress it when the OGM
-            // arrived on a link we can't send data onto
-            // (`tx_data` off): we could never deliver to that
-            // originator, so advertising a route to it would
-            // black-hole any peer that then routed through us.
-            // The engine has already learned it into our local
-            // table (surfaced via the management API); we simply
-            // don't propagate it. See
-            // [`LinkFeatures::tx_data`](crate::features::LinkFeatures::tx_data).
+            // An OGM states its own length exactly (fixed
+            // header + `tvlv_len`), and a forwarded one is
+            // deliberately *not* the size of the frame that
+            // prompted it: the relay rewrites the TVLV
+            // region, adding its own `PrevSender` stamp and
+            // dropping the previous hop's. Sizing it from
+            // the incoming frame — correct for every other
+            // forward, where the reply is the same packet
+            // with a decremented TTL — would silently
+            // truncate exactly those trailing bytes, and
+            // the loop guard that stamp exists for would
+            // then never fire.
+            let len = reply_ogm_wire_len(&reply)
+                .unwrap_or_else(|| frame.payload.len().min(reply.payload.len()));
+            let payload = &reply.payload[..len];
             if packet_type == Some(BatmanPacketType::Ogm)
-                && !self.link_features(iface_idx).tx_data
-                && reply.payload.first() == Some(&BatmanPacketType::Ogm.as_u8())
+                && self.pace_reflood(now, iface_idx, frame, payload)
             {
-                trace_drop("not re-advertising an OGM learned on a tx_data-off link");
-                // No re-flood, so the originator gets an echo.
-                self.ogm_echo(frame, reply)
-                    .filter(|echo| !self.pace_reflood(now, iface_idx, frame, echo.payload))
+                None
             } else {
-                // An OGM states its own length exactly (fixed
-                // header + `tvlv_len`), and a forwarded one is
-                // deliberately *not* the size of the frame that
-                // prompted it: the relay rewrites the TVLV
-                // region, adding its own `PrevSender` stamp and
-                // dropping the previous hop's. Sizing it from
-                // the incoming frame — correct for every other
-                // forward, where the reply is the same packet
-                // with a decremented TTL — would silently
-                // truncate exactly those trailing bytes, and
-                // the loop guard that stamp exists for would
-                // then never fire.
-                let len = reply_ogm_wire_len(&reply)
-                    .unwrap_or_else(|| frame.payload.len().min(reply.payload.len()));
-                let payload = &reply.payload[..len];
-                if packet_type == Some(BatmanPacketType::Ogm)
-                    && self.pace_reflood(now, iface_idx, frame, payload)
-                {
-                    None
-                } else {
-                    if packet_type == Some(BatmanPacketType::Ogm) {
-                        self.batman.note_reflooded(now, payload);
-                    }
-                    Some(LinkFrameData {
-                        dst: reply.dst,
-                        protocol: reply.protocol,
-                        payload,
-                    })
+                if packet_type == Some(BatmanPacketType::Ogm) {
+                    self.batman.note_reflooded(now, payload);
                 }
+                Some(LinkFrameData {
+                    dst: reply.dst,
+                    protocol: reply.protocol,
+                    payload,
+                })
             }
         } else if packet_type == Some(BatmanPacketType::Ogm)
             && let Ok((ogm, _)) = batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
@@ -2747,7 +2788,7 @@ impl<
                 core::mem::size_of::<BatmanEchoPacket>()
             }
             // Never locally *delivered* — both terminate in auth state before
-            // routing sees them — but their bodies (a nonce, a tag) are read
+            // routing sees them — but their bodies (a nonce, a report and tag) are read
             // through [`inner_body`](Self::inner_body) like any other, and the
             // catch-all below would hand the auth module the header too.
             Some(BatmanPacketType::NextHopChallenge) => {
@@ -2926,6 +2967,7 @@ impl<
             if dest == self.self_ident() {
                 continue;
             }
+            self.batman.note_used(dest);
             let Some(next) = self.resolve_next_hop(now, dest) else {
                 // The quiet failure of the whole scheme, and worse here than on
                 // a relay: this node is the source, so the loss is total rather
@@ -3000,7 +3042,8 @@ impl<
     ///
     /// `iface_idx` is the interface the OGM is built for, and `tx_buf` may be
     /// sized to that link's cap. It is handed to the authentication
-    /// augmentation and used for nothing else (design 45 §3.1). `tx_buf` must
+    /// augmentation, which attaches the revocations that link is still owed,
+    /// and used for nothing else (design 45 §3.1). `tx_buf` must
     /// hold at least [`RouterOps::ogm_floor`](router_ops::RouterOps::ogm_floor)
     /// bytes: the engine writes the bare OGM unchecked.
     #[tracing::instrument(skip_all, level = "info")]
@@ -3018,6 +3061,9 @@ impl<
         // until a valid membership cert is installed.
         if self.auth_locked() {
             trace_drop("auth locked, suppressing OGM emission");
+            // It hears nothing either, so what it held still has to age out.
+            self.batman.age_out(now);
+            self.prune_link_quality(now);
             return None;
         }
         // 3. Handle BATMAN outgoing maintenance ticks
@@ -3028,14 +3074,7 @@ impl<
             .batman
             .produce_periodic_broadcast(now, tx_buf)
             .map(|p| p.len());
-        // The engine may just have purged neighbors that stopped refreshing
-        // their routes; drop their link-quality rows too so an inspection API
-        // (e.g. the management API's link-quality RPC) can never keep
-        // reporting a neighbor the routing table has already forgotten.
-        let batman = &self.batman;
-        self.link_quality
-            .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
-        self.link_quality.expire_silent(Millis::from_duration(now));
+        self.prune_link_quality(now);
         if let Some(len) = produced {
             // When auth is enabled, append our cert (or, under lazy cert
             // distribution, just its fingerprint) + OGM signature so peers
@@ -3086,6 +3125,27 @@ impl<
         None
     }
 
+    /// Everything [`poll`](Self::poll) does besides sending: act on a held
+    /// self-revocation, and forget neighbors and routes that have gone quiet.
+    ///
+    /// For an interface that is due but whose `tx_ogm` is off. A node that only
+    /// listens would otherwise never forget anything it heard.
+    pub fn poll_silently(&mut self, now: core::time::Duration) {
+        self.apply_self_revocation();
+        self.batman.age_out(now);
+        self.prune_link_quality(now);
+    }
+
+    /// Drop the link-quality rows of neighbors the engine has just purged, so an
+    /// inspection API (e.g. the management API's link-quality RPC) can never
+    /// keep reporting a neighbor the routing table has already forgotten.
+    fn prune_link_quality(&mut self, now: core::time::Duration) {
+        let batman = &self.batman;
+        self.link_quality
+            .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+        self.link_quality.expire_silent(Millis::from_duration(now));
+    }
+
     /// Build a keep-alive heartbeat to emit into `tx_buf`, or `None` if
     /// suppressed. No `now` needed — a keep-alive carries no sequence number on
     /// the wire, and when auth is enabled its signed trailer draws a replay
@@ -3132,23 +3192,21 @@ impl<
     /// if any is due.
     ///
     /// Returns the frame to send and the neighbor it is addressed to. Call in
-    /// a loop until `None`: **the selected candidate is marked challenged
-    /// before anything can fail below**, so the candidate set shrinks and the
-    /// loop terminates on every call, whether or not this call actually
-    /// produced a frame. Marking it unconditionally matters: a candidate this
-    /// node holds no cached key for yet — the ordinary state of an
-    /// unproven/uncredentialed relay, exactly the attacker case this feature
-    /// defends against — would otherwise fail the same way on every future
-    /// poll too, since nothing would ever back it off, permanently starving
-    /// every other candidate's proof behind it in the caller's `while let
-    /// Some(..)` loop.
+    /// a loop until `None`: the selected candidate is marked challenged before
+    /// anything can fail below, so the candidate set shrinks and the loop
+    /// terminates.
+    ///
+    /// A candidate whose key this node does not hold is passed over, and is not
+    /// marked. That is the ordinary state of an uncredentialed relay, exactly
+    /// the attacker this feature defends against, so it must not stand in the
+    /// way of the candidates behind it. It is also a neighbor whose key a full
+    /// cache displaced: its key comes back with its next advert and may soon be
+    /// displaced again, so it has to be challenged then, not a backoff later.
     ///
     /// `None` when auth is off (nothing to prove with), when the node is
-    /// auth-locked (it originates nothing), when every candidate has either
-    /// proven itself or been challenged too recently to retry, or when the
-    /// selected candidate could not actually be challenged this call (no
-    /// cached key, or the transmit buffer was too small) — it is still marked
-    /// challenged and will be retried on its own backoff.
+    /// auth-locked (it originates nothing), when every candidate with a key has
+    /// either proven itself or been challenged too recently to retry, or when
+    /// the transmit buffer was too small for the frame.
     pub fn poll_challenge<'tx>(
         &mut self,
         now: core::time::Duration,
@@ -3159,15 +3217,25 @@ impl<
             return None;
         }
         // Pick one candidate, ending the borrow before mutating below.
-        let target = self.batman.challenge_candidates(now).next()?;
+        let auth = self.auth.as_ref()?;
+        let candidate = self
+            .batman
+            .challenge_candidates(now)
+            .find(|m| auth.has_live_key(*m));
+        let target = match candidate {
+            Some(target) => target,
+            // Nobody to prove for routing: a neighbour whose key needs a hold
+            // (`OgmAuth::hold_key`). Taken even when it is too soon to ask
+            // again, since its next frame repeats the request.
+            None => self
+                .auth
+                .as_mut()?
+                .take_unheld_sender()
+                .filter(|m| self.batman.sender_challenge_due(now, *m))?,
+        };
 
-        // Mark it challenged regardless of what follows. `poll_due_challenges`
-        // loops this call until `None`, so a candidate that fails below (no
-        // cached key yet — the ordinary state of an unproven/uncredentialed
-        // relay, exactly the attacker case this feature defends against) must
-        // still count as attempted: leaving it unmarked would make it fail
-        // the same way on every future poll too, permanently starving every
-        // other candidate's proof behind it.
+        // Marked whatever follows, or a frame that cannot be built would be
+        // offered again by every call of the driver's loop.
         self.batman.note_challenged(now, target);
 
         // The whole of this method's routing content is the two lines above:
@@ -3504,7 +3572,8 @@ impl<
     /// per-frame in [`handle_frame_with_metrics`](Self::handle_frame_with_metrics)
     /// and the transmit gates via [`link_may_tx`](Self::link_may_tx) on each
     /// dispatch, and OGM emission is governed by the always-armed timer plus the
-    /// live `tx_ogm` check — so no timer needs re-arming when that flag flips.
+    /// live `tx_ogm` check — turning that flag on only pulls the timers back to
+    /// `i_min`, so that neighbors hear of this node promptly.
     /// `tx_keepalive` is the one exception: it *is* re-armed/disarmed here
     /// against `now`, since (unlike `tx_ogm`) its timer only exists at all
     /// while a schedule is configured.
@@ -3526,8 +3595,12 @@ impl<
         // which put the WL55 over its stack budget (`just stack-budget-wl55jc`).
         if features.tx_ogm && !self.link_features(idx).tx_ogm {
             self.batman.clear_exempt(idx);
+            // The schedule backed off while this link sent nothing.
+            self.batman.reset_ogm_timers(now);
         }
         self.set_link_features(idx, features);
+        // `tx_data` decides which neighbors data can be sent through.
+        self.batman.recompute_all_best(now);
         // Keep the keep-alive timer bank in sync with the new features: a
         // `tx_keepalive` that changed from `None` to `Some` (or vice versa,
         // or to a different interval) must re-arm/disarm the timer here, not
@@ -3598,8 +3671,8 @@ impl<
     }
 
     /// How long until the soonest next-hop proof challenge falls due, or
-    /// `None` when there is nothing to challenge (no unproven path, or
-    /// authentication off).
+    /// `None` when there is nothing to challenge (no unproven path through a
+    /// neighbor whose key is held, or authentication off).
     ///
     /// The third deadline a driver's periodic arm sleeps on, alongside
     /// [`next_broadcast_after`](Self::next_broadcast_after) and
@@ -3611,7 +3684,15 @@ impl<
         if self.auth_locked() {
             return None;
         }
-        self.batman.next_challenge_after(now)
+        let auth = self.auth.as_ref()?;
+        if auth
+            .unheld_sender()
+            .is_some_and(|m| self.batman.sender_challenge_due(now, m))
+        {
+            return Some(core::time::Duration::ZERO);
+        }
+        self.batman
+            .next_challenge_after(now, |m| auth.has_live_key(m))
     }
 
     /// The index of the interface most overdue to emit a keep-alive as of
@@ -3704,6 +3785,7 @@ impl<
         }
 
         // 1. Query BATMAN for the next-hop physical address
+        self.batman.note_used(dest);
         let Some(next_hop) = self.resolve_next_hop(now, dest) else {
             trace!(?dest, "drop: route known but no proven next hop");
             return Err(LocalSendError::RouteUnproven);
@@ -3863,7 +3945,13 @@ impl<
     /// stronger signal *from* it on another interface says nothing about
     /// whether our frames arrive there.
     fn interface_toward(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
-        let verified = self.batman.verified_interfaces(neighbor);
+        // Data goes nowhere on a link that sends none, so such a link is only
+        // for a neighbor heard on no other.
+        let heard = self.batman.verified_interfaces(neighbor);
+        let verified = match heard & !self.batman.no_data_interfaces() {
+            0 => heard,
+            sends_data => sends_data,
+        };
         // With auth on, this answers only for a neighbour that holds no proof,
         // from a table anyone can write by forging a source address. Speed
         // would let one forged frame on an unmeasured fast link win outright.
@@ -3878,14 +3966,7 @@ impl<
                 .best_interface_among(Millis::from_duration(now), neighbor, |i| {
                     admit(i).then(|| EgressLink {
                         speed: speed(i),
-                        i_max_ms: self
-                            .batman
-                            .ogm_timers
-                            .get(i)
-                            .map_or(batman::DEFAULT_OGM_INTERVAL, |t| t.i_max())
-                            .as_millis()
-                            .try_into()
-                            .unwrap_or(u32::MAX),
+                        i_max_ms: i_max_ms(self.batman.ogm_timers.get(i)),
                     })
                 });
         if verified == 0 {
@@ -3955,6 +4036,10 @@ impl<
             return;
         };
         auth.set_time(now, wall);
+        // A key must outlast the proof answered with it, or a full cache takes
+        // a route the engine still thinks is good. Set on every pass because
+        // the OGM schedule behind it can change at run time.
+        auth.set_key_hold(self.batman.proof_lifetime());
         if !wall.judges_windows() {
             // A credentialed node judging no validity window is a *supported*
             // running state under design 20 §4.2 — it routes, and its clocked
@@ -4029,8 +4114,8 @@ impl<
     }
 
     /// `(used, capacity)` of the originator (routing) table — how full the
-    /// fixed-capacity routing table is.  At capacity the least-recently-heard
-    /// originator is evicted to admit a new one.
+    /// fixed-capacity routing table is.  At capacity the originator that
+    /// has gone longest without carrying traffic is evicted to admit a new one.
     ///
     /// The capacity is **this router's** `ORIGINATORS`, not
     /// [`ORIGINATOR_CAPACITY`]. It used to be the latter, which made every
@@ -4302,6 +4387,70 @@ mod route_report_matches_dispatch {
         Mac([0, 0, 0, 0, 0, n])
     }
 
+    /// A node with two interfaces on one segment hears its own frames. They
+    /// must not take a neighbor's place in a full link-quality table (wf-wisb).
+    #[test]
+    fn hearing_our_own_frame_evicts_no_neighbor() {
+        let mut router: CentralRouter = CentralRouter::new(mac(1));
+        let full = link_quality::LINK_QUALITY_CAPACITY;
+        for n in 0..full {
+            learn_route_via(&mut router, 0, mac(2 + n as u8), mac(2 + n as u8));
+        }
+        assert_eq!(router.link_quality_records().len(), full, "full");
+
+        let mut tx = [0u8; 256];
+        let sent = router
+            .handle_local(core::time::Duration::ZERO, Mac::BROADCAST, b"hi", &mut tx)
+            .unwrap();
+        let echo = frame_bytes(sent.dst, mac(1), sent.payload);
+        let frame = LinkFrame::ref_from_bytes(&echo).unwrap();
+        let mut tx = [0u8; 256];
+        router.handle_frame(core::time::Duration::ZERO, 1, frame, &mut tx, &mut ());
+
+        let rows = router.link_quality_records();
+        assert!(rows.iter().all(|r| r.neighbor != mac(1)), "a row for us");
+        assert_eq!(rows.len(), full, "a neighbor lost its row");
+        let (_, rx_fps) = router.rx_rates[1].rate(core::time::Duration::from_secs(1));
+        assert!(rx_fps > 0.0, "it still used the air");
+    }
+
+    /// A frame stamped with our own address did not come from a neighbor, so
+    /// nothing in it reaches the host or is sent on.
+    #[test]
+    fn a_frame_stamped_with_our_own_address_is_dropped() {
+        let mut sender: CentralRouter = CentralRouter::new(mac(2));
+        for dest in [mac(1), Mac::BROADCAST] {
+            let mut tx = [0u8; 256];
+            let sent = sender
+                .handle_local(core::time::Duration::ZERO, dest, b"hi", &mut tx)
+                .unwrap();
+            for (src, accepted) in [(mac(2), true), (mac(1), false)] {
+                let mut router: CentralRouter = CentralRouter::new(mac(1));
+                let bytes = frame_bytes(sent.dst, src, sent.payload);
+                let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+                let mut tx = [0u8; 256];
+                let rx =
+                    router.handle_frame(core::time::Duration::ZERO, 0, frame, &mut tx, &mut ());
+                assert_eq!(
+                    rx.deliver_local.is_some(),
+                    accepted,
+                    "{dest:?} from {src:?}"
+                );
+                assert!(accepted || rx.forward.is_none(), "{dest:?} sent on");
+            }
+        }
+    }
+
+    /// `[dst][src][proto BE][payload]`, as a link hands it over.
+    fn frame_bytes(dst: Mac, src: Mac, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(dst.as_bytes());
+        bytes.extend_from_slice(src.as_bytes());
+        bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
     /// Feed `router`, on `iface`, an OGM originated by `orig` and relayed by
     /// `via`, so `via` becomes the next hop toward `orig`.
     fn learn_route_via(router: &mut CentralRouter, iface: usize, orig: Mac, via: Mac) {
@@ -4325,6 +4474,60 @@ mod route_report_matches_dispatch {
         let mut tx = [0u8; 256];
         router.batman.note_exempt(via, iface);
         router.handle_frame(core::time::Duration::ZERO, iface, frame, &mut tx, &mut ());
+    }
+
+    /// A node's own packets keep a route in a full table, as relayed ones do
+    /// (wf-4s5x): the one node it has not sent to makes room.
+    #[test]
+    fn a_full_table_keeps_the_routes_we_send_on() {
+        let far = |n: u8| Mac([0, 0, 0, 0, 1, n]);
+        // Every row is heard at the same moment, so two different idle nodes
+        // show that being idle decides, not the table's order.
+        for idle in [0, 127] {
+            let mut router: CentralRouter = CentralRouter::new(mac(1));
+            for n in 0..128 {
+                learn_route_via(&mut router, 0, far(n), mac(2));
+            }
+            assert_eq!(router.batman.originator_table.len(), 128, "full");
+            let mut tx = [0u8; 256];
+            for n in (0..128).filter(|&n| n != idle) {
+                router
+                    .handle_local(core::time::Duration::ZERO, far(n), b"hi", &mut tx)
+                    .unwrap();
+            }
+
+            learn_route_via(&mut router, 0, far(200), mac(2));
+
+            assert!(!router.batman.originator_table.contains_key(&far(idle)));
+            assert_eq!(router.batman.originator_table.len(), 128);
+        }
+    }
+
+    /// The listeners a node multicasts to keep their routes as well: the source
+    /// of a multicast is using each listener's route (wf-4s5x).
+    #[test]
+    fn a_full_table_keeps_the_listeners_we_multicast_to() {
+        let far = |n: u8| Mac([0, 0, 0, 0, 1, n]);
+        for idle in [0, 127] {
+            let mut router: CentralRouter = CentralRouter::new(mac(1));
+            for n in 0..128 {
+                learn_route_via(&mut router, 0, far(n), mac(2));
+            }
+            assert_eq!(router.batman.originator_table.len(), 128, "full");
+            let listeners: Vec<Mac> = (0..128).filter(|&n| n != idle).map(far).collect();
+            let mut tx = [0u8; 256];
+            for dests in listeners.chunks(MAX_MCAST_DESTS) {
+                let mut out = crate::mcast_forwarding::Collect::default();
+                router
+                    .handle_local_mcast(core::time::Duration::ZERO, dests, b"hi", &mut tx, &mut out)
+                    .unwrap();
+            }
+
+            learn_route_via(&mut router, 0, far(200), mac(2));
+
+            assert!(!router.batman.originator_table.contains_key(&far(idle)));
+            assert_eq!(router.batman.originator_table.len(), 128);
+        }
     }
 
     /// `resolve_route` (the management API's `ResolveRoute`, and the sim's
@@ -6315,6 +6518,7 @@ mod ogm_auth_integration {
             core::time::Duration::from_secs(100),
             wayfinder_auth::Clocked::At(100),
         );
+        auth::testutil::with_session(&mut auth, n);
         r.set_auth(auth);
         r
     }
@@ -6661,8 +6865,8 @@ mod ogm_auth_integration {
     /// This is the case that decided the shape of the fix. §8.10's first draft
     /// proposed handing the engine the MACs `evict_expired_neighbors` dropped,
     /// which would have closed the measured path and left this one open —
-    /// `cache_neighbor` overwrites a slot when the table is full, that slot may
-    /// hold a live member (it says so in as many words), and no expiry is
+    /// `cache_neighbor` reuses a slot when the table is full, that slot may
+    /// hold a live member, and no expiry is
     /// involved, so an expiry handler never sees it. Sweeping on the predicate
     /// "can the data plane still tag for this peer" covers both without having
     /// to enumerate the ways a key can go.
@@ -6674,7 +6878,9 @@ mod ogm_auth_integration {
         let mut victim = router_with_auth(&authority, 1);
 
         // Bob is proven and selected, and is the *first* entry in the key cache
-        // — which is the slot `cache_neighbor` overwrites when full.
+        // — the slot `cache_neighbor` takes when full. `prove` tells the engine
+        // alone, so his key is not held, which a clock running ahead or an OGM
+        // schedule slowed at run time can also produce.
         prove(&mut victim, &[mac(2)], Duration::ZERO);
         let mut bob = router_with_auth(&authority, 2);
         let bob_ogm = poll_ogm_bytes(&mut bob);
@@ -6723,6 +6929,128 @@ mod ogm_auth_integration {
             None,
             "so the route stops reporting a path the data plane cannot tag for"
         );
+    }
+
+    /// A neighbour's key is held for as long as the proof answered with it
+    /// lasts, whatever this node's OGM schedule, and not much longer: a LoRa
+    /// relay proves its neighbours every two minutes, a WiFi node every few
+    /// seconds.
+    #[test]
+    fn a_key_is_held_for_as_long_as_the_proof_answered_with_it() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        for i_max in [20u64, 128] {
+            let mut node = router_with_auth(&authority, 1);
+            node.configure_interface_ogm(
+                0,
+                Duration::from_secs(1),
+                Duration::from_secs(i_max),
+                Duration::ZERO,
+            );
+            assert_eq!(
+                node.batman.proof_lifetime(),
+                Duration::from_secs(3 * i_max),
+                "setup"
+            );
+            let wall = wayfinder_auth::Clocked::At(100);
+            let at = |s: u64| Duration::from_secs(s);
+            node.set_auth_time(Duration::ZERO, wall);
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, 2));
+            feed(&mut node, mac(2), &ogm);
+            node.auth_mut().expect("auth").hold_key(mac(2));
+
+            let mut others = 3..;
+            let mut fill = |node: &mut CentralRouter| {
+                for n in others.by_ref().take(crate::auth::MAX_NEIGHBOR_KEYS) {
+                    let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+                    feed(node, mac(n), &ogm);
+                }
+                node.auth().expect("auth").has_live_key(mac(2))
+            };
+            node.set_auth_time(at(3 * i_max), wall);
+            assert!(fill(&mut node), "the proof lasts {} s", 3 * i_max);
+            node.set_auth_time(at(3 * i_max + 2), wall);
+            assert!(!fill(&mut node), "and the key little longer");
+        }
+    }
+
+    /// A neighbour can route through this node without this node routing
+    /// through it, and then nothing else would challenge it. Its frames prompt
+    /// the challenge that earns its key a hold, once the cache is full.
+    #[test]
+    fn a_frame_from_an_unheld_neighbor_prompts_a_challenge_when_the_cache_is_full() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = router_with_auth(&authority, 1);
+        let mut peer = router_with_auth(&authority, 2);
+        let node_ogm = poll_ogm_bytes(&mut node);
+        feed(&mut peer, mac(1), &node_ogm);
+        let mut tx = [0u8; 256];
+        let mut frame_from_peer = |node: &mut CentralRouter| {
+            let mut trailer = [0u8; crate::auth::DIRECTED_TRAILER_LEN];
+            let auth = peer.auth_mut().expect("auth");
+            auth.tag_directed(mac(1), b"frame", &mut trailer)
+                .expect("the peer holds the node's key");
+            let auth = node.auth_mut().expect("auth");
+            assert!(auth.verify_directed(mac(2), b"frame", &trailer));
+        };
+
+        // Certificates only, so the node holds keys and no path to anyone.
+        let hear = |node: &mut CentralRouter, n: u8| {
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+            let auth = node.auth_mut().expect("auth");
+            assert_eq!(auth.verify_ogm(&ogm), crate::auth::OgmVerdict::Verified);
+        };
+        hear(&mut node, 2);
+        frame_from_peer(&mut node);
+        assert!(
+            node.poll_challenge(Duration::ZERO, &mut tx).is_none(),
+            "with room to spare a hold is worth nothing"
+        );
+
+        for n in 3..=(crate::auth::MAX_NEIGHBOR_KEYS as u8 + 1) {
+            hear(&mut node, n);
+        }
+        frame_from_peer(&mut node);
+        assert_eq!(
+            node.next_challenge_after(Duration::ZERO),
+            Some(Duration::ZERO)
+        );
+        let (dst, _) = node
+            .poll_challenge(Duration::ZERO, &mut tx)
+            .expect("the peer is challenged");
+        assert_eq!(dst, mac(2));
+
+        frame_from_peer(&mut node);
+        assert!(
+            node.poll_challenge(Duration::ZERO, &mut tx).is_none(),
+            "but not again at once"
+        );
+        // Its frames show it is there, so the wait does not double as it does
+        // for a neighbour that may be gone.
+        for s in 1..=6 {
+            frame_from_peer(&mut node);
+            assert!(
+                node.poll_challenge(Duration::from_secs(s), &mut tx)
+                    .is_some(),
+                "at {s} s"
+            );
+        }
+
+        // Its key is displaced between its frame and the poll. Nothing can be
+        // sent, so it is not charged an attempt: once the key is back it is
+        // challenged at once.
+        let at = Duration::from_secs(7);
+        frame_from_peer(&mut node);
+        hear(&mut node, crate::auth::MAX_NEIGHBOR_KEYS as u8 + 2);
+        assert!(!node.auth().expect("auth").has_live_key(mac(2)), "setup");
+        assert_eq!(
+            node.next_challenge_after(at),
+            None,
+            "a driver would wake for nothing"
+        );
+        assert!(node.poll_challenge(at, &mut tx).is_none());
+        hear(&mut node, 2);
+        frame_from_peer(&mut node);
+        assert!(node.poll_challenge(at, &mut tx).is_some());
     }
 
     /// An OGM signed for another mesh (different trust anchor) is dropped — the
@@ -6776,6 +7104,35 @@ mod ogm_auth_integration {
         assert!(
             outcome.deliver_local.is_none(),
             "a locked node delivers nothing locally"
+        );
+    }
+
+    /// A node that loses its membership hears nothing more, so what it held has
+    /// to age out while it is locked. Otherwise the management API would report
+    /// those routes and links for good.
+    #[test]
+    fn a_locked_router_still_forgets_what_it_heard() {
+        let mut peer = CentralRouter::new(mac(1));
+        let ogm = poll_ogm_bytes(&mut peer);
+        let mut node = CentralRouter::new(mac(2));
+        assert_eq!(feed(&mut node, mac(1), &ogm), 1);
+        assert!(!node.link_quality.records().is_empty());
+
+        node.set_require_auth(true);
+        assert!(node.auth_locked());
+        let mut tx = [0u8; 1500];
+        assert!(
+            node.poll(Duration::from_secs(3600), 0, &mut tx).is_none(),
+            "a locked node still emits nothing"
+        );
+
+        assert!(
+            node.batman.originator_table.is_empty(),
+            "the route is still held an hour later"
+        );
+        assert!(
+            node.link_quality.records().is_empty(),
+            "the link-quality row is still held an hour later"
         );
     }
 
@@ -7129,14 +7486,11 @@ mod ogm_auth_integration {
     /// attack, and precisely the case this feature exists to leave unproven
     /// forever) must not permanently block every *other* candidate's proof.
     ///
-    /// `issue_challenge` fails closed for a candidate with no cached key —
-    /// the ordinary state of exactly the attacker this feature defends
-    /// against. `poll_due_challenges` loops `poll_challenge` until it returns
-    /// `None`, so a candidate that fails without first being marked
-    /// challenged would return `None` on every future poll too (nothing ever
-    /// backs it off), stopping the loop at the very first uncredentialed
-    /// candidate on every tick and starving every legitimate candidate
-    /// behind it — turning the held gap-1/2 attack into an active,
+    /// No challenge can be made for a candidate with no cached key — the
+    /// ordinary state of exactly the attacker this feature defends against.
+    /// `poll_due_challenges` loops `poll_challenge` until it returns `None`,
+    /// so one that gave up at such a candidate would starve every legitimate
+    /// one behind it — turning the held gap-1/2 attack into an active,
     /// uncredentialed denial of service worse than the blackhole it
     /// replaced.
     #[test]
@@ -7159,20 +7513,46 @@ mod ogm_auth_integration {
         feed_at(&mut router, mac(2), 0, &neighbor_ogm, Duration::ZERO);
 
         let mut tx = [0u8; 64];
-        assert!(
-            router.poll_challenge(Duration::ZERO, &mut tx).is_none(),
-            "the outsider has no cached key, so issuing it a challenge fails"
+        let (target, _) = router
+            .poll_challenge(Duration::ZERO, &mut tx)
+            .expect("the outsider is passed over, not waited for");
+        assert_eq!(target, mac(2));
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+    }
+
+    /// A neighbour whose key is not held is not charged an attempt, and gives
+    /// the driver nothing to wake for. When the key does arrive it is
+    /// challenged at once. In a full cache a newcomer's key is soon displaced
+    /// again, so waiting out a backoff would miss the moment every time.
+    #[test]
+    fn a_neighbour_is_challenged_as_soon_as_its_key_arrives() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut router = router_with_auth(&authority, 1);
+        let mut tx = [0u8; 64];
+
+        // Heard only as a relay of someone else's advert, so its key is not
+        // known yet.
+        let relayed = poll_ogm_bytes(&mut router_with_auth(&authority, 9));
+        feed_at(&mut router, mac(3), 0, &relayed, Duration::ZERO);
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+        assert_eq!(
+            router.next_challenge_after(Duration::ZERO),
+            None,
+            "a driver would wake for nothing"
         );
 
-        // A later poll must reach the real neighbor rather than getting
-        // stuck retrying the same uncredentialed candidate that just failed.
-        let (target, _) = router
-            .poll_challenge(Duration::from_millis(1), &mut tx)
-            .expect(
-                "a candidate that cannot be proven must not permanently \
-                 block every other candidate's proof renewal",
-            );
-        assert_eq!(target, mac(2));
+        let own = poll_ogm_bytes(&mut router_with_auth(&authority, 3));
+        let at = Duration::from_millis(1);
+        feed_at(&mut router, mac(3), 0, &own, at);
+        assert_eq!(router.next_challenge_after(at), Some(Duration::ZERO));
+        let (target, _) = router.poll_challenge(at, &mut tx).expect("its key is held");
+        assert_eq!(target, mac(3));
+        assert!(
+            router
+                .next_challenge_after(at)
+                .is_some_and(|d| !d.is_zero()),
+            "a challenge that did go out still backs off"
+        );
     }
 
     /// Whether `r` currently holds a link-quality row for `neighbor` — the
@@ -7236,6 +7616,34 @@ mod ogm_auth_integration {
             !has_link_quality_row(&node, revoked),
             "a frame from a revoked sender must not re-create its link-quality row"
         );
+    }
+
+    /// The same, for a revocation that arrives over the air instead of from an
+    /// operator.
+    #[test]
+    fn a_flooded_revocation_drops_the_link_quality_row_at_once() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = router_with_auth(&authority, 1);
+        let mut relay = router_with_auth(&authority, 2);
+        let revoked = mac(9);
+        let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, 9));
+        feed(&mut node, revoked, &ogm);
+        assert!(has_link_quality_row(&node, revoked));
+
+        let record = authority.revoke(revoked, 50, 1_000_000);
+        assert!(relay.ingest_revocation(&record, Duration::ZERO));
+        // The relay hears that `node` lacks it.
+        let ogm = poll_ogm_bytes(&mut node);
+        feed(&mut relay, mac(1), &ogm);
+        let ogm = poll_ogm_bytes(&mut relay);
+        feed(&mut node, mac(2), &ogm);
+
+        assert!(
+            !node.batman.originator_table.contains_key(&revoked),
+            "the revocation did not arrive, so this proves nothing"
+        );
+        assert!(!has_link_quality_row(&node, revoked));
+        assert!(has_link_quality_row(&node, mac(2)));
     }
 
     /// A node the authority re-admitted is accepted again, row and all.
@@ -8292,6 +8700,14 @@ mod self_revocation {
             wayfinder_auth::Clocked::At(700),
         );
         assert!(peer.ingest_revocation(&authority.revoke(mac(2), 500, 100_000)));
+        // Some neighbour lacks it.
+        let (other, len) = auth::testutil::bare_ogm(mac(4), 1);
+        peer.note_neighbor_hash(
+            mac(4),
+            0,
+            core::time::Duration::from_secs(20),
+            &other[..len],
+        );
 
         // The peer's next OGM carries it.
         let ogm = BatmanOgmPacket {
@@ -8990,6 +9406,7 @@ mod mesh_renewal {
         let cert = authority.issue_cert(mac(n), kp.ed_pubkey(), kp.x_pubkey(), 0, valid_to);
         let mut a = auth::OgmAuth::new(kp, cert, authority.trust_anchor());
         a.set_time(secs(100), Clocked::At(100));
+        auth::testutil::with_session(&mut a, n);
         a
     }
 
@@ -9555,7 +9972,7 @@ mod nonce_session {
     use super::*;
     use crate::auth::testutil::admit_each_other;
     use crate::auth::testutil::mac;
-    use crate::auth::testutil::member;
+    use crate::auth::testutil::unseeded_member;
     use wayfinder_auth::Authority;
     use wayfinder_auth::Keypair;
     use wayfinder_auth::SessionEntropy;
@@ -9567,7 +9984,7 @@ mod nonce_session {
     /// Auth state for the node seeded `n`, at the same clock every fixture
     /// here uses.
     fn auth_for(authority: &Authority, n: u8) -> auth::OgmAuth {
-        member(authority, n, mac(n), 100_000)
+        unseeded_member(authority, n, mac(n), 100_000)
     }
 
     /// Issue `count` challenges from `router` (the node `mac(2)`) to a peer it
@@ -9658,7 +10075,9 @@ mod nonce_session {
                 .auth()
                 .and_then(auth::OgmAuth::session_state)
                 .map(|s| s.1),
-            Some(1000),
+            // One more than the challenges: the draw behind the neighbour's
+            // delivery row (design 36 §4.3).
+            Some(1001),
             "the counter restarted at the reinstall"
         );
         nonces.sort_unstable();
@@ -9666,6 +10085,46 @@ mod nonce_session {
             nonces.windows(2).all(|w| w[0] != w[1]),
             "a nonce repeated across the reinstall"
         );
+    }
+
+    /// Test 4: an unseeded node is refused a challenge but the attempt still
+    /// counts, so the driver's poll loop ends and its next wake is not now.
+    /// Once seeded, the neighbour is challenged when it is next due.
+    #[test]
+    fn an_unseeded_poll_refuses_but_still_advances_the_schedule() {
+        use core::time::Duration;
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut peer = CentralRouter::new(mac(3));
+        peer.set_auth(auth_for(&authority, 3));
+        let mut router = CentralRouter::new(mac(2));
+        router.set_auth(auth_for(&authority, 2));
+        let mut tx = [0u8; 1024];
+        let ogm = peer
+            .poll(Duration::ZERO, 0, &mut tx)
+            .expect("the first OGM is due")
+            .payload
+            .to_vec();
+        let mut bytes = [Mac::BROADCAST.0, mac(3).0].concat();
+        bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        bytes.extend_from_slice(&ogm);
+        let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+        router.handle_frame(Duration::ZERO, 0, frame, &mut tx, &mut ());
+        let refused = |r: &CentralRouter| r.auth().map(auth::OgmAuth::challenges_refused_unseeded);
+
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+        assert_eq!(refused(&router), Some(1));
+        let wait = router
+            .next_challenge_after(Duration::ZERO)
+            .expect("the neighbour is still to be proven");
+        assert!(wait > Duration::ZERO, "the driver would spin");
+        assert!(router.poll_challenge(Duration::ZERO, &mut tx).is_none());
+        assert_eq!(refused(&router), Some(1), "not due again yet");
+
+        router.seed_session(entropy(0x11));
+        let (target, _) = router
+            .poll_challenge(wait, &mut tx)
+            .expect("due, and seeded");
+        assert_eq!(target, mac(3));
     }
 
     /// Test 3: a seed rotation by `set_auth` carries the session and derives

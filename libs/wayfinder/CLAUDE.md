@@ -39,7 +39,8 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   `mod.rs` (the struct, its capacities, the clock), `ogm.rs` (the OGM/keep-alive
   TVLV envelope), `pairwise.rs` (neighbour key cache, directed tags, fan-out
   signatures, replay counters), `revocation.rs`, `proof.rs` (next-hop
-  challenge/response), `distribution.rs` (lazy cert fetch, design 01) and
+  challenge/response), `delivery.rs` (how much of the data sent to each
+  neighbour arrived, which decides whether its proof is credited, design 36), `distribution.rs` (lazy cert fetch, design 01) and
   `renewal.rs` (membership renewal over the mesh, design 24). `testutil.rs`
   holds the fixtures they share.
 
@@ -219,6 +220,10 @@ mutations near a structurally valid cert/signature reach much deeper into
   once (lazily, `std::sync::OnceLock`) to get a valid trust anchor, but
   constructs a fresh `OgmAuth` per input so a crash stays reproducible from
   the input alone, independent of fuzzing history.
+- `proof_response` — fuzzes the next-hop proof's two remote inputs,
+  `OgmAuth::answer_challenge` and `OgmAuth::verify_challenge_response`, and
+  asserts that only the genuine answer proves the neighbour. No seed corpus: it
+  patches a genuine response itself.
 - To add another target: `cargo fuzz add <name>` from `fuzz/`, then add a
   `seeds/<name>/` directory if a valid-structured seed would meaningfully
   help (it isn't required to get started).

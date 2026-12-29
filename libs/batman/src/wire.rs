@@ -75,10 +75,11 @@ pub enum BatmanPacketType {
     /// what it exists to rule out. Wayfinder-specific, no batman-adv
     /// counterpart.  Header: [`BatmanNextHopChallengePacket`], nonce as body.
     NextHopChallenge = 0x08,
-    /// The answer to a [`BatmanPacketType::NextHopChallenge`]: a pairwise tag
-    /// over the challenger's nonce. Link-local and single-hop like the
+    /// The answer to a [`BatmanPacketType::NextHopChallenge`]: what the
+    /// responder accepted from the challenger, and a pairwise tag over that and
+    /// the challenger's nonce. Link-local and single-hop like the
     /// challenge. Wayfinder-specific, no batman-adv counterpart.  Header:
-    /// [`BatmanNextHopResponsePacket`], tag as body.
+    /// [`BatmanNextHopResponsePacket`], report and tag as body.
     NextHopResponse = 0x09,
     /// A reachability probe addressed to one node — the mesh's answer to
     /// `ping`, at the layer this stack actually operates at (there are no IP
@@ -182,13 +183,19 @@ pub struct BatmanOgmPacket {
     pub version: u8,
     /// Time-to-live, decremented at each hop to bound flood radius.
     pub ttl: u8,
-    /// Reserved flag bits (batman-adv `BATADV_*_FLAG`); unused here, sent as 0.
+    /// The high byte of the originator's revocation hash (design 68 §3.2), whose
+    /// low byte is [`reserved`](Self::reserved); 0 on an open mesh.
+    ///
+    /// The top bit says the originator's revocation list is full, and the other
+    /// 15 bits are the hash. The originator signs both bytes, so a relay must
+    /// copy them unchanged. This crate never reads them.
     pub flags: u8,
     /// Sequence number (network byte order / big endian).
     pub seqno: u32,
     /// The node that originally generated this message.
     pub orig: Mac,
-    /// Reserved padding byte; sent as 0.
+    /// The low byte of the originator's revocation hash; see
+    /// [`flags`](Self::flags).
     pub reserved: u8,
     /// Transmission Quality metric of the path (0..=255).
     pub tq: u8,
@@ -246,6 +253,8 @@ pub enum TvlvType {
     /// propagate with normal control-plane traffic; each record is independently
     /// signed by the mesh root, so its authenticity does not depend on the
     /// carrying OGM's signature.  An OGM may carry several of these back-to-back.
+    /// Only a node's own OGMs carry them: [`stamp_prev_sender`] drops them from
+    /// one a relay passes on, and each node that learns one sends it itself.
     Revoke = 0x82,
     /// An 8-byte `MembershipCert::fingerprint()`, replacing [`TvlvType::Cert`]
     /// on a mesh with lazy cert distribution enabled. A receiver that already
@@ -335,6 +344,18 @@ const PREV_SENDER_LEN: usize = core::mem::size_of::<Mac>();
 /// what forwarding an OGM adds to it.
 pub const PREV_SENDER_RECORD_LEN: usize = TVLV_HDR_LEN + PREV_SENDER_LEN;
 
+/// Whether a relay copies a record of this type into the OGM it passes on.
+///
+/// It leaves out two. The previous hop's [`TvlvType::PrevSender`] is replaced by
+/// its own. A [`TvlvType::Revoke`] record goes one hop only (design 68 §3.1): a node
+/// that reads one stores it and sends it in its own OGMs, so relaying it too
+/// would repeat it on the air for every originator that carries it, and could
+/// make the OGM too long for the next link. The originator's signature covers
+/// neither.
+fn passes_a_relay(tvlv_type: u8) -> bool {
+    tvlv_type != TvlvType::PrevSender.as_u8() && tvlv_type != TvlvType::Revoke.as_u8()
+}
+
 /// The exact number of bytes [`stamp_prev_sender`] would write for `tail`, or
 /// `None` if `tail` is malformed.
 ///
@@ -349,7 +370,7 @@ pub const PREV_SENDER_RECORD_LEN: usize = TVLV_HDR_LEN + PREV_SENDER_LEN;
 /// The count is exact rather than an upper bound, which matters because it is
 /// the number an operator sizes a link by: a tail that already carries a
 /// previous hop's stamp does not grow, since [`stamp_prev_sender`] replaces
-/// that record rather than appending to it.
+/// that record rather than appending to it, and one with revocations shrinks.
 pub fn stamped_len(tail: &[u8]) -> Option<usize> {
     let mut read = 0usize;
     let mut kept = 0usize;
@@ -360,7 +381,7 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
         if value_end > tail.len() {
             return None;
         }
-        if hdr.tvlv_type != TvlvType::PrevSender.as_u8() {
+        if passes_a_relay(hdr.tvlv_type) {
             kept = kept.checked_add(value_end - read)?;
         }
         read = value_end;
@@ -370,8 +391,8 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
 }
 
 /// Copy the TVLV region `tail` into `out`, dropping any
-/// [`TvlvType::PrevSender`] record already there and appending one naming
-/// `prev`.  Returns the number of bytes written, or `None` if `out` cannot
+/// [`TvlvType::PrevSender`] and [`TvlvType::Revoke`] record already there and
+/// appending a stamp naming `prev`.  Returns the number of bytes written, or `None` if `out` cannot
 /// hold the result, or a record in `tail` claims more bytes than `tail` holds.
 /// A trailing fragment shorter than a TVLV header is dropped rather than
 /// refused.
@@ -387,8 +408,9 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
 ///
 /// Every other record is copied through byte-for-byte and in order, since a
 /// relay is not entitled to alter what the originator said — the certificate,
-/// the signature over it, multicast memberships and revocations all propagate
-/// unchanged.
+/// the signature over it and multicast memberships all propagate unchanged.
+/// A revocation is not the originator's word but the mesh root's, and travels in
+/// each node's own OGMs instead (design 68 §3.1).
 pub fn stamp_prev_sender(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize> {
     let mut read = 0usize;
     let mut written = 0usize;
@@ -401,7 +423,7 @@ pub fn stamp_prev_sender(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize
         if value_end > tail.len() {
             return None;
         }
-        if hdr.tvlv_type != TvlvType::PrevSender.as_u8() {
+        if passes_a_relay(hdr.tvlv_type) {
             let record = tail.get(read..value_end)?;
             out.get_mut(written..written.checked_add(record.len())?)?
                 .copy_from_slice(record);
@@ -423,6 +445,89 @@ pub fn stamp_prev_sender(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize
     written += PREV_SENDER_LEN;
 
     Some(written)
+}
+
+/// The `version` of an [`TvlvType::OgmSig`] record in an OGM whose multicast
+/// groups were left out, because it would not fit a link with them.
+///
+/// An OGM with no [`TvlvType::Mcast`] record says that its originator is in no
+/// group. This one says nothing about them, so a receiver keeps those it knows.
+/// It is a version and not a record of its own because over BLE a relayed OGM
+/// with a full certificate has not one byte to spare. No more signed than the
+/// groups themselves are.
+pub const OGM_SIG_GROUPS_LEFT_OUT: u8 = 2;
+
+/// Where the first record of `tvlv_type` in `ogm`, a whole OGM with its header,
+/// starts, and how long its value is. `None` if there is none, or a record
+/// before it claims more bytes than there are.
+fn locate_tvlv(ogm: &[u8], tvlv_type: TvlvType) -> Option<(usize, usize)> {
+    let mut at = core::mem::size_of::<BatmanOgmPacket>();
+    loop {
+        let (hdr, rest) = BatmanTvlvHdr::ref_from_prefix(ogm.get(at..)?).ok()?;
+        let len = u16::from_be(hdr.len) as usize;
+        if len > rest.len() {
+            return None;
+        }
+        if hdr.tvlv_type == tvlv_type.as_u8() {
+            return Some((at, len));
+        }
+        at += TVLV_HDR_LEN + len;
+    }
+}
+
+/// Take `n` bytes out of `ogm` at `at`, and off the TVLV length in its header.
+/// Returns the OGM's new length.
+fn cut(ogm: &mut [u8], at: usize, n: usize) -> Option<usize> {
+    ogm.copy_within(at.checked_add(n)?.., at);
+    let (hdr, _) = BatmanOgmPacket::mut_from_prefix(ogm).ok()?;
+    hdr.tvlv_len = u16::from_be(hdr.tvlv_len).saturating_sub(n as u16).to_be();
+    Some(ogm.len() - n)
+}
+
+/// Replace the certificate in `ogm`, a whole OGM with its header, with its
+/// `fingerprint`, and return the OGM's new length.
+///
+/// `None`, with `ogm` unchanged, if it carries no certificate.
+pub fn put_fingerprint(ogm: &mut [u8], fingerprint: &[u8; 8]) -> Option<usize> {
+    let (at, len) = locate_tvlv(ogm, TvlvType::Cert)?;
+    let saved = len.checked_sub(fingerprint.len())?;
+    let (hdr, rest) = BatmanTvlvHdr::mut_from_prefix(ogm.get_mut(at..)?).ok()?;
+    hdr.tvlv_type = TvlvType::CertFp.as_u8();
+    hdr.len = (fingerprint.len() as u16).to_be();
+    rest.get_mut(..fingerprint.len())?
+        .copy_from_slice(fingerprint);
+    cut(ogm, at + TVLV_HDR_LEN + fingerprint.len(), saved)
+}
+
+/// Take the multicast groups out of `ogm`, a whole OGM with its header, and mark
+/// its signature record with [`OGM_SIG_GROUPS_LEFT_OUT`]. Returns the OGM's new
+/// length.
+///
+/// `None`, with `ogm` unchanged, if it names no groups or is not signed.
+pub fn leave_groups_out(ogm: &mut [u8]) -> Option<usize> {
+    locate_tvlv(ogm, TvlvType::Mcast)?;
+    let (sig, _) = locate_tvlv(ogm, TvlvType::OgmSig)?;
+    let (hdr, _) = BatmanTvlvHdr::mut_from_prefix(ogm.get_mut(sig..)?).ok()?;
+    hdr.version = OGM_SIG_GROUPS_LEFT_OUT;
+    cut_groups(ogm)
+}
+
+/// Take the multicast groups out of `ogm`, a whole OGM with its header that is not
+/// signed yet, and return its new length. Whoever signs it has to mark the
+/// signature record with [`OGM_SIG_GROUPS_LEFT_OUT`].
+///
+/// `None`, with `ogm` unchanged, if it names no groups.
+pub fn cut_groups(ogm: &mut [u8]) -> Option<usize> {
+    let (groups, len) = locate_tvlv(ogm, TvlvType::Mcast)?;
+    cut(ogm, groups, TVLV_HDR_LEN + len)
+}
+
+/// Whether the originator of `ogm`, a whole OGM with its header, is in groups it
+/// does not name ([`OGM_SIG_GROUPS_LEFT_OUT`]).
+pub fn groups_left_out(ogm: &[u8]) -> bool {
+    locate_tvlv(ogm, TvlvType::OgmSig)
+        .and_then(|(at, _)| BatmanTvlvHdr::ref_from_prefix(ogm.get(at..)?).ok())
+        .is_some_and(|(hdr, _)| hdr.version == OGM_SIG_GROUPS_LEFT_OUT)
 }
 
 /// The neighbour the forwarder of this OGM heard it from, if it said — the
@@ -992,8 +1097,11 @@ pub struct BatmanNextHopChallengePacket {
     pub version: u8,
 }
 
-/// Header for a [`BatmanPacketType::NextHopResponse`]. The pairwise tag over
-/// the challenger's nonce follows as the body; see
+/// Header for a [`BatmanPacketType::NextHopResponse`]. The body follows, 24
+/// bytes: `[epoch: u32 LE][accepted: u32 LE][tag: 16]`, where `accepted` counts
+/// the challenger's directed frames the responder accepted, `epoch` changes when
+/// that count starts over, and the pairwise tag covers the challenger's nonce
+/// and both numbers (design 36 §4.3); see
 /// [`BatmanNextHopChallengePacket`] for why the header carries nothing else.
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, PartialEq, Eq)]
 #[repr(C, packed)]
@@ -1185,6 +1293,92 @@ mod tests {
     #[test]
     fn iter_tvlv_empty_tail() {
         assert_eq!(iter_tvlv(&[], TvlvType::Revoke).count(), 0);
+    }
+
+    /// A relay passes on everything the originator said but its revocations
+    /// (design 68 §3.1): what it writes for a tail that carries some is what it
+    /// would write for the same tail without them, wherever they stand in it.
+    #[test]
+    fn stamping_drops_every_revocation_and_nothing_else() {
+        let kept: [(TvlvType, &[u8]); 3] = [
+            (TvlvType::Mcast, &[9, 9, 9]),
+            (TvlvType::Cert, &[7; 20]),
+            (TvlvType::OgmSig, &[8; 12]),
+        ];
+        let without = tvlv_region(&kept);
+        let with = tvlv_region(&[
+            (TvlvType::Revoke, &[1; 5]),
+            kept[0],
+            (TvlvType::Revoke, &[2; 5]),
+            kept[1],
+            (TvlvType::PrevSender, mac(4).as_bytes()),
+            kept[2],
+            (TvlvType::Revoke, &[]),
+            (TvlvType::Revoke, &[3; 5]),
+        ]);
+
+        let mut expected = [0u8; 128];
+        let expected_len = stamp_prev_sender(&without, &mut expected, mac(5)).unwrap();
+        let mut out = [0u8; 128];
+        let len = stamp_prev_sender(&with, &mut out, mac(5)).unwrap();
+        assert_eq!(out[..len], expected[..expected_len]);
+        assert_eq!(stamped_len(&with), Some(len));
+    }
+
+    /// A whole OGM with these records.
+    fn ogm_with(records: &[(TvlvType, &[u8])]) -> Vec<u8> {
+        let tail = tvlv_region(records);
+        let mut ogm = vec![0u8; core::mem::size_of::<BatmanOgmPacket>()];
+        let hdr = BatmanOgmPacket::mut_from_bytes(&mut ogm).unwrap();
+        hdr.tvlv_len = (tail.len() as u16).to_be();
+        ogm.extend_from_slice(&tail);
+        ogm
+    }
+
+    /// What follows a record that shrinks or goes moves up, and every length
+    /// says so.
+    #[test]
+    fn an_ogm_is_shortened_in_place() {
+        let mcast = (TvlvType::Mcast, &[9u8, 9, 9][..]);
+        let cert = (TvlvType::Cert, &[7u8; 20][..]);
+        let fp = (TvlvType::CertFp, &[5u8; 8][..]);
+        let sig = (TvlvType::OgmSig, &[8u8; 12][..]);
+
+        let whole = ogm_with(&[mcast, cert, sig]);
+        assert!(!groups_left_out(&whole));
+
+        let mut got = whole.clone();
+        let len = put_fingerprint(&mut got, &[5; 8]).unwrap();
+        assert_eq!(got[..len], ogm_with(&[mcast, fp, sig]));
+
+        let mut got = whole;
+        let len = leave_groups_out(&mut got).unwrap();
+        assert!(groups_left_out(&got[..len]));
+        let sig_at = len - 12 - TVLV_HDR_LEN;
+        assert_eq!(got[sig_at + 1], OGM_SIG_GROUPS_LEFT_OUT);
+        got[sig_at + 1] = 1;
+        assert_eq!(got[..len], ogm_with(&[cert, sig]));
+    }
+
+    /// An OGM with nothing to take out, or cut short, is left as it was.
+    #[test]
+    fn an_ogm_that_cannot_be_shortened_is_unchanged() {
+        let mcast = (TvlvType::Mcast, &[9u8, 9, 9][..]);
+        let sig = (TvlvType::OgmSig, &[8u8; 12][..]);
+        let mut cut_short = ogm_with(&[mcast, sig]);
+        cut_short.pop();
+        for ogm in [
+            ogm_with(&[]),
+            ogm_with(&[sig]),
+            ogm_with(&[mcast]),
+            cut_short,
+            vec![1; 5],
+        ] {
+            let mut got = ogm.clone();
+            assert_eq!(put_fingerprint(&mut got, &[5; 8]), None);
+            assert_eq!(leave_groups_out(&mut got), None);
+            assert_eq!(got, ogm);
+        }
     }
 
     /// The enum's discriminants are the documented on-the-wire bytes.

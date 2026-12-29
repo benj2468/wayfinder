@@ -83,6 +83,7 @@ pub use ring::MESSAGE_CAP;
 pub use ring::RING_CAPACITY;
 pub use ring::logs_since;
 pub use ring::record;
+pub use ring::set_boot_id;
 pub use sync::Lock;
 
 /// Install the bare-metal sinks: `tracing` events and `log` records onto RTT

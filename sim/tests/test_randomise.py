@@ -23,6 +23,8 @@ from wayfinder_sim.randomise import (
     draw_field,
     relay_load,
 )
+from wayfinder_sim.scenario import FIXED_MACS
+from wayfinder_sim.security import Mesh
 
 SEEDS = range(20)
 
@@ -383,6 +385,23 @@ def test_a_field_can_be_rerun_on_other_channel_dice():
     assert _receptions(runs["default"]) != _receptions(runs["other"])
 
 
+def test_a_field_can_be_rerun_on_another_ogm_schedule():
+    """A field runs on its own seed's schedule unless given another (wf-k9ff)."""
+    d = draw_field(2)
+    runs = {
+        "fixed": d.build_simulation(mac_seed=FIXED_MACS),
+        "drawn": d.build_simulation(),
+        "again": d.build_simulation(mac_seed=d.seed),
+        "other": d.build_simulation(mac_seed=d.seed + 1000),
+    }
+    for sim in runs.values():
+        sim.run(until_s=20.0)
+    heard = {k: _receptions(sim) for k, sim in runs.items()}
+    assert heard["drawn"] == heard["again"]
+    assert heard["drawn"] != heard["fixed"]
+    assert heard["drawn"] != heard["other"]
+
+
 # --- Data traffic across the insider (wf-ef7w) ------------------------------
 #
 # A drawn field carried no data stream, so a selective forwarder or a grayhole
@@ -519,3 +538,10 @@ def test_a_drawn_stream_gives_a_selective_forwarder_data_to_withhold():
     for flow, s in zip(busy.flows, d.streams):
         assert (flow.src, flow.dest) == (s.src, s.dst)
         assert flow.sent
+
+
+def test_a_field_can_be_built_as_a_signed_mesh():
+    mesh = Mesh(root_seed=bytes(32))
+    sim = draw_field(2).build_simulation(mesh=mesh)
+    assert all(sim.keypair(n) is not None for n in sim.node_names)
+    assert draw_field(2).build_simulation().keypair("n0") is None

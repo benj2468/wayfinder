@@ -63,6 +63,7 @@ def test_a_forged_ogm_is_rejected_by_an_authenticated_router():
     victim = wf.PyDriver(keypair.derived_mac, [(50, 500)])
     victim.set_epoch_unix(mesh.epoch_unix)
     victim.set_auth(keypair, mesh.enroll(keypair), mesh.trust_anchor)
+    victim.seed_session(bytes([1]) * 32)
 
     ghost = _mac(200)
     for seqno in range(1, 6):
@@ -105,8 +106,11 @@ def test_injected_frames_reach_the_other_end_of_a_link():
 
     Also pins the shape of the resulting hijack: the forged route appears on
     the first injected OGM and *lapses* once the attacker goes quiet, because
-    nothing refreshes it. A route hijack has to be maintained, which is what
-    makes it audible — an attacker holding one is transmitting continuously.
+    nothing refreshes it. That takes up to 14 s here: a young route is kept for
+    as long as two lost OGMs could explain, 28 times the 0.5 s cadence the
+    attacker taught (design 62). A route hijack has to be maintained, which is
+    what makes it audible — an attacker holding one is transmitting
+    continuously.
 
     The frames claim the attacker's own address as their sender: an open victim
     routes only through a neighbour that has echoed its OGMs (design 30), which
@@ -126,7 +130,7 @@ def test_injected_frames_reach_the_other_end_of_a_link():
             at_s=2.0 + seqno * 0.5,
         )
     sim.record("hijacked", lambda s: s.has_route("victim", ghost))
-    rec = sim.run(until_s=10.0)
+    rec = sim.run(until_s=25.0)
 
     hijacked = rec.column("hijacked")
     assert any(hijacked), "an open victim routes to a node the attacker invented"
@@ -237,8 +241,8 @@ def _capture_signed_ogm(mesh: Mesh) -> tuple[bytes, wf.PyMac]:
 def test_a_captured_signed_ogm_does_not_route_a_node_with_no_prior_state():
     """The narrowest form of the replay, and the first one found.
 
-    The OGM signature covers `orig ‖ seqno ‖ cert` and binds no freshness — no
-    timestamp, no nonce — so a captured OGM verifies forever, and seqno replay
+    The OGM signature covers `orig ‖ seqno ‖ revocation hash ‖ cert` and binds no
+    freshness — no timestamp, no nonce — so a captured OGM verifies forever, and seqno replay
     protection is per-receiver state that a just-booted or out-of-range node
     does not have. All of that is still true: the replay is still *accepted*.
 
