@@ -146,6 +146,30 @@ def test_ogm_without_tvlv_has_zero_len(dissect):
     assert result["wayfinder.originator.seqno"] == "7"
 
 
+@pytest.mark.parametrize(
+    "flags,reserved,held,full",
+    [
+        (0, 0, "0x0000", "False"),
+        (0x12, 0x34, "0x1234", "False"),
+        (0x92, 0x34, "0x1234", "True"),
+    ],
+)
+def test_revocation_hash_decodes(dissect, flags, reserved, held, full):
+    """``flags`` and ``reserved`` are read together as the revocation hash (design 68)."""
+    result = dissect(
+        ogm_frame(flags=flags, reserved=reserved),
+        [
+            "wayfinder.originator.revocation_hash",
+            "wayfinder.originator.revocations_full",
+        ],
+    )
+    assert result["wayfinder.originator.revocation_hash"] == held
+    assert result["wayfinder.originator.revocations_full"] in (
+        full,
+        str(int(full == "True")),
+    )
+
+
 # Expected decoded cert fields for the synthetic membership_cert() above.
 EXPECTED_CERT_FIELDS = {
     "wayfinder.tvlv.type": "0x80",

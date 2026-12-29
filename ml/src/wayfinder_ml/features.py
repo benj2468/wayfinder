@@ -2,7 +2,7 @@
 
 The dataclasses here mirror, field for field, the Rust types a live router
 already holds — `batman::NeighborStats`, `batman::OriginatorRecord`,
-`wayfinder::LinkQualityRecord` — and nothing else. That restriction is the
+`wayfinder::LinkQualityRecord`, `wayfinder::FirstHopDelivery` — and nothing else. That restriction is the
 point: a feature the model trains on but a node cannot compute at inference
 time is a feature that silently breaks on deployment. If you want to add one,
 it has to be observable from `CentralRouter`.
@@ -38,7 +38,8 @@ from .schema import (
 
 @dataclasses.dataclass(frozen=True)
 class PathObservation:
-    """One candidate path to an originator — mirrors `batman::NeighborStats`."""
+    """One candidate path to an originator — mirrors `batman::NeighborStats`,
+    joined with what the delivery ledger holds for the same first hop."""
 
     neighbor: str
     """The immediate neighbor relaying OGMs for this path."""
@@ -51,6 +52,13 @@ class PathObservation:
     interval_estimate_ms: int
     """Peak-hold estimate of this path's OGM cadence; `0` until a second OGM
     gives a first gap to measure."""
+    delivery: float | None = None
+    """Share of this node's own recent data for the destination that arrived
+    when handed to `neighbor` (`wayfinder::FirstHopDelivery::ratio`, design
+    46). `None` until enough frames have been judged, which is always so for a
+    path this node sends nothing over."""
+    delivery_judged: int = 0
+    """How many frames that ledger has judged over this path."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -129,6 +137,8 @@ def _candidate_row(
         age_ratio,
         _log_scaled(path.interval_estimate_ms),
         min(lag, 1.0),
+        1.0 if path.delivery is None else path.delivery,
+        0.0 if path.delivery is None else _log_scaled(path.delivery_judged),
     ]
 
 

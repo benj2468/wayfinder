@@ -5,11 +5,12 @@ status: todo
 type: task
 priority: low
 tags:
-    - area::embedded
     - effort::M
     - type::refactor
+    - agent::firmware
+    - area::embedded
 created_at: 2026-09-28T04:44:59Z
-updated_at: 2026-12-16T04:20:10Z
+updated_at: 2026-12-28T03:35:56Z
 parent: wf-75
 ---
 

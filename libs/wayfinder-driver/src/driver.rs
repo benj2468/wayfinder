@@ -1433,7 +1433,7 @@ impl<
                     let router = &mut shared.write().await.router;
                     router.set_auth_time(now, clock.wall(now));
                     (now, LoopOutput {
-                        mesh: plan_host_frame(now, router, snooper, eth, tx_buffer),
+                        mesh: plan_host_frame(now, router, snooper, eth, fan_out, tx_buffer),
                         local: None,
                     })
                 },
@@ -2056,6 +2056,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             &mut self.shared.write().await.router,
             &mut self.snooper,
             eth,
+            &self.fan_out,
             &mut self.tx_buffer,
         );
         self.dispatch_output(now, LoopOutput { mesh, local: None })
@@ -2182,6 +2183,7 @@ impl<
                     &mut self.shared.write().await.router,
                     &mut self.snooper,
                     &eth,
+                    &self.fan_out,
                     &mut self.tx_buffer,
                 );
                 self.dispatch_output(self.start.elapsed(), LoopOutput { mesh, local: None })
@@ -2573,10 +2575,12 @@ fn plan_host_frame<R: RouterOps>(
     router: &mut R,
     snooper: &mut McastSnooper,
     eth: &[u8],
+    fan_out: &[Option<FanOut>],
     tx_buffer: &mut [u8],
 ) -> Vec<OutgoingFrame> {
     if snooper.observe(eth) {
         router.set_local_mcast_groups(now, &snooper.groups());
+        wayfinder_driver_core::warn_undersized_links(router, fan_out);
     }
 
     let mut mesh: Vec<OutgoingFrame> = Vec::new();

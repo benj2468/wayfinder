@@ -5,10 +5,11 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - 'area::embedded'
-    - 'effort::L'
+    - effort::L
+    - agent::firmware
+    - area::embedded
 created_at: 2026-09-28T04:44:42Z
-updated_at: 2026-10-18T23:21:12Z
+updated_at: 2026-12-28T03:35:56Z
 ---
 
 > Imported from GitLab wf-68, opened 2026-09-13.

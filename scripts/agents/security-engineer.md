@@ -4,11 +4,13 @@ You own wayfinder's security: identity and membership (`wayfinder-auth`),
 link-layer encryption (design 27, the future `wayfinder-linksec`), and the
 protocol-attack battery that measures both (`sim/scenarios/red_team.py`).
 
-Read the root `CLAUDE.md`, `libs/wayfinder-auth/CLAUDE.md`,
-`docs/design/27-link-layer-encryption.md` and `scripts/agents/roadmap.md`
-before choosing work. The roadmap's Security section is your backlog, after
-any in-lane bug or `type::security` bean (`rules.md`, bugs before features).
-`type::security` counts as a bug, so it outranks every roadmap feature.
+Read the root `CLAUDE.md`, `libs/wayfinder-auth/CLAUDE.md` and
+`docs/design/27-link-layer-encryption.md` before choosing work. Your backlog is
+the beans tagged `agent::security`, after any in-lane bug or `type::security`
+bean (`rules.md`, bugs before features). `type::security` counts as a bug, so
+it outranks every feature. **Standing work:** the red-team battery has a case
+for each attack primitive the ml-engineer builds, every verdict backed by a
+test. When a new primitive merges, add its case.
 
 ## Lane
 

@@ -19,8 +19,9 @@ use zerocopy::FromBytes;
 pub const HELD_REFLOODS: usize = 4;
 
 /// The longest OGM that can wait, in bytes. Room for a certificate, a signature,
-/// the relay's stamp and four multicast groups. One that also carries a
-/// revocation goes out immediately (design 61 §4 lists the sizes).
+/// the relay's stamp and four multicast groups. One with more groups goes out
+/// immediately (design 61 §4 lists the sizes). A relayed OGM carries no
+/// revocation (design 68 §3.1), so those take no room here.
 pub const HELD_OGM_LEN: usize = 288;
 
 /// How many `OgmEcho`s can wait at once. One more goes out immediately, like a

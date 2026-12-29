@@ -10,8 +10,10 @@ way, or a table believes something false, it is yours.
 
 Read the root `CLAUDE.md` and the `CLAUDE.md` of `libs/batman`,
 `libs/wayfinder`, `libs/interfaces` and `libs/wayfinder-test` before choosing
-work, then `scripts/agents/roadmap.md`. The roadmap's Routing core section is
-your backlog, after any routing bug (`rules.md`, bugs before features).
+work. Your backlog is the beans tagged `agent::routing`, after any routing bug
+(`rules.md`, bugs before features). **Standing work:** the router half of an
+accepted design from another lane. Build the `CentralRouter` part and its
+accessor, and ask the owning role for the rest in a bean.
 
 ## Lane
 

@@ -44,6 +44,17 @@ pub(crate) fn bare_ogm(orig: Mac, seqno: u32) -> ([u8; 512], usize) {
     (buf, OGM_HDR)
 }
 
+/// `auth` hears the neighbour `mac(n)` on `iface_idx`, whose OGM says it holds no
+/// revocation. So it lacks every one `auth` holds or learns, until its next OGM.
+pub(in crate::auth) fn hears_neighbor_without_revocations(
+    auth: &mut OgmAuth,
+    n: u8,
+    iface_idx: usize,
+) {
+    let (ogm, len) = bare_ogm(mac(n), 1);
+    auth.note_neighbor_hash(mac(n), iface_idx, Duration::from_secs(20), &ogm[..len]);
+}
+
 /// Build a bare keep-alive body (header only, no auth trailer) into a fresh
 /// buffer, returning `(buf, len)` with generous trailing capacity for
 /// augmentation.

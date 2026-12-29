@@ -480,6 +480,16 @@ routes on still deep fields but loops more there (0.319 %), so it is filed as
 wf-z3r0 and not mixed in here. Releasing the bound as soon as a node has fallen
 back changed no healing time measurably and was left out as well.
 
+**Known side effect (wf-dt0k).** Where two relays tie, or nearly do, half 2
+makes a flow switch between them in many rounds. The first copy of a new number is
+compared with the other relay's copy of the last one, and the tie that follows
+keeps whichever won. On the grid where it was measured it cost no
+delivery and made no clear difference to packet order. Asking a path with another number to be more
+than 10 TQ better nearly stops it. On still deep fields that rule delivered
+0.94 points less over seeds 0-99 (95 %: 0.50 to 1.38 less). Over seeds 100-159
+the loss was 0.34 points and not clear (0.89 less to 0.19 more). A rule that may
+lose packets, against a switch that was not seen to lose any, was not taken.
+
 ### Security, versions and cost
 
 - **Security.** §6's concern is that a forged TQ raises the bound and denies
