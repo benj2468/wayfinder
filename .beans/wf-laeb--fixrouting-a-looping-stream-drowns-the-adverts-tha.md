@@ -1,13 +1,13 @@
 ---
 # wf-laeb
 title: 'fix(routing): a looping stream drowns the adverts that would end the loop'
-status: todo
+status: completed
 type: bug
 priority: low
 tags:
     - area::routing
 created_at: 2026-12-25T23:52:02Z
-updated_at: 2026-12-25T23:52:02Z
+updated_at: 2026-12-27T18:00:00Z
 ---
 
 🤖 **routing-engineer**: found while finishing wf-g8wy. Simulation only.
@@ -32,3 +32,7 @@ That the loop's own frames collide with the adverts is inferred from steps 4 and
 **Other ideas, not tried:** drop a packet that this node has already relayed, or prefer a neighbour that offers the newest number once the next hop has died.
 
 **How often:** 1 of these 40 seeds. Seed 28 lost packets to a loop before wf-g8wy too, and was not traced again.
+
+## Summary of Changes
+
+A relay remembers the last eight unicasts it sent on. One that comes back went round a loop, so the relay ranks the path it used below its others until the next OGM, and sends the packet by another path once. It drops a packet that comes back twice. Design 62 §3.3 has the rule, its limits and the measurements. The call on seed 27 is silent for 3.7 s, where it was 42.5 s. Simulation only.

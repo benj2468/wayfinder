@@ -373,12 +373,14 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// Plus 8 for the count of repairs.
 /// Plus 64 for when each neighbour's certificate last came in: 8 B in each of 8
 /// neighbour-key slots.
+/// Plus 136 for the last eight packets relayed (wf-laeb): 16 B each, the ring's
+/// place, and the count of loops met.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 16_832,
-        "a board-sized router is {size} B, up from 16,832 B; if that growth is \
+        size <= 16_968,
+        "a board-sized router is {size} B, up from 16,968 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }
