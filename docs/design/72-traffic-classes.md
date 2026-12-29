@@ -4,8 +4,8 @@
 come from a throwaway change to the simulator's radio queue (§4), except one test on a real socket (§3.3). §3.5
 and decision 5 take effect only if design 70 is accepted, which this does not do.
 
-**Scope:** a class for each frame, read by `libs/wayfinder`; a gate that keeps bulk off slow links, on every
-node; and a cap on what each class may have waiting, in the Linux driver. **Not touched:** the wire format,
+**Scope:** a class for each frame, read by `libs/wayfinder`; a lowest class for each link, which keeps bulk off
+slow links, on every node; and a cap on what each class may have waiting, in the Linux driver. **Not touched:** the wire format,
 route choice, TQ, any timer, the order frames leave in, and any table on a board.
 
 Bean: `wf-wa92`. It asked six questions, and §9 says where each is answered.
@@ -68,14 +68,42 @@ marked so, whatever else the mark says. Otherwise somebody with no certificate c
 The reply is a unicast with a hop tag, so it stays urgent. Once design 70's step 4 checks broadcasts at every
 hop, they can keep their class.
 
-### 3.2 A slow link carries no bulk
+### 3.2 Each link has a lowest class
 
-A new link feature, `tx_bulk`, says whether bulk may be sent on a link. Left unset, it means yes, except on a
-link whose speed is `Slow`: LoRa and BLE. It sits beside `tx_data` in `LinkFeatures` and is checked in the
-same places, on every node, boards included.
+A new link feature, `tx_priority_min`, names the lowest class of user data that may be sent on a link. (Ben asked
+for a minimum, on the PR. The first draft had only an on/off setting for bulk.)
 
-On such a link this is the only thing that helps. A relay with one LoRa radio cannot receive while it sends,
-so no queue forms and there is nothing to put in order. Frames are lost on the air instead (§4).
+| `tx_priority_min` | what the link sends | default for |
+|---|---|---|
+| `bulk` | everything | links whose speed is `Medium` or `Fast` |
+| `normal` | everything but bulk | links whose speed is `Slow`: LoRa and BLE |
+| `urgent` | urgent and control only | none, the operator sets it |
+
+It sits beside `tx_data` in `LinkFeatures` and is checked in the same places, on every node, boards included.
+`tx_data: false` still stops all data.
+
+On a slow link this is the only thing that helps. A relay with one LoRa radio cannot receive while it sends, so
+no queue forms and there is nothing to put in order. Frames are lost on the air instead (§4). The air does not
+care about marks, so unmarked traffic costs the commands as much as bulk does. `urgent` is the answer to that.
+
+**What always passes, whatever the minimum:** routing frames, ARP and IPv6 neighbour discovery, and certificate
+requests and replies. A relayed ARP request or certificate frame is only normal (§3.1), which is right for the
+places it may take in a queue. Here it would be wrong: past the first hop, a link set to `urgent` would stop the
+frames that commands need before they can be sent at all.
+
+**What `urgent` costs**, so it is not the default:
+
+- Unmarked programs stop working across that link: `ping`, DHCP, a web page, SSH from a host that does not mark it.
+  Mesh pings are normal, so they fail there too, although commands pass.
+- A relayed broadcast is at most normal, so a command sent as a broadcast stops at the second such link. A unicast
+  or multicast one does not.
+- Where the source tracks its data (design 46), normal frames that a **relay** refuses count as lost. That raises
+  `DataNotDelivered` about the next hop, and design 71 then ranks that hop last for commands too, if there is another.
+  Where the source's own link refuses them, they are never numbered, so nothing is raised.
+
+**The minimum does not steer.** Neither the route nor the choice between two links to one neighbour looks at it. The
+faster link is already preferred (design 52), so a minimum on LoRa costs nothing while Wi-Fi to the same neighbour
+works. Between two links of one speed, or two routes, a refused frame is dropped and not sent the other way.
 
 ### 3.3 On Linux, each class may have only so many frames waiting
 
@@ -151,8 +179,8 @@ The Wi-Fi half needs real radios, so Ben or the hardware rig must run it. Until 
 ### 3.4 Bulk is not tracked
 
 Design 46 numbers a node's own data and learns what share arrived. Bulk is now dropped on purpose, on this node
-or on a relay. Counted, it would raise design 46's `DataNotDelivered` alarm about a good next hop. If design 71
-(proposed) is accepted, it would also move the commands away from that hop. So `handle_local` sends bulk as
+or on a relay. Counted, it would raise design 46's `DataNotDelivered` alarm about a good next hop. Design 71
+would then also move the commands away from that hop. So `handle_local` sends bulk as
 plain unicast even where `track_data` is on.
 
 The price: a captured relay that drops or alters only bulk is not noticed, since the end-to-end tag goes too. And a
@@ -178,13 +206,14 @@ It tells anyone in range which frames are urgent. They can already see who sends
 
 ### 3.6 What an operator and an application can see
 
-For each interface and class, the frames dropped since start: by the cap, and by the slow-link gate. The count
+For each interface and class, the frames dropped since start: by the cap, and by the link's minimum. The count
 lives in `CentralRouter`, beside `tx_drops`. An application that sees its class dropping should send less.
 
 For each link, too: how its caps count (`socket`, `rate` or `none`), and the most frames that waited in the last
 10 s. **A busy link whose highest count stays at zero has caps that do nothing**, and needs a `tx_rate_kbit`.
 
-A bulk drop does not feed the `Overloaded` alarm, since it is the design working. Urgent and normal drops do.
+A drop by the link's minimum, or of bulk, does not feed the `Overloaded` alarm, since it is the design working.
+Urgent and normal drops at a cap do.
 
 ## 4. What was measured
 
@@ -227,7 +256,8 @@ tc qdisc replace dev wayfinder0 root tbf rate 1mbit burst 16kb latency 50ms
 |---|---|---|---|---|
 | commands delivered, on the three flows | 97 to 99% | 83 to 89% | 49 to 63% | 4 to 23% |
 
-Putting commands first, even strictly, changed these by 0.1 points at most. The column for 0 is what §3.2 gives.
+Putting commands first, even strictly, changed these by 0.1 points at most. The column for 0 is what §3.2 gives:
+with `normal`, if the bulk packets are marked, and with `urgent`, even if they are not.
 
 **A change of route lets frames overtake, today as well.** The commander's node hears both the camera and the relay,
 so the camera's route sometimes goes through it, as a third hop. If a queue has formed there when the route changes
@@ -266,12 +296,12 @@ The script is posted on the PR of this document.
 - **Mixed meshes.** A node that does not know classes forwards as today, so the worst relay on a path sets the
   delay. No node needs a setting before its neighbours are updated.
 - **Bulk whose only path crosses a slow link** is dropped at that link, by the source itself or by a relay. The
-  sender is not told, and the drop count shows it. An operator who wants it anyway sets `tx_bulk: true` there.
+  sender is not told, and the drop count shows it. An operator who wants it anyway sets `tx_priority_min: bulk` there.
 - **SSH file copies are bulk on many hosts.** OpenSSH marks non-interactive sessions CS1 by default from
   [7.8](https://www.openssh.org/txt/release-7.8) (2018) until [10.1](https://www.openssh.org/txt/release-10.1)
   (October 2025), which leaves them unmarked and marks interactive ones EF. So from a host with 7.8 to 10.0,
   `scp`, `sftp`, `rsync` and `git` over SSH stop crossing LoRa and BLE links once the node is updated. They
-  stall until they time out, and nothing tells the user why. To restore them, set `tx_bulk: true` on the link,
+  stall until they time out, and nothing tells the user why. To restore them, set `tx_priority_min: bulk` on the link,
   or `IPQoS none` in SSH on both ends.
 - **A flood** goes out each interface that is not full for its class, and is skipped on the others.
 - **A multicast** has the class of the frame inside.
@@ -315,6 +345,12 @@ enough that no frame is overtaken by 64. The caps give the same delivery with no
 where `queued()` fails: they too must know when the link has room, so they would need the same rate. If 136 ms
 proves too slow in the field, this is the next step, and the classes and gate stay as they are.
 
+- **A list of permitted classes for each link**, instead of a minimum. It adds only sets with a gap, such as urgent and
+  bulk without normal. The one with a use is a link for bulk alone, and that needs routing by class: a list only drops
+  what is not on it.
+- **A number as the minimum**, such as 6. The scale is not in order: bulk is 1 and unmarked traffic is 0, so a
+  minimum of 1 would pass the video and stop everything unmarked. And 6 would refuse EF, which is 5 and is what
+  SSH and voice programs set. Three names cannot be set wrong that way.
 - **A class field in the mesh header.** Old relays would drop the frames, and it repeats what DSCP says.
 - **The kernel's own priority queues.** Linux's default, `fq_codel`, sorts by flow, and a mesh link is one UDP
   flow. Anything else is for the operator to set up on each interface.
@@ -329,10 +365,10 @@ proves too slow in the field, this is the next step, and the classes and gate st
 Each is recommended, and merging accepts them.
 
 1. **Four classes, read from DSCP or the VLAN priority** (§3.1). No wire change.
-2. **Bulk stays off LoRa and BLE unless `tx_bulk` says otherwise** (§3.2). This is the one change to an existing
-   mesh: traffic already marked CS1, AF1x or LE stops crossing those links. **That includes `scp`, `sftp`,
+2. **Each link has a lowest class, `tx_priority_min`: `normal` on LoRa and BLE, `bulk` elsewhere** (§3.2). `urgent`
+   is there for the operator to set. The default is the one change to an existing mesh: traffic already marked CS1, AF1x or LE stops crossing those links. **That includes `scp`, `sftp`,
    `rsync` and `git` over SSH from any host with OpenSSH 7.8 to 10.0**, which stall without an error (§5).
-   `tx_bulk: true` on the link restores them. Still recommended: one such copy on a LoRa link takes the air that
+   `tx_priority_min: bulk` on the link restores them. Still recommended: one such copy on a LoRa link takes the air that
    commands need (§4).
 3. **Caps on one queue, not a scheduler** (§3.3), at 32, 32 and 12 datagrams. **Conditional:** they count the socket
    only if a real one passes §3.3's measurement, and otherwise a rate the operator sets. On the tunnel link it is
@@ -345,7 +381,7 @@ Each is recommended, and merging accepts them.
 
 | step | bean | contents | first tests |
 |---|---|---|---|
-| 1 | `wf-zhgu` | class, `tx_bulk` gate, untracked bulk, drop counts | the class of each kind of frame in §3.1, cut short at every length; bulk is not sent on a `Slow` link and is sent on it with `tx_bulk`; bulk with `track_data` leaves as plain unicast; a forged broadcast marked EF and a forged `CertReq` are normal at a relay, and a forged one marked CS1 is bulk |
+| 1 | `wf-zhgu` | class, `tx_priority_min`, untracked bulk, drop counts | the class of each kind of frame in §3.1, cut short at every length; bulk is not sent on a `Slow` link and is sent on it with `tx_priority_min: bulk`; with `urgent`, unmarked data is refused while a relayed ARP request, a relayed `CertReq` and a routing frame pass; bulk with `track_data` leaves as plain unicast; a forged broadcast marked EF and a forged `CertReq` are normal at a relay, and a forged one marked CS1 is bulk |
 | 2 | `wf-uig8` | **first the measurement of §3.3**; then `tx_rate_kbit`, `copies()`, the caps, `closed` interfaces in `plan_dispatch`, and `queued()` if it passed | the 13th waiting bulk frame is refused while urgent and control are accepted; a refused frame changes neither ledger; the list empties at zero; with 4 peers a ninth waiting urgent flood is refused; a flood to 40 peers leaves when nothing waits; with a rate set, the socket is not asked |
 | 3 | `wf-lizb` | management API, CLI, dashboards: drops, how the caps count, the most that waited | the `add-metric` smoke test |
 | 4 | `wf-ojcq` | classes in the simulator, and §4 as a scenario | §4's tables, with the rate rows of §3.3 and the most a frame was overtaken, and parity between both engines |
