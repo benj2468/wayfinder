@@ -7,8 +7,9 @@ priority: normal
 tags:
     - area::infra
     - effort::M
+    - agent::infra
 created_at: 2026-12-25T00:54:02Z
-updated_at: 2026-12-25T00:54:02Z
+updated_at: 2026-12-28T03:35:56Z
 ---
 
 🤖 Part of design 65; build it once that is merged.

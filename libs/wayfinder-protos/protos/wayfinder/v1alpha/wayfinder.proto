@@ -624,6 +624,11 @@ enum AlarmKind {
   // them was full. The node it revoked can rejoin through here until its
   // certificate expires.
   ALARM_KIND_REVOCATION_FORGOTTEN = 19;
+  // A neighbour proved that it holds its key, but fewer than a quarter of the
+  // data frames this node sent it arrived. Either the link is very lossy, or a
+  // radio between the two repeats the neighbour's control traffic and swallows
+  // the data. The node stops routing through it while it hears another way.
+  ALARM_KIND_NEXT_HOP_NOT_DELIVERING = 20;
 }
 
 // One latched condition the node is holding.

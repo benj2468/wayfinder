@@ -497,6 +497,7 @@ fn alarm_kind_data(kind: wayfinder_alarm::AlarmKind) -> AlarmKindData {
         wayfinder_alarm::AlarmKind::DeliveryEpochLost => AlarmKindData::DeliveryEpochLost,
         wayfinder_alarm::AlarmKind::Overloaded => AlarmKindData::Overloaded,
         wayfinder_alarm::AlarmKind::RevocationForgotten => AlarmKindData::RevocationForgotten,
+        wayfinder_alarm::AlarmKind::NextHopNotDelivering => AlarmKindData::NextHopNotDelivering,
     }
 }
 

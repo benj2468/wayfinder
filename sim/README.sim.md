@@ -727,6 +727,29 @@ Delaying data alone also loses some: the relay's control traffic overtakes the
 held frames, and the next hop refuses their older replay counters. Pass
 `Insider.delaying(ms, None)` to hold every frame, which keeps the order.
 
+`Insider.junk_forwarding()` relays the header of directed data over a payload of
+zeros, or none with `strip=True`, and signs it for the next hop with the
+captured radio's own key (`forge.pairwise_key`, `forge.directed_trailer`).
+`sim.insider_junked(node)` counts the frames. The next hops carry it and the
+destination hands it to its host. With delivery reports on, a signed mesh reads
+it as lost and an open one as delivered.
+
+`sim.replay(node, frame, at_s=...)` has a captured radio send a frame it
+recorded again, numbered and proved with its own key, so that the next hop takes
+it (`inject` of the same bytes is refused). Record with a wiretap:
+
+```python
+tap = sim.wiretap("relay-hq")
+sim.run(until_s=40)
+for i, heard in enumerate(tap.by_source(sim.mac("relay"))):
+    if heard.packet_type == forge.PACKET_UNICAST_TRACKED:
+        sim.replay("relay", heard.raw, at_s=41 + i * 0.1)
+```
+
+`sim.insider_replayed(node)` counts them. The destination's host gets a replayed
+packet a second time: nothing on the mesh removes duplicates of directed data
+(`wf-7yh3`).
+
 `sim/scenarios/delivery_rank_shadow.py` asks what routing by delivery reports
 (design 46) would do about it, on the real router without changing it: which next
 hop each source would pick, and what the route from there would deliver.
@@ -755,8 +778,9 @@ intruder as admitted.
 
 `Simulation.wormhole(a, b)` models two colluding keyless radios that repeat
 each other's frames verbatim (`wayfinder_sim.wormhole`); pass
-`passes=control_only` for one that swallows the data it attracts. The battery's
-wormhole case is a **GAP**.
+`passes=control_only` for one that swallows the data it attracts. The battery
+holds most wormholes that swallow data (design 36). One that carries part of the
+data is BY DESIGN, and three cases are still a **GAP** (wf-rjwp).
 
 ### Reports
 
