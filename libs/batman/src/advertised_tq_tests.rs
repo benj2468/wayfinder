@@ -45,7 +45,7 @@ fn node(paths: &[NeighborStats]) -> Engine {
         max_tq: 0,
         advertised_tq: None,
         advertised_ttl: 0,
-        reflood_owed: false,
+        unflooded: 0,
         last_seqno: SEQNO,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),

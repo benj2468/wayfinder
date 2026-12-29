@@ -122,7 +122,8 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    TVLV tail verbatim. A copy from a neighbour this node cannot send data to
    (unproven, not shown to hear us, or on a `tx_data`-off link) does not count
    as the first, and the number stays owed until one that it can brings it
-   (`carries_data`, `reflood_owed`): passing it on would put a new number on an
+   (`carries_data`, `unflooded`), even after a newer number has overtaken it:
+   passing it on would put a new number on an
    old offer, which keeps a ring of three alive. The re-flood describes the path this node would forward
    on, not the one the copy arrived on: `PrevSender` is `next_hop(orig)`, the TQ
    is clamped to that path's, and with no next hop, or one this node sends no

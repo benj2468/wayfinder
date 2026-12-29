@@ -189,9 +189,11 @@ impl<
     /// (open mesh) whose neighbor has not shown it hears us, then takes the
     /// [`best_ranked`](Self::best_ranked) of the rest.
     ///
-    /// Once this node has re-flooded the originator's newest OGM, the rest is
-    /// only the next hop it named and the paths that cannot run back through
-    /// this node ([`note_reflooded`](Self::note_reflooded)). If that next hop
+    /// Once this node has re-flooded an OGM of the originator's, and until a
+    /// newer one arrives, the rest is only the next hop it named and the paths
+    /// that cannot run back through this node
+    /// ([`note_reflooded`](Self::note_reflooded)): those that brought a number
+    /// since, or offered more for that one. If that next hop
     /// is no longer usable the bound is dropped, because a loop until the next
     /// OGM costs less than no route (design 47 §11).
     ///
@@ -220,10 +222,13 @@ impl<
                 && !Self::path_late(now_ms, p, eligible.clone(), seed_ms)
         };
         let bound = record.advertised_tq.filter(|_| eligible.clone().any(holds));
+        // How far past the advertised number the originator, and a path, are.
+        let since = |seqno: u32| seqno.wrapping_sub(record.reflooded_seqno());
         let allowed = eligible.clone().filter(|p| {
             bound.is_none_or(|advertised| {
                 Some(p.neighbor_ident) == current
-                    || (p.last_seqno == record.last_seqno
+                    || (1..=since(record.last_seqno)).contains(&since(p.last_seqno))
+                    || (p.last_seqno == record.reflooded_seqno()
                         && if p.last_tq > 0 {
                             p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised
                         } else {
@@ -477,7 +482,7 @@ impl<
 
     /// Whether this node can send data by way of `neighbor`. A sequence number
     /// is re-flooded only once such a neighbour brings it
-    /// ([`OriginatorRecord::reflood_owed`]).
+    /// ([`OriginatorRecord::unflooded`]).
     ///
     /// A copy from any other says nothing about the path this node offers.
     /// Passing its number on would make an old offer look new, and nodes that
@@ -1872,13 +1877,15 @@ impl<
             if self.forgotten_floods.is_full() {
                 let _ = self.forgotten_floods.pop_front();
             }
-            let _ = self
-                .forgotten_floods
-                .push_back(crate::flood_fingerprint(oldest.orig, oldest.last_seqno));
+            let _ = self.forgotten_floods.push_back(crate::flood_fingerprint(
+                oldest.orig,
+                oldest.last_seqno.wrapping_sub(u32::from(oldest.unflooded)),
+            ));
         }
         let _ = self.evicted_seqnos.push_back(EvictedSeqno {
             orig,
             last_seqno: record.last_seqno,
+            unflooded: record.unflooded,
             resync_watch: record.resync_watch,
             evicted_at: now,
         });
@@ -2105,7 +2112,7 @@ impl<
                 max_tq: 0,
                 advertised_tq: None,
                 advertised_ttl: 0,
-                reflood_owed: false,
+                unflooded: restored.map_or(0, |r| r.unflooded),
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -2173,6 +2180,7 @@ impl<
         // not be able to revert a live member's groups.
         // A re-learn is judged against the high-water it continues, exactly as
         // if the record had never left; only a first sighting is seeded.
+        let previous_seqno = record.last_seqno;
         let admission = if is_new_orig && restored.is_none() {
             // Taken on trust, exactly as `BroadcastSeqnoEntry::seeded` takes a
             // first broadcast, and safe for the same reason rather than in
@@ -2199,7 +2207,18 @@ impl<
         if admission.high_water_written() {
             record.advertised_tq = None;
             record.advertised_ttl = 0;
-            record.reflood_owed = is_new_seqno && !already_flooded;
+            record.unflooded = if (is_new_orig && restored.is_none())
+                || matches!(admission, crate::SeqnoAdmission::Resynchronised { .. })
+            {
+                // The count starts again with the high-water, owing this OGM
+                // alone.
+                u8::from(is_new_seqno && !already_flooded)
+            } else {
+                let newer = record.last_seqno.wrapping_sub(previous_seqno);
+                u32::from(record.unflooded)
+                    .saturating_add(newer)
+                    .min(u32::from(crate::MAX_UNFLOODED)) as u8
+            };
         }
         if matches!(admission, crate::SeqnoAdmission::Resynchronised { .. }) {
             self.seqno_resyncs = self.seqno_resyncs.saturating_add(1);
@@ -2387,14 +2406,22 @@ impl<
             // --- REACTIVE STEP: Forward OGM (Flood Routing Propagation) ---
             // Re-flood each sequence number once, on the first copy from a
             // neighbour this node can send data to, and only while TTL remains.
+            // A copy just behind the high-water counts, if nothing newer has
+            // been re-flooded: a number heard from an unusable neighbour may
+            // have overtaken it.
             // Our dead route is owed to neighbours whoever says so.
             let from_usable = echoed || self.carries_data(now, frame.src);
-            let due = from_usable
-                && self
-                    .originator_table
-                    .get_mut(&orig_ident)
-                    .filter(|record| record.last_seqno == incoming_seqno)
-                    .is_some_and(|record| core::mem::take(&mut record.reflood_owed));
+            let owing = self
+                .originator_table
+                .get_mut(&orig_ident)
+                .filter(|record| from_usable && record.owes_reflood(incoming_seqno));
+            let due = owing.is_some();
+            if let Some(record) = owing {
+                // At most `MAX_UNFLOODED`, which `owes_reflood` checked.
+                record.unflooded = record.last_seqno.wrapping_sub(incoming_seqno) as u8;
+                record.advertised_tq = None;
+                record.advertised_ttl = 0;
+            }
             if due && ogm.ttl > 1 {
                 // The re-flood describes the path *this node* would forward
                 // on, which need not be the one this copy arrived on: its next
@@ -2545,7 +2572,8 @@ impl<
     /// (design 47 §11).
     ///
     /// Call it once per interface, at the same `now` the re-flood was written
-    /// at. Anything that is not an OGM, or not the newest number, is ignored.
+    /// at. Anything that is not an OGM, or not the newest number passed on, is
+    /// ignored.
     pub fn note_reflooded(&mut self, now: core::time::Duration, ogm: &[u8]) {
         let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(ogm) else {
             return;
@@ -2557,7 +2585,7 @@ impl<
         // stamped on this OGM is what must be held to.
         self.refresh_selection(now, ogm.orig);
         if let Some(record) = self.originator_table.get_mut(&ogm.orig)
-            && record.last_seqno == u32::from_be(ogm.seqno)
+            && record.reflooded_seqno() == u32::from_be(ogm.seqno)
         {
             record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
             record.advertised_ttl = record.advertised_ttl.max(ogm.ttl);
@@ -2566,7 +2594,7 @@ impl<
 
     /// Whether the next hop to `orig` has missed its keep-alives and neighbours
     /// have not been told so for `seqno`, which is newer than any seen or
-    /// still [owed](OriginatorRecord::reflood_owed) a re-flood.
+    /// still [owed](OriginatorRecord::unflooded) a re-flood.
     ///
     /// Without this a dead route holds itself up (wf-g8wy). Neighbours that
     /// route through this node name it on every re-flood, so their paths are
@@ -2574,8 +2602,7 @@ impl<
     /// from this node they keep its old offer until that ages out.
     fn dead_route_owes(&self, now: core::time::Duration, orig: Mac, seqno: u32) -> bool {
         self.originator_table.get(&orig).is_some_and(|record| {
-            let ahead = seqno.wrapping_sub(record.last_seqno).cast_signed();
-            (ahead > 0 || (ahead == 0 && record.reflood_owed))
+            (seqno.wrapping_sub(record.last_seqno).cast_signed() > 0 || record.owes_reflood(seqno))
                 && self
                     .select_path(now, record, None)
                     .is_some_and(|p| self.keepalive_missed(now, p.neighbor_ident))

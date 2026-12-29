@@ -384,6 +384,8 @@ pub struct EvictedSeqno {
     pub orig: Mac,
     /// Its high-water at eviction, [`OriginatorRecord::last_seqno`].
     pub last_seqno: u32,
+    /// What it was still owed, [`OriginatorRecord::unflooded`].
+    pub unflooded: u8,
     /// Its resync evidence at eviction, [`OriginatorRecord::resync_watch`].
     /// Kept as well as the high-water, or an originator that restarted and
     /// churns through the table every round would restart its watch on each
@@ -826,20 +828,27 @@ pub struct OriginatorRecord {
     /// alongside populated `paths` reads as "being challenged", not "dead
     /// link".
     pub max_tq: u8,
-    /// The highest TQ this node re-flooded [`last_seqno`](Self::last_seqno)
-    /// with, or `None` while it has not re-flooded it. Until the next number
-    /// arrives, neighbours may route through this node on the strength of it,
-    /// so it bounds which paths selection may move to
+    /// The highest TQ this node put on the newest number it has re-flooded
+    /// ([`unflooded`](Self::unflooded) before [`last_seqno`](Self::last_seqno)),
+    /// or `None` while that number has not left. Until the next number arrives,
+    /// neighbours may route through this node on the strength of it, so it
+    /// bounds which paths selection may move to
     /// ([`BatmanEngine::note_reflooded`]).
     pub advertised_tq: Option<u8>,
-    /// The highest TTL this node re-flooded [`last_seqno`](Self::last_seqno)
-    /// with, or 0 while it has not. The bound on selection where
-    /// [`advertised_tq`](Self::advertised_tq) is 0 (design 66).
+    /// The highest TTL this node put on that number, or 0 while it has not
+    /// left. The bound on selection where [`advertised_tq`](Self::advertised_tq)
+    /// is 0 (design 66).
     pub advertised_ttl: u8,
-    /// Whether [`last_seqno`](Self::last_seqno) has yet to be re-flooded,
-    /// because no neighbour this node can send data to has brought it. A copy
-    /// from any other neighbour says nothing about the path this node offers.
-    pub reflood_owed: bool,
+    /// How many of the newest sequence numbers, counting back from
+    /// [`last_seqno`](Self::last_seqno), are still to be re-flooded because no
+    /// neighbour this node can send data to has brought them. Stops counting at
+    /// [`MAX_UNFLOODED`]: an older copy is not believed anyway.
+    ///
+    /// Each goes out at most once, and in order. A flag for the newest would
+    /// not do: an originator with two radios numbers both from one counter, so
+    /// a number heard from an unusable neighbour can overtake the relayed one
+    /// before it every round.
+    pub unflooded: u8,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.
@@ -881,6 +890,24 @@ pub struct OriginatorRecord {
     ///
     /// Counted in OGMs rather than time because one byte then holds it.
     pub idle_rounds: u8,
+}
+
+/// The most [`OriginatorRecord::unflooded`] counts: the newest number and every
+/// one a copy may be behind it.
+pub const MAX_UNFLOODED: u8 = OGM_SEQNO_REORDER_TOLERANCE as u8 + 1;
+
+impl OriginatorRecord {
+    /// The newest sequence number this node has re-flooded, or will once its
+    /// wait is over.
+    pub(crate) fn reflooded_seqno(&self) -> u32 {
+        self.last_seqno.wrapping_sub(u32::from(self.unflooded))
+    }
+
+    /// Whether a copy of `seqno` is one to re-flood if a usable neighbour
+    /// brought it.
+    pub(crate) fn owes_reflood(&self, seqno: u32) -> bool {
+        self.last_seqno.wrapping_sub(seqno) < u32::from(self.unflooded)
+    }
 }
 
 /// [`OriginatorRecord::idle_rounds`] of an originator this node has not sent

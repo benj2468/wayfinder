@@ -358,9 +358,13 @@ node cannot tell one from an ordinary second path.
   they share, and still hear the originator over a one-way link, then route
   through each other for as long as it goes on sending: over 28 of 30 minutes
   in `numbers_from_a_node_that_cannot_hear_us_do_not_renew_a_loop`, where the
-  loop now ends within 2.5. One flag per originator is enough, not a sequence
-  number (`OriginatorRecord::reflood_owed`): the number stays owed until a
-  neighbour that can carry data brings it. The cost is airtime on an open mesh,
+  loop now ends within 2.5. A number stays owed until a neighbour that can carry data
+  brings it, and that does need a second per-originator count, as this section
+  said (`OriginatorRecord::unflooded`, one byte). A flag for the newest number
+  was tried and is not enough. An originator numbers all its radios from one
+  counter, so a number heard one way can overtake the relayed one before it in
+  every round, and then nothing is passed on
+  (`a_newer_number_heard_one_way_does_not_cut_off_the_nodes_behind`). The cost is airtime on an open mesh,
   5% more frames on the reroute sweep's fields. The withheld copy of a direct
   neighbour is now answered with an `OgmEcho`, where its re-flood used to serve
   as the answer.
