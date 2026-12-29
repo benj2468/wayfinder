@@ -54,6 +54,7 @@ fn holding(mut engine: BatmanEngine<8>, paths: &[NeighborStats]) -> BatmanEngine
         max_tq: 0,
         advertised_tq: None,
         advertised_ttl: 0,
+        withheld: 0,
         last_seqno: paths.iter().map(|p| p.last_seqno).max().unwrap(),
         resync_watch: None,
         paths: paths.iter().cloned().collect(),
@@ -259,4 +260,25 @@ fn an_old_ogm_displaces_nothing() {
     hear(&mut engine, HEARD_MS + 100, NEW, 240, SEQNO - 1);
     assert_eq!(held(&engine), macs(&[2, 3, 4, NEW]));
     assert_eq!(engine.path_displacements(), 0);
+}
+
+/// On an authenticated mesh a neighbour is reached where it proved itself. One
+/// that did so on a link this node sends no data on ranks last, but is still
+/// the next hop when nothing else is left.
+#[test]
+fn a_hop_proven_where_no_data_is_sent_ranks_last() {
+    let mut engine = BatmanEngine::new(mac(1));
+    engine.set_require_proof(true);
+    engine.note_proven(at(HEARD_MS), mac(2), 0);
+    engine.note_proven(at(HEARD_MS), mac(3), 1);
+    let mut engine = holding(engine, &full_paths());
+    assert_eq!(next_hop(&engine, HEARD_MS), Some(mac(2)));
+
+    engine.set_sends_data(0, false);
+    assert_eq!(next_hop(&engine, HEARD_MS), Some(mac(3)));
+    engine.set_sends_data(1, false);
+    assert_eq!(next_hop(&engine, HEARD_MS), Some(mac(2)));
+    engine.set_sends_data(0, true);
+    engine.set_sends_data(1, true);
+    assert_eq!(next_hop(&engine, HEARD_MS), Some(mac(2)));
 }

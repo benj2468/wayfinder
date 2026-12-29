@@ -65,6 +65,31 @@ def test_deploys_of_two_commits_do_not_share_a_concurrency_group():
     assert older != newer
 
 
+KEYED_BOARDS = [
+    main.parent.parent.name.removeprefix("wayfinder-")
+    for main in sorted(ROOT.glob("bins/wayfinder-*/src/main.rs"))
+    if 'option_env!("WAYFINDER_FIRMWARE_KEY")' in main.read_text()
+]
+
+
+def test_a_board_that_takes_updates_is_measured_with_its_update_path():
+    """Without a key the update path is compiled out, so the budgets would
+    pass an image smaller than the one that takes updates."""
+    assert {"esp32", "nrf52840"} <= set(KEYED_BOARDS), "moved: update this test"
+    justfile = (ROOT / "justfile").read_text()
+    for board in KEYED_BOARDS:
+        recipe = re.search(
+            rf"^stack-budget-{board}:.*(?:\n[ \t]+.*)*", justfile, re.MULTILINE
+        )[0]
+        assert "WAYFINDER_FIRMWARE_KEY=" in recipe, f"just stack-budget-{board}"
+        # CI checks the Xtensa boards through `nix/firmware.nix` instead.
+        step = re.search(rf"ci-cached\.sh {board} .* -- .*stack-budget\.py.*", WORKFLOW)
+        if step:
+            key = re.search(r"WAYFINDER_FIRMWARE_KEY=(\S+) cargo build", step[0])
+            assert key, f"ci.yml's {board} step"
+            assert re.fullmatch("[0-9a-f]{64}", key[1]), "the board ignores this key"
+
+
 def job_needs(job):
     """The jobs `job` waits for, however its `needs` is written."""
     body = re.split(
@@ -83,3 +108,13 @@ def test_the_required_check_sees_every_job_its_jobs_wait_for():
         need for job in required for need in job_needs(job) if need not in required
     }
     assert not unseen
+
+
+def test_ci_runs_every_benchmark_once():
+    """Some fixtures are checked only by the benchmark that uses them, so
+    without this a fixture that stops converging times the drop path."""
+    assert re.search(
+        r"cargo bench -p wayfinder-bench --profile dev -- --test$",
+        WORKFLOW,
+        re.MULTILINE,
+    )

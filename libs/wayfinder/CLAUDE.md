@@ -39,7 +39,8 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   `mod.rs` (the struct, its capacities, the clock), `ogm.rs` (the OGM/keep-alive
   TVLV envelope), `pairwise.rs` (neighbour key cache, directed tags, fan-out
   signatures, replay counters), `revocation.rs`, `proof.rs` (next-hop
-  challenge/response), `distribution.rs` (lazy cert fetch, design 01) and
+  challenge/response), `delivery.rs` (how much of the data sent to each
+  neighbour arrived, which decides whether its proof is credited, design 36), `distribution.rs` (lazy cert fetch, design 01) and
   `renewal.rs` (membership renewal over the mesh, design 24). `testutil.rs`
   holds the fixtures they share.
 

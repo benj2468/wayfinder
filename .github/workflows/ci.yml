@@ -482,7 +482,9 @@ jobs:
           done
       # The nRF boards' 18% share is argued in the `justfile` next to
       # `stack-budget-nrf52840`; keep the two in step.
-      - run: scripts/ci-cached.sh nrf52840 --keep target/footprint/nrf52840.json --package wayfinder-nrf52840 --manifest-path bins/wayfinder-nrf52840/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --board nrf52840 --out ../../target/footprint/nrf52840.json'
+      # The DK's key is a dummy (`dummy_firmware_key` there), not a secret:
+      # without one the image has no update path, and would measure too small.
+      - run: scripts/ci-cached.sh nrf52840 --keep target/footprint/nrf52840.json --package wayfinder-nrf52840 --manifest-path bins/wayfinder-nrf52840/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840 && WAYFINDER_FIRMWARE_KEY=abababababababababababababababababababababababababababababababab cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --board nrf52840 --out ../../target/footprint/nrf52840.json'
       - run: scripts/ci-cached.sh nrf52840-dongle --keep target/footprint/nrf52840-dongle.json --package wayfinder-nrf52840-dongle --manifest-path bins/wayfinder-nrf52840-dongle/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840-dongle && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --board nrf52840-dongle --out ../../target/footprint/nrf52840-dongle.json'
       - run: scripts/ci-cached.sh stm32f411 --keep target/footprint/stm32f411.json --package wayfinder-stm32f411 --manifest-path bins/wayfinder-stm32f411/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-stm32f411 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --board stm32f411 --out ../../target/footprint/stm32f411.json'
       # `--task-poll-pct 12`: see the `stack-budget-wl55jc` justfile recipe.
@@ -734,6 +736,11 @@ jobs:
   # deterministic, so it means the same on a busy runner as on a laptop. And
   # `--profile dev` rather than the bench profile's release build, because the
   # count is the code's semantics, not its optimisation.
+  #
+  # It also runs each criterion benchmark once, untimed (`just bench-smoke`,
+  # in a debug build). That fails when a fixture no longer converges, which
+  # would leave a benchmark timing the drop path. Here because the two steps
+  # share a build.
   test-alloc-gate:
     needs: image
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -759,6 +766,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: scripts/ci-cached.sh alloc --package wayfinder-bench -- cargo bench -p wayfinder-bench --features alloc-gate --bench alloc --profile dev
+      - run: scripts/ci-cached.sh bench-smoke --package wayfinder-bench -- cargo bench -p wayfinder-bench --profile dev -- --test
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
         with:
@@ -815,7 +823,7 @@ jobs:
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
   # Everything the NixOS tests need except running them, built once. Each
   # test's `.driver` holds its machines' full system closures — the wayfinder
-  # packages included — so building all four drivers here, in one job, builds
+  # packages included — so building all the drivers here, in one job, builds
   # every package they share exactly once and pushes it to the R2 cache. The
   # test jobs below then substitute their driver instead of each compiling the
   # same workspace in parallel (about 30 minutes each, before this job).
@@ -833,7 +841,7 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: >-
-          nix build --print-build-logs --no-link .#wayfinder-simple.driver .#wayfinder-ethernet-egress.driver .#wayfinder-ca-provider.driver .#wayfinder-vpn-data-plane.driver
+          nix build --print-build-logs --no-link .#wayfinder-simple.driver .#wayfinder-ethernet-egress.driver .#wayfinder-ca-provider.driver .#wayfinder-vpn-data-plane.driver .#wayfinder-mesh-router.driver
       # Not `if: always()` as elsewhere: the tests only start once this job
       # passes, so its push is what they substitute from.
       - uses: ./.github/actions/nix-cache-push
@@ -864,7 +872,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [simple, ethernet-egress, ca-provider, vpn-data-plane]
+        test: [simple, ethernet-egress, ca-provider, vpn-data-plane, mesh-router]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/nix

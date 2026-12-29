@@ -336,6 +336,16 @@ pub enum AlarmKind {
     /// range can cause and which costs the node routes or traffic, not
     /// enforcement.
     RevocationForgotten,
+    /// A neighbour proved that it holds its key, but fewer than a quarter of
+    /// the data frames this node sent it arrived. Either the link is very
+    /// lossy, or a radio between the two is repeating the neighbour's control
+    /// traffic and swallowing the data.
+    ///
+    /// Distinct from [`DataNotDelivered`](Self::DataNotDelivered), which is
+    /// measured end to end and may be about a node further on. This is about
+    /// the first hop alone, and the node stops routing through it while it
+    /// hears another way.
+    NextHopNotDelivering,
 }
 
 impl AlarmKind {
@@ -363,6 +373,7 @@ impl AlarmKind {
             Self::DeliveryEpochLost => 17,
             Self::Overloaded => 18,
             Self::RevocationForgotten => 19,
+            Self::NextHopNotDelivering => 20,
         }
     }
 
@@ -390,6 +401,7 @@ impl AlarmKind {
             Self::DeliveryEpochLost => "delivery_epoch_lost",
             Self::Overloaded => "overloaded",
             Self::RevocationForgotten => "revocation_forgotten",
+            Self::NextHopNotDelivering => "next_hop_not_delivering",
         }
     }
 }
@@ -525,6 +537,7 @@ mod tests {
         AlarmKind::DeliveryEpochLost,
         AlarmKind::Overloaded,
         AlarmKind::RevocationForgotten,
+        AlarmKind::NextHopNotDelivering,
     ];
 
     /// Codes and names are a wire contract: a client renders a row by them, so

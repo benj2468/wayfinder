@@ -13,7 +13,7 @@ pytest.importorskip("simpy")
 
 from wayfinder_sim import forge
 from wayfinder_sim.channel import PerfectWire
-from wayfinder_sim.insider import DATA_PACKET_TYPES, Insider
+from wayfinder_sim.insider import DATA_PACKET_TYPES, Insider, ReportDropper
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.security import Credential, Mesh
@@ -23,12 +23,20 @@ ATTACK_AT_S = 20.0
 END_S = 40.0
 
 
-def chain(insider: Insider | None, seed: int = 0, authenticated: bool = True):
+def chain(
+    insider: Insider | None,
+    seed: int = 0,
+    authenticated: bool = True,
+    track_data: bool = False,
+):
     """Converge the chain, stream team→hq across the attack, and return the
     simulation and the flow."""
     mesh = Mesh(mesh_id=1, root_seed=bytes([7]) * 32) if authenticated else None
     credential = Credential() if authenticated else None
-    nodes = [Node(n, credential=credential) for n in ("hq", "relay", "team")]
+    nodes = [
+        Node(n, credential=credential, track_data=track_data)
+        for n in ("hq", "relay", "team")
+    ]
     sim = Simulation(
         nodes, path(["hq", "relay", "team"], PerfectWire()), seed=seed, mesh=mesh
     )
@@ -233,3 +241,96 @@ def test_the_insider_in_force_follows_its_onset():
     assert sim.insider("a") is None
     with pytest.raises(KeyError):
         sim.insider("nobody")
+
+
+A, B, C = (bytes([n]) * 6 for n in (0xA, 0xB, 0xC))
+
+
+def tracked(seqno: int, src: bytes = A, dest: bytes = B, *, report: bool = False):
+    """The start of a tracked data frame from `src`, or of the report `dest`
+    sends back for its frames up to `seqno`."""
+    kind = forge.PACKET_DELIVERY_REPORT if report else forge.PACKET_UNICAST_TRACKED
+    ends = src + dest if report else dest + src
+    return link_frame(kind) + bytes(2) + ends + bytes(4) + seqno.to_bytes(4, "big")
+
+
+def test_a_report_dropper_passes_reports_only_for_the_flow_it_carries():
+    dropper = ReportDropper()
+    rng = Random(0)
+    assert dropper.drops(tracked(1, report=True), rng)
+    assert not dropper.drops(tracked(2), rng)
+    assert not dropper.drops(tracked(3, report=True), rng)
+    # Another source's flow, and the opposite direction of this one.
+    assert dropper.drops(tracked(3, src=C, report=True), rng)
+    assert dropper.drops(tracked(3, src=B, dest=A, report=True), rng)
+    # A report covers 64 frames: from here it says nothing of what was carried.
+    assert not dropper.drops(tracked(65, report=True), rng)
+    assert dropper.drops(tracked(66, report=True), rng)
+
+
+def test_a_waiting_dropper_passes_reports_after_enough_frames_in_a_row():
+    dropper = ReportDropper(wait_frames=3)
+    rng = Random(0)
+    # The second frame passes twice, as after a re-route: it is still one.
+    for seqno in (1, 2, 2):
+        assert not dropper.drops(tracked(seqno), rng)
+        assert dropper.drops(tracked(seqno, report=True), rng)
+    dropper.drops(tracked(3), rng)
+    assert not dropper.drops(tracked(3, report=True), rng)
+    # The flow went elsewhere and came back: it waits again.
+    dropper.drops(tracked(30), rng)
+    assert dropper.drops(tracked(30, report=True), rng)
+
+
+def test_a_dropper_by_number_loses_the_same_share_of_every_eight():
+    dropper = ReportDropper(drop_fraction=3 / 8, by_number=True)
+    lost = [dropper.drops(tracked(n), Random(0)) for n in range(64)]
+    assert {sum(lost[at : at + 8]) for at in range(57)} == {3}
+    assert dropper.unicast_loss() == 3 / 8
+
+
+def test_a_dropper_by_number_needs_a_whole_number_of_eight():
+    with pytest.raises(ValueError):
+        ReportDropper(drop_fraction=0.3, by_number=True)
+
+
+def test_a_report_dropper_passes_routing_and_short_frames():
+    dropper = ReportDropper(drop_fraction=1.0)
+    for frame in (
+        link_frame(forge.PACKET_OGM),
+        link_frame(None),
+        tracked(1, report=True)[:-1],
+    ):
+        assert not dropper.drops(frame, Random(0))
+    assert dropper.drops(tracked(1), Random(0))
+
+
+def judged_ratio(sim) -> float:
+    ((_, _, ratio, _),) = sim.driver("team").delivery_ratios()
+    return ratio
+
+
+@pytest.mark.parametrize("authenticated", [True, False], ids=["signed", "open"])
+def test_reports_a_relay_withholds_make_delivered_data_read_as_lost(authenticated):
+    never = ReportDropper(wait_frames=10_000)
+    sim, flow = chain(never, authenticated=authenticated, track_data=True)
+    assert after_attack(flow) == 1.0
+    assert sim.insider_drops("relay") > 0
+    assert judged_ratio(sim) < 0.1
+    # One that waits a second and then passes them reads as a good hop.
+    waits = ReportDropper(wait_frames=20)
+    sim, flow = chain(waits, authenticated=authenticated, track_data=True)
+    assert after_attack(flow) == 1.0
+    assert sim.insider_drops("relay") > 0
+    assert judged_ratio(sim) > 0.9
+
+
+def test_two_radios_given_the_same_dropper_keep_separate_counts():
+    dropper = ReportDropper()
+    sim = Simulation([Node("a"), Node("b")], [])
+    sim.misbehave("a", dropper)
+    sim.misbehave("b", dropper)
+    sim.run(until_s=1.0)
+    sim.insider("a").drops(tracked(1), Random(0))
+    assert not sim.insider("a").drops(tracked(1, report=True), Random(0))
+    assert sim.insider("b").drops(tracked(1, report=True), Random(0))

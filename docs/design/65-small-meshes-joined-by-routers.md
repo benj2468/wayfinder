@@ -1,6 +1,6 @@
 # 65 — Small meshes, joined by IP routers
 
-**Status:** Proposed. Merging accepts the recommendations in §7.
+**Status:** Accepted (merged in #573), with every recommendation in §7.
 
 **Scope:** how large one Wayfinder mesh should be, and how to connect several.
 Uses the kernel's IP forwarding on Linux nodes. **Not touched:** the wire format,
@@ -220,7 +220,9 @@ needs the key of its far end (`wf-22cc`).
    no proof of membership, so an ARP or DHCP request from one mesh was delivered
    and passed on by the other (`leak2.py`). Until fixed, give each mesh its own
    channel, or on raw Ethernet its own EtherType.
-2. **The NixOS module runs one node per machine** (`wf-2n0d`). A router needs two.
+2. **Done** (`wf-2n0d`): the NixOS module runs any number of nodes on one machine, as
+   `services.wayfinder.nodes`. `nix/tests/mesh-router.nix` routes a ping between
+   two meshes.
 3. **No guide or test** (`wf-gd3t`): a scenario that runs §2 in the simulator, and a
    page with the `keepalived` settings that worked.
 4. **Revocations** (`wf-s1pr`) **and board renewals** (`wf-d71o`) **stay in the
