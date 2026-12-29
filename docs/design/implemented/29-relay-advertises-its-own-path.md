@@ -79,6 +79,10 @@ its keep-alive budget, the frame is byte-for-byte what is sent today. Everything
 else the OGM does on receipt (path learning, memberships, Trickle) still
 happens when the re-flood is withheld.
 
+*Changed on 2026-12-28:* the first copy **from a neighbour this node can send
+data to** is the one considered (§8, "Do not re-flood copies from unproven
+neighbours").
+
 **No usable route, no re-flood.** On an authenticated mesh this is a node none
 of whose paths to `orig` runs through a proven neighbour. Keeping today's
 behaviour in that case (`PrevSender = frame.src`, `computed_tq`) does not work.
@@ -348,6 +352,18 @@ node cannot tell one from an ordinary second path.
   already advanced the high-water, so a later proven copy of the same number is
   not re-flooded either: whoever delivers first suppresses the flood. Fixing
   that needs a second per-originator sequence field.
+
+  *Adopted on 2026-12-28.* Passing the number on puts it on whatever older path
+  the node routes on, so an old offer looks new. Three nodes that lose the relay
+  they share, and still hear the originator over a one-way link, then route
+  through each other for as long as it goes on sending: over 28 of 30 minutes
+  in `numbers_from_a_node_that_cannot_hear_us_do_not_renew_a_loop`, where the
+  loop now ends within 2.5. One flag per originator is enough, not a sequence
+  number (`OriginatorRecord::reflood_owed`): the number stays owed until a
+  neighbour that can carry data brings it. The cost is airtime on an open mesh,
+  5% more frames on the reroute sweep's fields. The withheld copy of a direct
+  neighbour is now answered with an `OgmEcho`, where its re-flood used to serve
+  as the answer.
 - **Re-flood only copies from the selected next hop** (batman-adv's rule). Also
   needs that second field, and during failover the relay stays silent until it
   switches, while its downstream neighbours age the route out.
