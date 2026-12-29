@@ -110,12 +110,19 @@ requests and replies. A relayed ARP request or certificate frame is only normal 
 places it may take in a queue. Here it would be wrong: past the first hop, a link set to `urgent` would stop the
 frames that commands need before they can be sent at all.
 
+**So the gate needs more than the class.** `TrafficClass::of` returns two things: the class, which the caps and the
+drop counts use, and `always_passes`, true for the kinds just named. `link_may_tx` gets both beside the packet type it
+has today. It allows a frame if the link's existing features do, and if `always_passes` is true or the class is at
+least the minimum. The packet type alone cannot say this, because a relayed ARP request is a `Bcast` like any other.
+Three places pass them: `plan_dispatch`; `handle_local`, for a frame that names its interface; and the merging of
+multicasts in `flush_mcast_groups`, whose merged frame `plan_dispatch` does not check again.
+
 **What `urgent` costs**, so it is not the default:
 
 - Unmarked programs stop working across that link: `ping`, DHCP, a web page, SSH from a host that does not mark it.
   Mesh pings are normal, so they fail there too, although commands pass.
-- A relayed broadcast is at most normal, so a command sent as a broadcast stops at the second such link. A unicast
-  or multicast one does not.
+- A relayed broadcast is at most normal, so a command sent as a broadcast stops at the first such link that a relay
+  would send it on. A unicast or multicast one does not.
 - Where the source tracks its data (design 46), normal frames that a **relay** refuses count as lost. That raises
   `DataNotDelivered` about the next hop, and design 71 then ranks that hop last for commands too, if there is another.
   Where the source's own link refuses them, they are never numbered, so nothing is raised.
@@ -336,6 +343,11 @@ The script is posted on the PR of this document.
 - **An outsider cannot take urgent places** on an authenticated mesh. Its unicast and multicast are dropped
   before they have a class. The three kinds of frame it can get relayed without proof are at most normal (§3.1).
   With those it can still fill the normal places, and so stop unmarked traffic, as it can today (`wf-bc5t`).
+- **`tx_priority_min` is no defence against an outsider.** Even on a link set to `urgent`, somebody with no certificate
+  can still have relays send forged ARP and neighbour discovery broadcasts, certificate requests and certificate
+  replies, because those always pass (§3.2). Nothing limits how many: LoRa and BLE links and boards have no caps. They
+  take airtime from the commands, as they can on every link today (`wf-bc5t`). Refusing them would be worse, because
+  commands then fail with no attacker at all.
 - **A member can fill the socket through control,** which has no cap. It can sign adverts with rising sequence
   numbers as fast as it likes, and every node re-floods each one, on every link. Past the places the caps leave
   free, the buffer fills and the node stops, as in `wf-2omz`. An outsider may manage a short burst by replaying
@@ -401,7 +413,7 @@ Each is recommended, and merging accepts them.
 
 | step | bean | contents | first tests |
 |---|---|---|---|
-| 1 | `wf-zhgu` | class, `tx_priority_min`, untracked bulk, drop counts | the class of all 64 DSCP values and all 8 VLAN priorities, and of each kind of frame in §3.1, cut short at every length; EF under a VLAN tag of priority 0 is urgent; bulk is not sent on a `Slow` link and is sent on it with `tx_priority_min: bulk`; with `urgent`, unmarked data is refused while a relayed ARP request, a relayed `CertReq` and a routing frame pass; bulk with `track_data` leaves as plain unicast; a forged broadcast marked EF and a forged `CertReq` are normal at a relay, and a forged one marked CS1 is bulk |
+| 1 | `wf-zhgu` | class, `tx_priority_min`, untracked bulk, drop counts | the class of all 64 DSCP values and all 8 VLAN priorities, and of each kind of frame in §3.1, cut short at every length; EF under a VLAN tag of priority 0 is urgent; bulk is not sent on a `Slow` link and is sent on it with `tx_priority_min: bulk`; with `urgent`, unmarked data is refused while a relayed ARP request, a relayed `CertReq` and a routing frame pass, and an unmarked multicast is refused whether merged or not; bulk with `track_data` leaves as plain unicast; a forged broadcast marked EF and a forged `CertReq` are normal at a relay, and a forged one marked CS1 is bulk |
 | 2 | `wf-uig8` | **first the measurement of §3.3**; then `tx_rate_kbit`, `copies()`, the caps, `closed` interfaces in `plan_dispatch`, and `queued()` if it passed | the 13th waiting bulk frame is refused while urgent and control are accepted; a refused frame changes neither ledger; the list empties at zero; with 4 peers a ninth waiting urgent flood is refused; a flood to 40 peers leaves when nothing waits; with a rate set, the socket is not asked |
 | 3 | `wf-lizb` | management API, CLI, dashboards: drops, how the caps count, the most that waited | the `add-metric` smoke test |
 | 4 | `wf-ojcq` | classes in the simulator, and §4 as a scenario | §4's tables, with the rate rows of §3.3 and the most a frame was overtaken, and parity between both engines |
@@ -413,7 +425,7 @@ stays.
 
 **Files:** `libs/wayfinder/src/class.rs` (new: `TrafficClass::of`, §3.1's table), `libs/wayfinder/src/features.rs` (`LinkFeatures`), `libs/wayfinder/src/lib.rs` (`link_may_tx`,
 `handle_local`), `libs/wayfinder/src/load.rs` (drop counts), `libs/wayfinder/src/link.rs` (`LinkT::queued`,
-`LinkT::copies`), `libs/wayfinder-driver-core/src/lib.rs` (`plan_dispatch`),
+`LinkT::copies`), `libs/wayfinder-driver-core/src/lib.rs` (`plan_dispatch`, `flush_mcast_groups`),
 `libs/wayfinder-driver/src/driver.rs` (`dispatch`), `libs/wayfinder-driver/src/net.rs`, `transport.rs` and
 `raw.rs` (`SIOCOUTQ`).
 
