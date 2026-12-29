@@ -1010,6 +1010,7 @@ impl<
     pub fn set_link_features(&mut self, idx: usize, features: crate::features::LinkFeatures) {
         if idx < INTERFACES {
             self.link_features[idx] = features;
+            self.batman.set_sends_data(idx, features.tx_data);
             self.touch_iface(idx);
         }
     }
@@ -1083,7 +1084,7 @@ impl<
                 reflood::Due::Reflood(slot, _) => {
                     let ogm = self.refloods.ogm(slot);
                     let Some(len) = self.batman.refresh_reflood(now, ogm, tx_buf) else {
-                        trace_drop("route gone while its OGM waited to be re-flooded");
+                        trace_drop("no route left to offer when its OGM was due to be re-flooded");
                         self.refloods.forget(slot);
                         continue;
                     };
@@ -1558,9 +1559,11 @@ impl<
         // Routes, link-quality, ident mappings, and broadcast-dedup state were
         // all learned under the previous (or no) auth regime and are stale the
         // instant this node's identity/anchor changes — drop them so the node
-        // re-converges cleanly under the new auth.  The engine reset also latches
-        // a topology change, so the node re-announces promptly.
+        // re-converges cleanly under the new auth. The neighbors do not know
+        // this node under it either, and its schedule may have backed off while
+        // it was silent, so it announces itself now.
         self.batman.reset();
+        self.batman.announce();
         self.ident_table.clear();
         self.link_quality.clear();
     }
@@ -1608,9 +1611,16 @@ impl<
     /// [`apply_runtime_lazy_cert_distribution`](Self::apply_runtime_lazy_cert_distribution).
     /// Kept distinct from the plain setter so startup wiring never spuriously
     /// marks the node as running a runtime override.
+    ///
+    /// A node this unlocks announces itself at once: its schedule backed off
+    /// while it was silent, and its neighbors do not know it.
     pub fn apply_runtime_require_auth(&mut self, require: bool) {
+        let was_locked = self.auth_locked();
         self.require_auth = require;
         self.runtime_config_active = true;
+        if was_locked && !self.auth_locked() {
+            self.batman.announce();
+        }
     }
 
     /// Set the lazy-cert-distribution policy: when `true`,
@@ -2201,7 +2211,7 @@ impl<
             _ => {}
         }
 
-        match self.authenticate_inbound(frame, packet_type) {
+        match self.authenticate_inbound(iface_idx, frame, packet_type) {
             auth::OgmVerdict::Verified => {}
             auth::OgmVerdict::Rejected => return RxOutcome::empty(),
             auth::OgmVerdict::NeedCert { orig, fp } => {
@@ -2277,6 +2287,7 @@ impl<
     #[inline(always)]
     fn authenticate_inbound(
         &mut self,
+        iface_idx: usize,
         frame: &LinkFrame,
         packet_type: Option<BatmanPacketType>,
     ) -> auth::OgmVerdict {
@@ -2307,7 +2318,13 @@ impl<
         // been copied into two tickets and a merge request as though
         // it still were.
         if packet_type == Some(BatmanPacketType::Ogm) {
-            return auth.verify_ogm(&frame.payload);
+            let verdict = auth.verify_ogm(&frame.payload);
+            if verdict == auth::OgmVerdict::Verified {
+                let i_max = i_max_ms(self.batman.ogm_timers.get(iface_idx));
+                let i_max = core::time::Duration::from_millis(i_max.into());
+                auth.note_neighbor_hash(frame.src, iface_idx, i_max, &frame.payload);
+            }
+            return verdict;
         }
         // Opt-in control-plane segregation for keep-alives too: when
         // auth is enabled, a keep-alive whose signature does not
@@ -2395,13 +2412,15 @@ impl<
         // the engine's, and this is the seam between them. The
         // module never touches the proof table, so it can never
         // install a route on its own.
-        let proven = self
-            .auth
-            .as_mut()
-            .is_some_and(|auth| auth.verify_challenge_response(frame.src, body));
-        if proven {
+        if let Some(auth) = self.auth.as_mut()
+            && auth.verify_challenge_response(frame.src, body)
+        {
             debug!(neighbor = ?frame.src, "auth: next hop proved itself");
+            // One that is not delivering still proves itself, and the engine
+            // then prefers any other way.
+            let refused = auth.is_quarantined(frame.src);
             self.batman.note_proven(now, frame.src, iface_idx);
+            self.batman.note_refused(now, frame.src, refused);
         }
         RxOutcome::empty()
     }
@@ -2449,54 +2468,34 @@ impl<
         // decremented TTL, so the incoming size is the right
         // bound for those.
         let forward = if reply.protocol != 0 {
-            // A re-flood of an OGM *is* advertising its originator
-            // as reachable through us. Suppress it when the OGM
-            // arrived on a link we can't send data onto
-            // (`tx_data` off): we could never deliver to that
-            // originator, so advertising a route to it would
-            // black-hole any peer that then routed through us.
-            // The engine has already learned it into our local
-            // table (surfaced via the management API); we simply
-            // don't propagate it. See
-            // [`LinkFeatures::tx_data`](crate::features::LinkFeatures::tx_data).
+            // An OGM states its own length exactly (fixed
+            // header + `tvlv_len`), and a forwarded one is
+            // deliberately *not* the size of the frame that
+            // prompted it: the relay rewrites the TVLV
+            // region, adding its own `PrevSender` stamp and
+            // dropping the previous hop's. Sizing it from
+            // the incoming frame — correct for every other
+            // forward, where the reply is the same packet
+            // with a decremented TTL — would silently
+            // truncate exactly those trailing bytes, and
+            // the loop guard that stamp exists for would
+            // then never fire.
+            let len = reply_ogm_wire_len(&reply)
+                .unwrap_or_else(|| frame.payload.len().min(reply.payload.len()));
+            let payload = &reply.payload[..len];
             if packet_type == Some(BatmanPacketType::Ogm)
-                && !self.link_features(iface_idx).tx_data
-                && reply.payload.first() == Some(&BatmanPacketType::Ogm.as_u8())
+                && self.pace_reflood(now, iface_idx, frame, payload)
             {
-                trace_drop("not re-advertising an OGM learned on a tx_data-off link");
-                // No re-flood, so the originator gets an echo.
-                self.ogm_echo(frame, reply)
-                    .filter(|echo| !self.pace_reflood(now, iface_idx, frame, echo.payload))
+                None
             } else {
-                // An OGM states its own length exactly (fixed
-                // header + `tvlv_len`), and a forwarded one is
-                // deliberately *not* the size of the frame that
-                // prompted it: the relay rewrites the TVLV
-                // region, adding its own `PrevSender` stamp and
-                // dropping the previous hop's. Sizing it from
-                // the incoming frame — correct for every other
-                // forward, where the reply is the same packet
-                // with a decremented TTL — would silently
-                // truncate exactly those trailing bytes, and
-                // the loop guard that stamp exists for would
-                // then never fire.
-                let len = reply_ogm_wire_len(&reply)
-                    .unwrap_or_else(|| frame.payload.len().min(reply.payload.len()));
-                let payload = &reply.payload[..len];
-                if packet_type == Some(BatmanPacketType::Ogm)
-                    && self.pace_reflood(now, iface_idx, frame, payload)
-                {
-                    None
-                } else {
-                    if packet_type == Some(BatmanPacketType::Ogm) {
-                        self.batman.note_reflooded(now, payload);
-                    }
-                    Some(LinkFrameData {
-                        dst: reply.dst,
-                        protocol: reply.protocol,
-                        payload,
-                    })
+                if packet_type == Some(BatmanPacketType::Ogm) {
+                    self.batman.note_reflooded(now, payload);
                 }
+                Some(LinkFrameData {
+                    dst: reply.dst,
+                    protocol: reply.protocol,
+                    payload,
+                })
             }
         } else if packet_type == Some(BatmanPacketType::Ogm)
             && let Ok((ogm, _)) = batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
@@ -3043,7 +3042,8 @@ impl<
     ///
     /// `iface_idx` is the interface the OGM is built for, and `tx_buf` may be
     /// sized to that link's cap. It is handed to the authentication
-    /// augmentation and used for nothing else (design 45 §3.1). `tx_buf` must
+    /// augmentation, which attaches the revocations that link is still owed,
+    /// and used for nothing else (design 45 §3.1). `tx_buf` must
     /// hold at least [`RouterOps::ogm_floor`](router_ops::RouterOps::ogm_floor)
     /// bytes: the engine writes the bare OGM unchecked.
     #[tracing::instrument(skip_all, level = "info")]
@@ -3572,7 +3572,8 @@ impl<
     /// per-frame in [`handle_frame_with_metrics`](Self::handle_frame_with_metrics)
     /// and the transmit gates via [`link_may_tx`](Self::link_may_tx) on each
     /// dispatch, and OGM emission is governed by the always-armed timer plus the
-    /// live `tx_ogm` check — so no timer needs re-arming when that flag flips.
+    /// live `tx_ogm` check — turning that flag on only pulls the timers back to
+    /// `i_min`, so that neighbors hear of this node promptly.
     /// `tx_keepalive` is the one exception: it *is* re-armed/disarmed here
     /// against `now`, since (unlike `tx_ogm`) its timer only exists at all
     /// while a schedule is configured.
@@ -3594,8 +3595,12 @@ impl<
         // which put the WL55 over its stack budget (`just stack-budget-wl55jc`).
         if features.tx_ogm && !self.link_features(idx).tx_ogm {
             self.batman.clear_exempt(idx);
+            // The schedule backed off while this link sent nothing.
+            self.batman.reset_ogm_timers(now);
         }
         self.set_link_features(idx, features);
+        // `tx_data` decides which neighbors data can be sent through.
+        self.batman.recompute_all_best(now);
         // Keep the keep-alive timer bank in sync with the new features: a
         // `tx_keepalive` that changed from `None` to `Some` (or vice versa,
         // or to a different interval) must re-arm/disarm the timer here, not
@@ -3940,7 +3945,13 @@ impl<
     /// stronger signal *from* it on another interface says nothing about
     /// whether our frames arrive there.
     fn interface_toward(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
-        let verified = self.batman.verified_interfaces(neighbor);
+        // Data goes nowhere on a link that sends none, so such a link is only
+        // for a neighbor heard on no other.
+        let heard = self.batman.verified_interfaces(neighbor);
+        let verified = match heard & !self.batman.no_data_interfaces() {
+            0 => heard,
+            sends_data => sends_data,
+        };
         // With auth on, this answers only for a neighbour that holds no proof,
         // from a table anyone can write by forging a source address. Speed
         // would let one forged frame on an unmeasured fast link win outright.
@@ -7621,6 +7632,9 @@ mod ogm_auth_integration {
 
         let record = authority.revoke(revoked, 50, 1_000_000);
         assert!(relay.ingest_revocation(&record, Duration::ZERO));
+        // The relay hears that `node` lacks it.
+        let ogm = poll_ogm_bytes(&mut node);
+        feed(&mut relay, mac(1), &ogm);
         let ogm = poll_ogm_bytes(&mut relay);
         feed(&mut node, mac(2), &ogm);
 
@@ -8686,6 +8700,14 @@ mod self_revocation {
             wayfinder_auth::Clocked::At(700),
         );
         assert!(peer.ingest_revocation(&authority.revoke(mac(2), 500, 100_000)));
+        // Some neighbour lacks it.
+        let (other, len) = auth::testutil::bare_ogm(mac(4), 1);
+        peer.note_neighbor_hash(
+            mac(4),
+            0,
+            core::time::Duration::from_secs(20),
+            &other[..len],
+        );
 
         // The peer's next OGM carries it.
         let ogm = BatmanOgmPacket {
@@ -10053,7 +10075,9 @@ mod nonce_session {
                 .auth()
                 .and_then(auth::OgmAuth::session_state)
                 .map(|s| s.1),
-            Some(1000),
+            // One more than the challenges: the draw behind the neighbour's
+            // delivery row (design 36 §4.3).
+            Some(1001),
             "the counter restarted at the reinstall"
         );
         nonces.sort_unstable();

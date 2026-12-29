@@ -620,6 +620,12 @@ pub struct NodeMetricsData {
     /// Count of frames dropped because a board's outgoing buffer, which every
     /// link shares, was full. Always zero on a host.
     pub staging_drops: u32,
+    /// Direct neighbours whose set of revocations has differed from this
+    /// node's for ten minutes or longer. Zero when auth is disabled.
+    pub revocation_mismatch_neighbors: u32,
+    /// How many times this node has sent its whole set of revocations again to
+    /// repair a neighbour. Zero when auth is disabled.
+    pub revocation_repairs: u32,
 }
 
 /// Egress decision a router would make for a destination.  Mirrors
@@ -939,6 +945,8 @@ pub struct LogsData {
     /// The filter spec currently in force, so a polling client can display what
     /// is actually being recorded without a second query.
     pub filter: String,
+    /// The number this boot's records are told apart by, if the node drew one.
+    pub boot_id: Option<u32>,
 }
 
 /// How bad a condition an alarm reports is.  Mirrors `wayfinder-alarm`'s
@@ -1012,6 +1020,9 @@ pub enum AlarmKindData {
     Overloaded,
     /// A revocation still in force was forgotten for want of room.
     RevocationForgotten,
+    /// A neighbour answers for its key but receives little of the data sent to
+    /// it.
+    NextHopNotDelivering,
 }
 
 /// Who or what an alarm is about.
@@ -2017,6 +2028,7 @@ fn proto_alarm_kind(kind: AlarmKindData) -> AlarmKind {
         AlarmKindData::DeliveryEpochLost => AlarmKind::DeliveryEpochLost,
         AlarmKindData::Overloaded => AlarmKind::Overloaded,
         AlarmKindData::RevocationForgotten => AlarmKind::RevocationForgotten,
+        AlarmKindData::NextHopNotDelivering => AlarmKind::NextHopNotDelivering,
     }
 }
 
@@ -2264,6 +2276,7 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                 next_seq: batch.next_seq,
                 dropped: batch.dropped,
                 filter: batch.filter,
+                boot_id: batch.boot_id,
             })
         }
         Some(RequestKind::PingStatus(req)) => {
@@ -2386,6 +2399,8 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                 proofs_swept: m.proofs_swept,
                 unjudged_cert_admissions: m.unjudged_cert_admissions,
                 staging_drops: m.staging_drops,
+                revocation_mismatch_neighbors: m.revocation_mismatch_neighbors,
+                revocation_repairs: m.revocation_repairs,
             })
         }
         Some(RequestKind::GetSecurityStatus(_)) => {
@@ -3355,6 +3370,7 @@ mod tests {
                 next_seq: 8,
                 dropped: 3,
                 filter: "info".into(),
+                boot_id: Some(9),
             },
             ..Default::default()
         };
@@ -3371,6 +3387,7 @@ mod tests {
             ResponseKind::Logs(logs) => {
                 assert_eq!(logs.next_seq, 8);
                 assert_eq!(logs.dropped, 3, "the gap must survive onto the wire");
+                assert_eq!(logs.boot_id, Some(9));
                 assert_eq!(logs.records.len(), 1);
                 let r = &logs.records[0];
                 assert_eq!(r.seq, 7);
@@ -4745,6 +4762,8 @@ mod tests {
                 proofs_swept: 3,
                 unjudged_cert_admissions: 0,
                 staging_drops: 16,
+                revocation_mismatch_neighbors: 17,
+                revocation_repairs: 18,
             },
             ..Default::default()
         };
@@ -4778,6 +4797,8 @@ mod tests {
                 assert_eq!(m.unverified_neighbor_count, 2);
                 assert_eq!(m.proofs_swept, 3);
                 assert_eq!(m.staging_drops, 16);
+                assert_eq!(m.revocation_mismatch_neighbors, 17);
+                assert_eq!(m.revocation_repairs, 18);
             }
             other => panic!("expected Metrics, got {:?}", proto_kind_name(&other)),
         }

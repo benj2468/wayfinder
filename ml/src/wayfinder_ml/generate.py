@@ -123,6 +123,23 @@ def router_snapshot(sim: Any, node: str) -> RouterSnapshot:
             )
         return resolved
 
+    ledger = {
+        (dest, hop): (ratio, judged)
+        for dest, hop, ratio, judged in driver.delivery_ratios()
+    }
+
+    def path_observation(dest: Any, path: Any) -> PathObservation:
+        delivery, judged = ledger.get((dest, path.neighbor), (None, 0))
+        return PathObservation(
+            neighbor=name_of(path.neighbor),
+            last_tq=path.last_tq,
+            last_seqno=path.last_seqno,
+            last_heard_ms=path.last_heard_ms,
+            interval_estimate_ms=path.interval_estimate_ms,
+            delivery=delivery,
+            delivery_judged=judged,
+        )
+
     originators = tuple(
         OriginatorObservation(
             originator=name_of(record.originator),
@@ -133,14 +150,7 @@ def router_snapshot(sim: Any, node: str) -> RouterSnapshot:
             if record.best_next_hop is None
             else name_of(record.best_next_hop),
             paths=tuple(
-                PathObservation(
-                    neighbor=name_of(path.neighbor),
-                    last_tq=path.last_tq,
-                    last_seqno=path.last_seqno,
-                    last_heard_ms=path.last_heard_ms,
-                    interval_estimate_ms=path.interval_estimate_ms,
-                )
-                for path in record.paths
+                path_observation(record.originator, path) for path in record.paths
             ),
         )
         for record in driver.originator_table()

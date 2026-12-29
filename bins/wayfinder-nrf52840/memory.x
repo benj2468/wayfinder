@@ -22,7 +22,7 @@ MEMORY
    *   always had, so the node's identity survives the move onto this layout.
    *
    * **Flashing.** The bootloader has to be at 0 before this image can run:
-   * `just flash-nrf52840` downloads both. A bare `cargo run --release` here
+   * `just flash-nrf52840` downloads both. `just flash-nrf52840-app`
    * writes only ACTIVE, which is right on a DK that already has the
    * bootloader and wrong on any other (a blank chip boots nothing, and one
    * still holding a pre-A/B image boots that image's stale vector table).

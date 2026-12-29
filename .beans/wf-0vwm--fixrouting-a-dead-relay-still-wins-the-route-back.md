@@ -1,13 +1,13 @@
 ---
 # wf-0vwm
 title: 'fix(routing): a dead relay still wins the route back in the seconds after it dies'
-status: todo
+status: scrapped
 type: bug
 priority: low
 tags:
     - area::routing
 created_at: 2026-12-23T01:15:14Z
-updated_at: 2026-12-24T20:03:18Z
+updated_at: 2026-12-25T22:45:00Z
 ---
 
 🤖 **ml-engineer**: measured in the browser sandbox while re-checking #507, on `www/sim/sandbox/presets/kill-a-relay.json` (the failover grid, n12 powered off at 60 s), on `main` at 5fdb215 merged with #507's MAC numbering (merge 6deb410). That base has #500's late-path ranking, #502's echo ratio and #509's random wait before answering an OGM; neither of the last two stopped it.
@@ -36,3 +36,19 @@ The rule was also run on 78 random fields. Those say little about its benefit, b
 How the 78 were pinned, for repeating it: `draw_field(s, RANGES)` for seeds 0 to 79 without 31 and 43, where `pick_flow(draw, mac_seed=s)` finds nothing. That pick is made once, on `main`'s router. Both routers then run its `src`, `dst` and `path[1]` on `draw.build_simulation(keepalive_ms=…, mac_seed=s)`: `sim.stream(src, dst, rate_hz=5, start_s=20, duration_s=50)` and `sim.fail_node(path[1], at_s=40)`, counted with `fates(40, 70)`.
 
 Lowered to low: a one-off loss of about a second, smaller than losing the relay in use, and the only cure tried makes the grid no better.
+
+## Reasons for Scrapping
+
+🤖 Proposed for Ben to decide. Merging the pull request accepts it.
+
+**The bug.** In the seconds after a relay dies, a stream that was not using it can move onto it for a moment, because an old advert still ranks well.
+
+**What it costs.** About 1 s of packets, once, for a stream that hits it. On the failover grid that was 4 of 160 runs with adverts alone and 15 of 160 with keep-alives every 1000 ms. On 78 random fields it was 3, 1 and 0 (no keep-alives, 1000 ms, 250 ms). A stream that was using the relay when it died loses more: it delivers 80 to 85% over those 10 s, against 87 to 90% here.
+
+**What was tried.** One rule: a path with an older advert cannot take over from the one in use. It nearly stops the return, but it draws streams onto the busiest relay, and delivery over all 160 runs goes down or stays level (-1.2 ±2.3 and -1.8 ±1.7 points).
+
+**Not measured.** LoRa and moving radios.
+
+**Reopen if** someone has a rule that stops the return without drawing traffic to the busiest relay, or a field where this happens often. Judge it on the `failover.py` grid with all seeds paired.
+
+**Tests.** No `known_bug` test names this bean.

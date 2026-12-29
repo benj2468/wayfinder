@@ -950,11 +950,9 @@ async fn main() -> anyhow::Result<()> {
     // challenge nonces would repeat after every restart (wf-qnp6). Seeded
     // whether or not auth is configured, so a credential installed later over
     // `set-auth` finds it.
-    driver
-        .with_router_mut(|r| {
-            r.seed_session(wayfinder::wayfinder_auth::SessionEntropy::from_os_rng())
-        })
-        .await;
+    let session = wayfinder::wayfinder_auth::SessionEntropy::from_os_rng();
+    wayfinder_log::set_boot_id(session.boot_id());
+    driver.with_router_mut(|r| r.seed_session(session)).await;
 
     // Fail-closed policy: when configured, the router stays inert (see
     // `CentralRouter::auth_locked`) until a membership cert is installed below

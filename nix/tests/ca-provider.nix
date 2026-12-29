@@ -92,7 +92,7 @@ testers.nixosTest {
 
         services.wayfinder = {
           enable = true;
-          config = {
+          nodes.wayfinder.config = {
             # No `local_egress`. That is the whole point: this node bridges no
             # host traffic, so it needs no TAP and no capability to build one.
             server = {
@@ -191,7 +191,7 @@ testers.nixosTest {
 
         services.wayfinder = {
           enable = true;
-          config = {
+          nodes.wayfinder.config = {
             server = {
               type = "Tls";
               addr = "0.0.0.0:7700";

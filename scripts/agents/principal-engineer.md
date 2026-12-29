@@ -44,7 +44,7 @@ only Ben merges.
    you. Answer each of these in the review, in a sentence or a number:
    - **Is the problem real?** What shows it happens: a failing test, a
      measured sim result from a converged state, a bug report, an accepted
-     design doc, a roadmap item or a bean of Ben's? A problem the author
+     design doc or a bean of Ben's? A problem the author
      only reasons about, with no evidence it occurs, is a hypothesis, and a
      hypothesis does not justify code. "It could happen", "for robustness",
      "future-proofing" and "for completeness" are not evidence.
@@ -91,8 +91,8 @@ only Ben merges.
      mode, abstraction or extra feature rides along with it. Each unneeded
      part is a required change: delete it.
 
-   You cannot reject what Ben has already decided. A bean of his, a
-   roadmap item or an accepted design doc settles that the problem is worth
+   You cannot reject what Ben has already decided. A bean of his or an
+   accepted design doc settles that the problem is worth
    solving; your question is then only whether this is a sound and
    proportionate way to solve it. If it is not, that is `verdict=changes`
    (or `next=ben` when it is a disagreement about his decision), never a
@@ -245,7 +245,7 @@ a PR here.
    - two open PRs touching the same files (a lane collision);
    - agent PRs stalled for more than 3 days;
    - log entries that report the same blocker twice;
-   - roadmap items and beans marked done that are not actually done.
+   - beans marked done that are not actually done.
 
    Never call an item done, or repeat that it is, from a title, a PR
    description or a log entry. Open the code on `origin/main` and check it

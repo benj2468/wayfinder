@@ -1,14 +1,14 @@
 ---
 # wf-pbkg
 title: 'fix(firmware): the stack gate checks a 1.96.1 image but every flashed image is built on nightly'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - type::footprint
     - area::firmware
 created_at: 2026-12-16T12:17:19Z
-updated_at: 2026-12-16T12:17:19Z
+updated_at: 2026-12-25T20:07:04Z
 ---
 
 🤖 **footprint-engineer**: a follow-up to wf-178.
@@ -63,3 +63,9 @@ Ben: `justfile`, `flake.nix`, `nix/firmware.nix` and CI are his. Alternatively t
 ## Progress
 
 The move to Rust 1.100.1 did the Nix half of option 1: `nix/firmware.nix` builds the images on the stable release in `nix/rust-manifest.nix`, the same one CI's gates and `_ci-rust` use. Still on the devShell's nightly: the `just build-*` recipes and `just flash-nrf52840`, for a board flashed by hand.
+
+## Summary of Changes
+
+The other half of option 1. Every recipe that builds a Cortex-M or ESP32-C6 image to flash now goes through `_ci-rust`, so it uses the compiler the stack gate checks: `flash-nrf52840`, `flash-esp32c6`, `hil-fresh`, `build-nrf52840-release`, `build-nrf52840-dongle-release`, `build-stm32f411` and `build-wl55jc` in the `justfile`. New recipes cover the boards that had only a bare `cargo run --release`: `flash-nrf52840-app`, `flash-nrf52840-dongle`, `flash-stm32f411` and `flash-wl55jc`, and the docs name them.
+
+A bare `cargo run --release` in a board's directory still builds on the nightly; the docs say so. The debug `build-*` and the `clippy-*` recipes stay on the nightly, since nothing they produce is flashed. The Xtensa boards have one toolchain already.

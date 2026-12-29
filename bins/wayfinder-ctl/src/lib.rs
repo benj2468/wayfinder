@@ -52,6 +52,7 @@ pub use wayfinder_client::Endpoint;
 
 pub mod vpn;
 pub use vpn::VpnCommand;
+use wayfinder_protos::wayfinder::v1alpha::LogRecords;
 use wayfinder_protos::wayfinder::v1alpha::authenticate_user_response::Outcome as UserOutcome;
 
 use wayfinder_client::ConnectArgs;
@@ -729,6 +730,35 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where `logs --follow` is in a node's log.
+struct LogCursor {
+    /// The `since_seq` of the next poll.
+    since: u64,
+    /// The boot number of the last reply; `None` inside from a node that sends
+    /// none, and `None` outside before the first reply.
+    boot_id: Option<Option<u32>>,
+}
+
+impl LogCursor {
+    /// A cursor whose first poll asks from `since`.
+    fn new(since: u64) -> Self {
+        Self {
+            since,
+            boot_id: None,
+        }
+    }
+
+    /// Move past `batch`, and say whether the node restarted since the one
+    /// before. If it did, `batch` answers a position in the old boot: do not
+    /// print it, and read the new boot from its start.
+    fn restarted(&mut self, batch: &LogRecords) -> bool {
+        let seen = self.boot_id.replace(batch.boot_id);
+        let restarted = seen.is_some_and(|seen| seen != batch.boot_id);
+        self.since = if restarted { 0 } else { batch.next_seq };
+        restarted
+    }
+}
+
 /// Poll the node's log ring forever, printing each batch as it arrives.
 ///
 /// Resumes from the previous response's `next_seq` every time, so a record is
@@ -737,17 +767,23 @@ pub async fn run(mut cli: Cli) -> anyhow::Result<()> {
 /// print nothing at all — a `tail -f` that emitted a line per empty poll would
 /// bury the records it is there to show. Returns only on error; the operator
 /// ends it with Ctrl+C.
+///
+/// A node that restarts under the connection, as a board on a serial port does,
+/// is announced and then read from its first record.
 async fn follow_logs(
     client: &mut Client,
     since: u64,
     max: u32,
     output: OutputFormat,
 ) -> anyhow::Result<()> {
-    let mut since = since;
+    let mut cursor = LogCursor::new(since);
     let mut shown_filter: Option<String> = None;
     loop {
-        let batch = client.logs(since, max).await?;
-        since = batch.next_seq;
+        let batch = client.logs(cursor.since, max).await?;
+        if cursor.restarted(&batch) {
+            println!("──── node restarted ────");
+            continue;
+        }
         // Announced on the first poll and again whenever it changes, so the
         // stream always says what is actually being recorded — including a
         // change some other client made mid-follow.
@@ -963,6 +999,32 @@ mod tests {
     /// failure mode is "a global argument and a subcommand's argument reach for
     /// the same letter", and the next one will be a different letter in a
     /// different subcommand.
+    /// One poll's reply, numbered under boot `boot_id`.
+    fn log_batch(boot_id: u32, next_seq: u64) -> LogRecords {
+        LogRecords {
+            next_seq,
+            boot_id: Some(boot_id),
+            ..LogRecords::default()
+        }
+    }
+
+    /// `logs --follow` over a serial port outlives a board's restart. The
+    /// board numbers its records from 0 again, so the reply to an old position
+    /// is not the start of the new boot, and following starts over (wf-g8d8).
+    #[test]
+    fn following_starts_over_when_the_node_restarts() {
+        let mut cursor = LogCursor::new(5);
+        assert!(!cursor.restarted(&log_batch(1, 9)), "the first poll");
+        assert!(!cursor.restarted(&log_batch(1, 12)));
+        assert_eq!(cursor.since, 12);
+
+        assert!(cursor.restarted(&log_batch(2, 40)));
+        assert_eq!(cursor.since, 0);
+
+        assert!(!cursor.restarted(&log_batch(2, 40)));
+        assert_eq!(cursor.since, 40);
+    }
+
     #[test]
     fn the_command_tree_is_well_formed() {
         use clap::CommandFactory;

@@ -74,6 +74,7 @@ fn log_records_round_trip_through_json() {
         next_seq: 43,
         dropped: 7,
         filter: "info,batman=trace".into(),
+        boot_id: None,
     };
 
     let json = serde_json::to_string(&original).unwrap();

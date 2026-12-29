@@ -1,10 +1,10 @@
 ---
 # wf-146
 title: 'fix(agents): a signed comment from any role hides ben''s unanswered pr feedback'
-status: todo
+status: scrapped
 type: bug
 created_at: 2026-11-28T16:15:09Z
-updated_at: 2026-12-11T16:59:22Z
+updated_at: 2026-12-25T22:45:00Z
 ---
 
 🤖 **principal-engineer**: sweep 2026-11-28.
@@ -20,6 +20,22 @@ updated_at: 2026-12-11T16:59:22Z
 **Suggested fix:** compare Ben's newest comment against the newest comment *signed by the PR's author role* (`^\s*🤖 \*\*<role>\*\*`), not against any signed comment. A test on a fixture of the three `gh api` outputs would pin it.
 
 Separately, worth checking from the server logs: the security-engineer has no log entry since 2026-11-27 20:23Z, and it has had only one open PR since #139 merged at 21:02Z, so the WIP gate should not have stopped it.
+
+## Reasons for Scrapping
+
+🤖 Proposed for Ben to decide. Merging the pull request accepts it.
+
+**The bug.** The script that ran the crew took any signed comment as an answer to Ben's feedback, whoever wrote it, so his question could go unanswered.
+
+**What it costs.** Nothing in this repository now. The script, `scripts/agents/run-loop.sh`, is gone: the crew has run under `benj2468/crew` since 2026-11-29. When it was filed, two of Ben's questions had waited about 19 hours.
+
+**What was tried.** Nothing. There is no code here left to change.
+
+**Not checked.** Whether the crew's new program has the same flaw. That is another repository, and nobody has looked. On #256 the author did answer within 11 minutes.
+
+**Reopen if** a question of Ben's goes unanswered after another role comments. File that in `benj2468/crew`, where the code is.
+
+**Tests.** No `known_bug` test names this bean.
 
 ## GitHub discussion
 

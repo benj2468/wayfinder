@@ -28,6 +28,8 @@ mod engine_tests;
 #[cfg(test)]
 mod late_path_tests;
 #[cfg(test)]
+mod long_path_tests;
+#[cfg(test)]
 mod path_slot_tests;
 #[cfg(test)]
 mod silence_tests;
@@ -741,6 +743,19 @@ pub struct KeepAliveStats {
     pub interval_estimate_ms: u32,
 }
 
+/// A neighbor's answer to its last next-hop challenge that earned a proof.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Proof {
+    /// When the answer was credited.
+    pub(crate) at: Millis,
+    /// The interface the neighbor last answered on. One byte, so that a node's
+    /// table of these stays the size it was; [`MAX_INTERFACES`] is 8.
+    pub(crate) iface: u8,
+    /// The neighbor is being refused for not delivering, so this proof is a
+    /// last resort ([`BatmanEngine::note_refused`]).
+    pub(crate) refused: bool,
+}
+
 /// Track metrics for a specific path to an originator via a specific immediate neighbor
 #[derive(Debug, Clone)]
 pub struct NeighborStats {
@@ -749,6 +764,12 @@ pub struct NeighborStats {
     /// Transmission quality (0..=255) of the most recent OGM accepted on this
     /// path, after per-hop penalty and any local-link clamp.
     pub last_tq: u8,
+    /// Hops the OGM that set [`last_tq`](Self::last_tq) had left when it
+    /// arrived, so the higher it is, the shorter the path. Selection reads it
+    /// only for paths at TQ 0: to rank them (design 66), and to tell one that is
+    /// long from one a node on the way has given up on (design 36). Relays
+    /// rewrite it, so no signature covers it.
+    pub last_ttl: u8,
     /// Sequence number of the most recent OGM accepted on this path, used to
     /// reject stale/duplicate OGMs arriving out of order.
     pub last_seqno: u32,
@@ -825,6 +846,15 @@ pub struct OriginatorRecord {
     /// so it bounds which paths selection may move to
     /// ([`BatmanEngine::note_reflooded`]).
     pub advertised_tq: Option<u8>,
+    /// The highest TTL this node re-flooded [`last_seqno`](Self::last_seqno)
+    /// with, or 0 while it has not. The bound on selection where
+    /// [`advertised_tq`](Self::advertised_tq) is 0 (design 66).
+    pub advertised_ttl: u8,
+    /// How many sequence numbers in a row, up to [`last_seqno`](Self::last_seqno),
+    /// this node has not re-flooded because only a refused neighbor, or one that
+    /// gave its route up, brought them. At most [`SINK_AFTER_OGMS`], and 0 once
+    /// one is re-flooded.
+    pub withheld: u8,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.
@@ -1015,7 +1045,7 @@ pub struct BatmanEngine<
     /// unforgeable, but the interface is whichever link delivered the answer
     /// first, which a wormhole relaying the genuine answer can be (see
     /// "Residual: wormhole" in `docs/design/implemented/09-mesh-auth-gaps.md`).
-    pub(crate) proven: FnvIndexMap<Mac, (Millis, usize), MAX_ORIGINATORS>,
+    pub(crate) proven: FnvIndexMap<Mac, Proof, MAX_ORIGINATORS>,
     /// When each neighbor was last *challenged*, and how many attempts have
     /// gone unanswered since it last proved itself — so a candidate is
     /// re-probed on a bounded cadence rather than on every driver tick.
@@ -1121,6 +1151,9 @@ pub struct BatmanEngine<
     topology_changed: bool,
     /// Which neighbors have shown they hear us; read on open meshes only.
     pub(crate) symmetry: symmetry::LinkSymmetry<MAX_ORIGINATORS, MAX_INTERFACES>,
+    /// The interfaces this node sends no data on, one bit each
+    /// ([`set_sends_data`](Self::set_sends_data)).
+    no_data: u16,
     /// Treats every link as two-way, for the tests of everything else that
     /// feed one engine OGMs and expect a route.
     #[cfg(test)]
@@ -1197,6 +1230,7 @@ impl<
             keepalive_timers: HVec::new(),
             topology_changed: false,
             symmetry: symmetry::LinkSymmetry::new(),
+            no_data: 0,
             #[cfg(test)]
             assume_two_way: false,
             relay_oversize_drops: 0,

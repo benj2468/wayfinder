@@ -180,6 +180,8 @@ impl RouterReads for Mock {
             untaggable_drop_rate: 0.0,
             seqno_resyncs: 0,
             staging_drops: 0,
+            revocation_mismatch_neighbors: 0,
+            revocation_repairs: 0,
             ogm_refloods_suppressed: 0,
             ogm_echoes_dropped: 0,
             ogm_tails_malformed: 0,
@@ -252,6 +254,7 @@ impl RouterReads for Mock {
             next_seq: snapshot.next_seq,
             dropped: snapshot.dropped,
             filter: wayfinder_log::current_spec().as_str().into(),
+            boot_id: snapshot.boot_id,
         }
     }
 }

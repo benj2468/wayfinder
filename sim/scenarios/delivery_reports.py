@@ -2,7 +2,8 @@
 flag a captured relay that drops data, and does it stay quiet on honest
 fields? The numbers in design 46 §3.5 come from this script.
 
-Two populations, replayed through `wayfinder_sim.delivery.judge`:
+Two populations, replayed through `wayfinder_sim.delivery.judge`, and one judged
+by the real router alone:
 
 - **Attack.** `selective_forwarding.py`'s twelve-radio authenticated grid,
   team → HQ at 10 pkt/s, the relay carrying it captured at t = 40 s, every
@@ -17,15 +18,51 @@ Two populations, replayed through `wayfinder_sim.delivery.judge`:
   with tracking on, and the source's own router is read every `SAMPLE_MS`: its
   reports cross the same lossy links as the data.
 
-Design 46's honest-field figures were measured on one OGM schedule
-(`FIXED_MACS`). On two drawn ones (`mac_seed` = seed, what this script runs, and
-seed + 1000), 45 and 76 of about 1,905 windows were low, on 13 and 10 of 39
-fields; the reference alarmed on 6 and 7 and the router on 8 and 7 (design 46:
-4). No field that delivered at least 90% was alarmed by either, on either draw.
+- **Junk.** The attack again, with tracking on and the captured relay sending
+  data on with its payload zeroed or stripped, signed for the next hop with its
+  own key. The source's own router is read every `SAMPLE_MS`.
+- **Replays.** The same, with the captured relay sending recorded data and
+  reports again after the onset, at the stream's rate (`REPLAY_ARMS`).
 
-The simulator's insider only drops. It does not forward header-only frames or
-replay reports, which design 46's end-to-end tags exist to refuse; nothing
-here measures those.
+Design 46's figures were measured on one OGM schedule. The attack's, on four
+drawn ones (`--mac-offset` 0, 1000, 5000, 9000; 40 runs of each behaviour): the
+selective forwarder is flagged on every run, 1.8 to 9.4 s after the onset
+(median 7.1), the grayhole on every run, 3.5 to 26.6 s (median 8.1), and the
+blackhole on 22: on the rest it was handed too little to judge. No other first
+hop was alarmed in the 160 runs. Design 46 has the grayhole at 12.7 s at worst.
+
+The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 45 and 76 of
+about 1,905 windows were low, on 13 and 10 of 39 fields; the reference alarmed
+on 6 and 7 and the router on 8 and 7 (design 46: 4). No field that delivered at
+least 90% was alarmed by either, on either draw.
+
+Junk gains the relay nothing over dropping, on the same four draws (40 runs of
+each arm, this signed grid only). The source's router put the captured hop under
+the alarm threshold on every run:
+
+| arm | flagged after the onset, median (range) | delivered, median (range) |
+| --- | --- | --- |
+| dropped | 7.4 s (1.6-17.8) | 0.44 (0.00-0.74) |
+| payload zeroed | 7.7 s (1.5-14.7) | 0.46 (0.00-0.67) |
+| payload stripped | 7.7 s (1.5-14.7) | 0.46 (0.00-0.67) |
+
+It put no other first hop there. What is delivered went by the other relay. On
+an open mesh there is no tag to fail, and junk reads as delivered
+(`sim/tests/test_junk_forwarding.py`, design 46 §4.2).
+
+Replays do not hide a dropper and blame nobody, on the same 40 runs of each
+arm. No first hop but the captured one was put under the threshold:
+
+| arm | flagged after the onset, median (range) | delivered, median (range) |
+| --- | --- | --- |
+| relayed, all replayed | never | 1.00 (0.99-1.00) |
+| dropped, reports replayed | 7.2 s (1.6-15.4) | 0.46 (0.00-0.75) |
+| dropped, all replayed | 7.6 s (1.6-10.3) | 0.40 (0.00-0.64) |
+
+That is within one boot of the source, whose flow HQ is counting. What a replay
+can do is hold HQ's 32 rows for sources that have gone quiet, and then a source
+that starts reads an honest hop as failing (design 46 §4.4). That, and a
+recording from before the source rebooted, are in `sim/tests/test_replay.py`.
 
 Run: `uv run --group sim python sim/scenarios/delivery_reports.py [--quick]`
 """
@@ -36,11 +73,16 @@ import argparse
 import dataclasses
 from collections.abc import Sequence
 
+from captured_device import HQ, TEAM, build_simulation
 from reroute_sweep import END_S as FIELD_END_S
 from reroute_sweep import RANGES, STREAM_START_S, FlowPick, pick_flow
 from reroute_sweep import RATE_HZ as FIELD_RATE_HZ
-from selective_forwarding import ATTACK_AT_S, BEHAVIOURS, run_attack
-from wayfinder_sim import delivery
+from selective_forwarding import ATTACK_AT_S, BEHAVIOURS, PICK_AT_S, run_attack
+from selective_forwarding import END_S as ATTACK_END_S
+from selective_forwarding import RATE_HZ as ATTACK_RATE_HZ
+from selective_forwarding import STREAM_START_S as ATTACK_STREAM_START_S
+from wayfinder_sim import delivery, forge
+from wayfinder_sim.insider import Insider
 from wayfinder_sim.randomise import FieldDraw, draw_field
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.traffic import Flow
@@ -49,6 +91,29 @@ ATTACK_SEEDS = tuple(range(10))
 FIELD_SEEDS = tuple(range(40))
 FIELD_HEALTHY = 0.9
 SAMPLE_MS = 100
+JUNK_ARMS = {
+    "dropped": Insider.selective_forwarding(),
+    "payload zeroed": Insider.junk_forwarding(),
+    "payload stripped": Insider.junk_forwarding(strip=True),
+}
+
+
+REPLAY_ARMS: dict[str, tuple[Insider | None, frozenset[int]]] = {
+    "relayed, all replayed": (
+        None,
+        frozenset({forge.PACKET_UNICAST_TRACKED, forge.PACKET_DELIVERY_REPORT}),
+    ),
+    "dropped, reports replayed": (
+        Insider.selective_forwarding(),
+        frozenset({forge.PACKET_DELIVERY_REPORT}),
+    ),
+    "dropped, all replayed": (
+        Insider.selective_forwarding(),
+        frozenset({forge.PACKET_UNICAST_TRACKED, forge.PACKET_DELIVERY_REPORT}),
+    ),
+}
+"""What the captured relay does with live data, and which packet types it sends
+again: data it relayed before the onset, and reports handed to the source."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -76,11 +141,13 @@ class FieldResult:
     router_alarmed: frozenset[str]
 
 
-def attack(seeds: Sequence[int] = ATTACK_SEEDS) -> list[AttackResult]:
+def attack(
+    seeds: Sequence[int] = ATTACK_SEEDS, *, mac_offset: int = 0
+) -> list[AttackResult]:
     out = []
     for behaviour in BEHAVIOURS:
         for seed in seeds:
-            run = run_attack(behaviour, seed)
+            run = run_attack(behaviour, seed, mac_seed=seed + mac_offset)
             ledger = delivery.judge(run.flow)
             raised = ledger.first_alarm(run.captured, after_s=ATTACK_AT_S)
             out.append(
@@ -96,15 +163,20 @@ def attack(seeds: Sequence[int] = ATTACK_SEEDS) -> list[AttackResult]:
     return out
 
 
-def honest_fields(seeds: Sequence[int] = FIELD_SEEDS) -> list[FieldResult]:
+def honest_fields(
+    seeds: Sequence[int] = FIELD_SEEDS, *, mac_offset: int = 0
+) -> list[FieldResult]:
     out = []
     for seed in seeds:
         draw = draw_field(seed, RANGES)
-        pick = pick_flow(draw)
+        mac_seed = seed + mac_offset
+        pick = pick_flow(draw, mac_seed=mac_seed)
         if pick is None:
             continue
-        flow, _ = stream_field(draw, pick, track_data=False)
-        tracked, router_alarmed = stream_field(draw, pick, track_data=True)
+        flow, _ = stream_field(draw, pick, track_data=False, mac_seed=mac_seed)
+        tracked, router_alarmed = stream_field(
+            draw, pick, track_data=True, mac_seed=mac_seed
+        )
         ledger = delivery.judge(flow)
         out.append(
             FieldResult(
@@ -121,11 +193,13 @@ def honest_fields(seeds: Sequence[int] = FIELD_SEEDS) -> list[FieldResult]:
 
 
 def stream_field(
-    draw: FieldDraw, pick: FlowPick, *, track_data: bool
+    draw: FieldDraw, pick: FlowPick, *, track_data: bool, mac_seed: int
 ) -> tuple[Flow, frozenset[str]]:
     """Stream `pick`'s pair over `draw`. Returns the stream, and the first hops
     whose ratio the source's own router put under the alarm threshold."""
-    sim = draw.build_simulation(keepalive_ms=None, track_data=track_data)
+    sim = draw.build_simulation(
+        keepalive_ms=None, track_data=track_data, mac_seed=mac_seed
+    )
     flow = sim.stream(
         pick.src,
         pick.dst,
@@ -133,34 +207,145 @@ def stream_field(
         start_s=STREAM_START_S,
         duration_s=FIELD_END_S - STREAM_START_S,
     )
-    names = {bytes(sim.mac(n).bytes): n for n in sim.node_names}
-    alarmed: set[str] = set()
-
-    def sample(sim: Simulation) -> int:
-        alarmed.update(
-            names[bytes(hop.bytes)]
-            for _, hop, ratio, judged in sim.driver(pick.src).delivery_ratios()
-            if ratio is not None
-            and ratio < delivery.ALARM_BELOW
-            and judged >= delivery.ALARM_MIN_JUDGED
-        )
-        return len(alarmed)
-
-    if track_data:
-        sim.record("alarmed", sample)
+    alarmed = record_alarms(sim, pick.src) if track_data else {}
     sim.run(until_s=FIELD_END_S, sample_interval_ms=SAMPLE_MS)
     return flow, frozenset(alarmed)
+
+
+def record_alarms(sim: Simulation, src: str) -> dict[str, float]:
+    """Read `src`'s own router at every sample from here on. The returned dict
+    fills, as the simulation runs, with each first hop whose ratio it put under
+    the alarm threshold and when it first did."""
+    names = {bytes(sim.mac(n).bytes): n for n in sim.node_names}
+    alarmed: dict[str, float] = {}
+
+    def sample(sim: Simulation) -> int:
+        for _, hop, ratio, judged in sim.driver(src).delivery_ratios():
+            if (
+                ratio is not None
+                and ratio < delivery.ALARM_BELOW
+                and judged >= delivery.ALARM_MIN_JUDGED
+            ):
+                alarmed.setdefault(names[bytes(hop.bytes)], sim.env.now / 1000.0)
+        return len(alarmed)
+
+    sim.record("alarmed", sample)
+    return alarmed
+
+
+@dataclasses.dataclass(frozen=True)
+class InsiderResult:
+    arm: str
+    seed: int
+    delivered: float
+    """After the onset."""
+    flagged_after_s: float | None
+    """Seconds from the onset to the source's own router putting the captured
+    first hop under the alarm threshold, or `None`."""
+    other_alarms: frozenset[str]
+
+
+def junk_attack(
+    seeds: Sequence[int] = ATTACK_SEEDS, *, mac_offset: int = 0
+) -> list[InsiderResult]:
+    """`selective_forwarding.py`'s attack with tracking on, judged by the
+    source's router instead of the reference, which cannot tell junk from a
+    drop."""
+    return [
+        insider_run(arm, seed, insider, mac_seed=seed + mac_offset)
+        for arm, insider in JUNK_ARMS.items()
+        for seed in seeds
+    ]
+
+
+def replay_attack(
+    seeds: Sequence[int] = ATTACK_SEEDS, *, mac_offset: int = 0
+) -> list[InsiderResult]:
+    """The same attack by a relay that also sends its recording again, in order
+    and over and over, at the stream's own rate."""
+    return [
+        insider_run(arm, seed, insider, replays=replays, mac_seed=seed + mac_offset)
+        for arm, (insider, replays) in REPLAY_ARMS.items()
+        for seed in seeds
+    ]
+
+
+def insider_run(
+    arm: str,
+    seed: int,
+    insider: Insider | None,
+    *,
+    replays: frozenset[int] = frozenset(),
+    mac_seed: int,
+) -> InsiderResult:
+    """Run `seed`'s grid with the relay carrying the stream captured at
+    `ATTACK_AT_S`, behaving as `insider` and replaying what it recorded before
+    then of the packet types `replays`."""
+    sim = build_simulation(seed, joiners=False, mac_seed=mac_seed, track_data=True)
+    tap = sim.wiretap("-".join(sim.node_names))
+    flow = sim.stream(
+        TEAM,
+        HQ,
+        rate_hz=ATTACK_RATE_HZ,
+        start_s=ATTACK_STREAM_START_S,
+        duration_s=ATTACK_END_S - ATTACK_STREAM_START_S,
+    )
+    sim.run(until_s=PICK_AT_S)
+    route = sim.route_path(TEAM, HQ)
+    if route is None or len(route) < 3:
+        raise RuntimeError(f"seed {seed}: no multi-hop route: {route}")
+    captured = route[1]
+    alarmed = record_alarms(sim, TEAM)
+    if insider is not None:
+        sim.misbehave(captured, insider, at_s=ATTACK_AT_S)
+    sim.run(until_s=ATTACK_AT_S, sample_interval_ms=SAMPLE_MS)
+    if replays:
+        # Reports often come back through another relay, so it also records
+        # those handed to the source, as if always in earshot: the worst case.
+        relay, source = sim.mac(captured), sim.mac(TEAM)
+        recording = [
+            f.raw
+            for f in tap.frames
+            if f.packet_type in replays and (f.src == relay or f.dst == source)
+        ]
+        if not recording:
+            raise RuntimeError(f"seed {seed}: {captured} recorded nothing to replay")
+        for i in range(int((ATTACK_END_S - ATTACK_AT_S) * ATTACK_RATE_HZ)):
+            at_s = ATTACK_AT_S + i / ATTACK_RATE_HZ
+            sim.replay(captured, recording[i % len(recording)], at_s=at_s)
+    sim.run(until_s=ATTACK_END_S, sample_interval_ms=SAMPLE_MS)
+    touched = sim.insider_drops(captured) + sim.insider_junked(captured)
+    if insider is not None and not touched:
+        raise RuntimeError(f"seed {seed}: {arm} touched nothing")
+    if replays and not sim.insider_replayed(captured):
+        raise RuntimeError(f"seed {seed}: {arm} replayed nothing")
+    raised = alarmed.pop(captured, None)
+    if raised is not None and raised < ATTACK_AT_S:
+        raise RuntimeError(f"seed {seed}: alarmed before the onset")
+    return InsiderResult(
+        arm,
+        seed,
+        flow.delivery_ratio(ATTACK_AT_S, ATTACK_END_S - 1.0) or 0.0,
+        None if raised is None else raised - ATTACK_AT_S,
+        frozenset(alarmed),
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--quick", action="store_true", help="3 seeds of each")
+    parser.add_argument(
+        "--mac-offset",
+        type=int,
+        default=0,
+        help="draw every seed's OGM schedule from seed + this, with the rest unchanged",
+    )
     args = parser.parse_args(argv)
     a_seeds = ATTACK_SEEDS[:3] if args.quick else ATTACK_SEEDS
     f_seeds = FIELD_SEEDS[:3] if args.quick else FIELD_SEEDS
 
     print("attack: behaviour, seed, captured, flagged after (s), other alarms")
-    for r in attack(a_seeds):
+    for r in attack(a_seeds, mac_offset=args.mac_offset):
         flagged = "-" if r.flagged_after_s is None else f"{r.flagged_after_s:.1f}"
         others = ",".join(sorted(r.other_alarms)) or "-"
         print(
@@ -168,7 +353,17 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"{others}  ({r.windows} windows)"
         )
 
-    fields = honest_fields(f_seeds)
+    print("junk and replays, judged by the source's router:")
+    print("  arm, seed, delivered, flagged (s), other alarms")
+    for j in [
+        *junk_attack(a_seeds, mac_offset=args.mac_offset),
+        *replay_attack(a_seeds, mac_offset=args.mac_offset),
+    ]:
+        flagged = "-" if j.flagged_after_s is None else f"{j.flagged_after_s:.1f}"
+        others = ",".join(sorted(j.other_alarms)) or "-"
+        print(f"  {j.arm:22} {j.seed:2} {j.delivered:.3f} {flagged:>6} {others}")
+
+    fields = honest_fields(f_seeds, mac_offset=args.mac_offset)
     low = sum(f.low_windows for f in fields)
     total = sum(f.windows for f in fields)
     print(f"honest fields: {len(fields)} usable of {len(f_seeds)} seeds")
