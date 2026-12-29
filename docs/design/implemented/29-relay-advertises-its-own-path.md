@@ -365,7 +365,7 @@ node cannot tell one from an ordinary second path.
   counter, so a number heard one way can overtake the relayed one before it in
   every round, and then nothing is passed on
   (`a_newer_number_heard_one_way_does_not_cut_off_the_nodes_behind`). The cost is airtime on an open mesh,
-  5% more frames on the reroute sweep's fields. The withheld copy of a direct
+  5 to 6% more frames on the reroute sweep's fields. The withheld copy of a direct
   neighbour is now answered with an `OgmEcho`, where its re-flood used to serve
   as the answer.
 - **Re-flood only copies from the selected next hop** (batman-adv's rule). Also
