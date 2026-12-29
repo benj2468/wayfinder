@@ -462,3 +462,22 @@ The rest of §4 and §5 is not measured again yet (`wf-izh1`).
 **When both hops fail, the worst one can win.** §5's "every hop reads bad" returns
 the usual order. In one run of `delivery_reports.py` that put a flow back on a relay
 that drops everything for 42 s, while the other hop still delivered (`wf-7rb2`).
+On that script's grid it is not rare: 5 of 20 runs of the `dropped` arm delivered
+under 65% (seeds 0-9, two OGM schedules). All 20 still beat `main`.
+
+**A dropper that never waits holds its route for longer.** §6 says the move can wait
+for the next OGM. It can wait for more than one. After the re-flood, the bound of
+design 47 keeps the source on the failing hop until another offer is good enough. A
+dropper that skips the random wait of design 61 always delivers the advert first. The
+security-engineer measured this with the honest relay on a poorer link (two shared
+segments, 10 seeds, `timing="arrival"`):
+
+| the dropper | source leaves it after | delivered, 10 to 198 s after the attack |
+|---|---|---|
+| waits like everyone | 8 to 11 s | 94 to 96% |
+| never waits | 8.5 to 22 s | 84 to 96% |
+
+On separate point-to-point links, and with a longer way round, not waiting gained it
+nothing. Where the source does not pace its re-floods, the dropper keeps the route: in
+a router test the source was still on it after 600 s. The host and embedded drivers
+both pace, so that affects only simulator runs with `timing="tick"`.

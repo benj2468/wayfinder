@@ -21,6 +21,9 @@ The random fields alone are not enough: they showed neither problem the reviews 
 - the shared relay: three to six senders behind one relay, with reports lost and with a relay that loses 60% by chance. Count radio sends per packet and loops
 - the waiting dropper, which passes reports only after it has carried 40 frames, and drops 25%
 - the dropper that loses 3, and 4, of every 8 frames by number
+- all of these with `timing="arrival"` too. With `timing="tick"` re-floods are not paced, and a dropper that always delivers the advert first keeps its route for good (design 71 §11)
+
+Read the router's alarms from `driver.alarms()`. `record_alarms` in `delivery_reports.py` compares the ratio with 0.5 every 100 ms, so it misses some alarms the router raised: one about `n22` on seed 3 (`--mac-offset` 0) and on seed 0 (`--mac-offset` 1000).
 
 `sim/scenarios/delivery_rank_shadow.py` and `delivery_reports.py` quote figures from routers that did not act on reports. Measure those again too, or say which router they are from.
 

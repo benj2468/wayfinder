@@ -18,4 +18,6 @@ parent: wf-7m5g
 
 **Idea, not tried.** Rank failing hops among themselves by the share that arrived, which the ledger has. It needs more than one bit per path, or the router has to say which failing hop is best. An unused hop's share drifts back towards good, so the choice may alternate between two.
 
-**Before a design:** how often two hops fail at once on the fields of design 71 §4, and what the better one was worth.
+**How often, on the junk grid** (ml-engineer, #652): 5 of 20 runs of `delivery_reports.py`'s `dropped` arm (seeds 0-9, `--mac-offset` 0 and 1000) deliver under 0.65. Three were traced, and in each the source goes back to the relay that drops everything because the other hop's alarm is up too. In two of them the other hop still read about 0.65, against 0.16 to 0.22 for the captured one. All 20 runs still deliver more than on `main` before design 71.
+
+**Before a design:** the same count on the fields of design 71 §4, and what the better hop was worth.
