@@ -5174,6 +5174,90 @@ mod tests {
         }
     }
 
+    /// An originator numbers all its interfaces from one counter. Its number 11
+    /// heard directly, from where we cannot send, must not stop the relayed 10
+    /// from being passed on, or the nodes behind us never hear a number.
+    #[test]
+    fn a_number_overtaken_by_an_unusable_neighbours_is_still_reflooded() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.set_require_proof(true);
+        for round in 1..20 {
+            let (at, seqno) = (u64::from(round), 2 * round);
+            for neighbor in [3, 4] {
+                engine.note_proven(core::time::Duration::from_secs(at), mac(neighbor), 0);
+            }
+            let direct = ogm_via(2, 2, seqno + 1, 255);
+            assert_eq!(reflood_claim(&mut engine, at, &direct), None);
+            let relayed = ogm_via(2, 3, seqno, 200);
+            let claim = Some((Some(mac(3)), 190));
+            // The first number seen is where the count starts.
+            let expected = if round == 1 { None } else { claim };
+            assert_eq!(reflood_claim(&mut engine, at, &relayed), expected);
+            let again = ogm_via(2, 4, seqno, 180);
+            assert_eq!(reflood_claim(&mut engine, at, &again), None);
+        }
+        // The newest is still owed, once, and nothing behind it is any more.
+        let newest = ogm_via(2, 3, 39, 200);
+        assert!(reflood_claim(&mut engine, 19, &newest).is_some());
+        assert_eq!(
+            reflood_claim(&mut engine, 19, &ogm_via(2, 4, 39, 180)),
+            None
+        );
+        assert_eq!(
+            reflood_claim(&mut engine, 19, &ogm_via(2, 4, 38, 180)),
+            None
+        );
+    }
+
+    /// What such a re-flood offered binds selection like any other: a neighbour
+    /// that offered no more for that number may be routing through us.
+    #[test]
+    fn a_reflood_behind_the_newest_number_bounds_selection() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.set_require_proof(true);
+        for neighbor in [3, 4] {
+            engine.note_proven(core::time::Duration::ZERO, mac(neighbor), 0);
+        }
+        feed(&mut engine, 1, &ogm_via(2, 3, 1, 200));
+        feed(&mut engine, 2, &ogm_via(2, 2, 3, 255));
+        let relayed = ogm_via(2, 3, 2, 200);
+        assert_eq!(
+            reflood_claim(&mut engine, 2, &relayed),
+            Some((Some(mac(3)), 190))
+        );
+        let sent = ogm_via(2, 1, 2, 190);
+        let now = core::time::Duration::from_secs(2);
+        engine.note_reflooded(now, &LinkFrame::ref_from_prefix(&sent).unwrap().0.payload);
+        feed(&mut engine, 2, &ogm_via(2, 4, 2, 190));
+
+        let record = engine.originator_table.get_mut(&mac(2)).unwrap();
+        let path = record.paths.iter_mut().find(|p| p.neighbor_ident == mac(3));
+        path.unwrap().last_tq = 100;
+        assert_eq!(engine.next_hop(now, mac(2)), Some(mac(3)));
+
+        // A newer number of 4's own cannot have come through us.
+        feed(&mut engine, 2, &ogm_via(2, 4, 3, 190));
+        assert_eq!(engine.next_hop(now, mac(2)), Some(mac(4)));
+    }
+
+    /// A number still owed when its originator is evicted is owed after it is
+    /// learned again.
+    #[test]
+    fn an_owed_number_survives_eviction() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.set_require_proof(true);
+        engine.note_proven(core::time::Duration::ZERO, mac(3), 0);
+        feed(&mut engine, 0, &ogm_via(2, 3, 1, 200));
+        feed(&mut engine, 0, &ogm_via(2, 2, 2, 255));
+        for orig in 10..14 {
+            feed(&mut engine, 1, &ogm_via(orig, 3, 1, 200));
+        }
+        assert!(!engine.originator_table.contains_key(&mac(2)));
+        let relayed = ogm_via(2, 3, 2, 200);
+        assert!(reflood_claim(&mut engine, 1, &relayed).is_some());
+        assert_eq!(reflood_claim(&mut engine, 1, &relayed), None);
+    }
+
     /// A dead route is still owed to the neighbour that routes through us when
     /// one this node cannot use brought the number before its echo did.
     #[test]
