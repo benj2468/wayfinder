@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod engine;
+mod relay_log;
 mod symmetry;
 pub mod trickle;
 /// On-wire BATMAN packet formats (OGM, unicast, broadcast, multicast, TVLV) and
@@ -29,6 +30,8 @@ mod engine_tests;
 mod late_path_tests;
 #[cfg(test)]
 mod long_path_tests;
+#[cfg(test)]
+mod loop_tests;
 #[cfg(test)]
 mod path_slot_tests;
 #[cfg(test)]
@@ -1150,6 +1153,10 @@ pub struct BatmanEngine<
     /// How many paths gave up their slot in a full record to a better one:
     /// see [`BatmanEngine::path_displacements`].
     pub(crate) path_displacements: u32,
+    /// See [`BatmanEngine::loops_met`].
+    pub(crate) loops_met: u32,
+    /// The unicasts this node relayed last, to notice one coming back.
+    pub(crate) relay_log: relay_log::RelayLog,
     /// How many OGMs this node dropped because a neighbour echoed back a
     /// re-flood this node had itself forwarded — see
     /// [`BatmanEngine::ogm_echoes_dropped`].
@@ -1272,6 +1279,8 @@ impl<
             seqno_resyncs: 0,
             ogm_refloods_suppressed: 0,
             path_displacements: 0,
+            loops_met: 0,
+            relay_log: relay_log::RelayLog::new(),
             broadcast_dedup_evictions: 0,
             broadcast_seqno_refusals: 0,
             ogm_echoes_dropped: 0,
@@ -1298,6 +1307,13 @@ impl<
     pub fn next_broadcast_seqno(&mut self) -> u32 {
         self.broadcast_sequence_number = self.broadcast_sequence_number.wrapping_add(1);
         self.broadcast_sequence_number
+    }
+
+    /// How many times a unicast this node had relayed came back to it, so that
+    /// a routing loop ran through this node. A count that grows says this part
+    /// of the mesh disagrees about a route.
+    pub fn loops_met(&self) -> u32 {
+        self.loops_met
     }
 
     /// Number of relayed frames dropped because they didn't fit the egress
