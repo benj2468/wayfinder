@@ -1674,6 +1674,248 @@ fn tx_data_off_link_is_not_readvertised_to_peers() {
     );
 }
 
+/// `origin` is heard by `front` both straight, on a link `front` sends no data
+/// on, and through `relay`. `station` sits behind `front`:
+///
+/// ```text
+///    origin ~~~~(no data back)~~~~ front ─── station
+///         \                       /
+///          ───────── relay ───────
+/// ```
+fn a_listen_only_link_beside_a_relay() -> TestHarness {
+    let mut config = TestConfig::default();
+    for sw in ["radio", "near", "far", "lan"] {
+        config.switches.push(TestSwitchConfig::shared(sw));
+    }
+    let listen_only = LinkConfig {
+        features: LinkFeatures {
+            tx_data: false,
+            ..Default::default()
+        },
+        ..LinkConfig::test("radio")
+    };
+    let machine = |name: &str, links: Vec<LinkConfig>| TestMachineConfig {
+        name: name.into(),
+        wayfinder: Config {
+            links,
+            ..Default::default()
+        },
+    };
+    let full = |names: &[&str]| names.iter().map(|s| LinkConfig::test(*s)).collect();
+    config
+        .machines
+        .push(machine("origin", full(&["near", "radio"])));
+    config.machines.push(machine(
+        "front",
+        vec![
+            listen_only,
+            LinkConfig::test("far"),
+            LinkConfig::test("lan"),
+        ],
+    ));
+    config
+        .machines
+        .push(machine("relay", full(&["near", "far"])));
+    config.machines.push(machine("station", full(&["lan"])));
+    config.validate().unwrap()
+}
+
+/// A direct link this node sends no data on loses to a relay that works, for
+/// the node's own traffic.
+#[test]
+fn a_link_that_sends_no_data_is_not_routed_over_when_a_relay_works() {
+    setup();
+    let mut harness = a_listen_only_link_beside_a_relay();
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let origin = harness.get_machine("origin").ident;
+    let relay = harness.get_machine("relay").ident;
+    assert_eq!(best_hop(&harness, "front", "origin"), Some(relay));
+    harness
+        .get_machine_mut("front")
+        .send_local(origin, b"from the front");
+    harness.settle();
+    assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
+}
+
+/// And the node behind it hears of the route that works, whichever link the
+/// OGM came in on first.
+#[test]
+fn a_route_around_a_link_that_sends_no_data_is_advertised_and_works() {
+    setup();
+    let mut harness = a_listen_only_link_beside_a_relay();
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let origin = harness.get_machine("origin").ident;
+    let front = harness.get_machine("front").ident;
+    assert_eq!(best_hop(&harness, "station", "origin"), Some(front));
+    harness
+        .get_machine_mut("station")
+        .send_local(origin, b"from the station");
+    harness.settle();
+    assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
+}
+
+/// Turning `tx_data` off on a running node moves its traffic at once, in the
+/// report too, and turning it back on brings the direct route back.
+#[test]
+fn traffic_moves_when_a_link_stops_sending_data() {
+    setup();
+    let mut harness = a_listen_only_link_beside_a_relay();
+    let origin = harness.get_machine("origin").ident;
+    let relay = harness.get_machine("relay").ident;
+    set_tx_data(&mut harness, "front", true);
+    harness.advance_trickle(Duration::from_secs(60));
+    assert_eq!(best_hop(&harness, "front", "origin"), Some(origin));
+
+    set_tx_data(&mut harness, "front", false);
+    assert_eq!(best_hop(&harness, "front", "origin"), Some(relay));
+    harness
+        .get_machine_mut("front")
+        .send_local(origin, b"moved");
+    harness.settle();
+    assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
+
+    harness.advance_trickle(Duration::from_secs(120));
+    set_tx_data(&mut harness, "front", true);
+    harness.advance_trickle(Duration::from_secs(180));
+    assert_eq!(best_hop(&harness, "front", "origin"), Some(origin));
+}
+
+/// Turn `tx_data` on or off on `name`'s first link while it runs.
+fn set_tx_data(h: &mut TestHarness, name: &str, tx_data: bool) {
+    let now = h.clock;
+    let features = LinkFeatures {
+        tx_data,
+        ..Default::default()
+    };
+    let router = h.get_machine_mut(name).router_mut();
+    assert!(router.apply_runtime_link_features(0, features, now));
+}
+
+/// Nodes that all hear `origin` on one radio stop sending data on it. Each
+/// still holds the others' old offers, so they pick each other: a loop. Three
+/// or more never see their own name on the re-floods, and must not keep the
+/// loop alive by passing on the numbers they still hear from `origin`.
+///
+/// One front is the plain case: `station`, the only other neighbour, routes to
+/// `origin` through it.
+#[test]
+fn a_loop_opened_by_links_that_stop_sending_data_closes() {
+    setup();
+    for count in 1..=4 {
+        let fronts = &["f1", "f2", "f3", "f4"][..count];
+        let mut config = TestConfig::default();
+        for sw in ["radio", "lan"] {
+            config.switches.push(TestSwitchConfig::shared(sw));
+        }
+        let nodes = [("origin", &["radio"][..]), ("station", &["lan"])];
+        let fronts_on = fronts.iter().map(|f| (*f, &["radio", "lan"][..]));
+        for (name, links) in nodes.into_iter().chain(fronts_on) {
+            config.machines.push(TestMachineConfig {
+                name: name.into(),
+                wayfinder: Config {
+                    links: links.iter().map(|s| LinkConfig::test(*s)).collect(),
+                    ..Default::default()
+                },
+            });
+        }
+        let mut harness = config.validate().unwrap();
+        harness.advance_trickle(Duration::from_secs(120));
+        let origin = harness.get_machine("origin").ident;
+        assert!(best_hop(&harness, "station", "origin").is_some());
+
+        for front in fronts {
+            set_tx_data(&mut harness, front, false);
+        }
+        // Four OGM intervals: the old offers count as silent after three.
+        let stopped = harness.clock;
+        harness.advance_trickle(stopped + Duration::from_secs(4 * 32));
+        for front in fronts {
+            assert_eq!(
+                best_hop(&harness, front, "origin"),
+                Some(origin),
+                "{front} of {count} still routes through another front"
+            );
+        }
+        assert_forwarding_graph_loop_free(&harness);
+
+        // With nobody offering a route, `station`'s ages out.
+        harness.advance_trickle(stopped + Duration::from_secs(8 * 32));
+        assert_eq!(best_hop(&harness, "station", "origin"), None);
+        for sender in fronts.iter().chain(&["station"]) {
+            harness
+                .get_machine_mut(sender)
+                .send_local(origin, b"nowhere to go");
+            assert_eq!(harness.tick(), 0, "{sender} of {count} sent it on");
+        }
+    }
+}
+
+/// On an authenticated mesh data goes where the neighbour proved itself. When
+/// that link stops sending data, the proof moves to the other at once, rather
+/// than at its next renewal.
+#[test]
+fn a_proof_moves_off_a_link_that_stops_sending_data() {
+    setup();
+    let mut harness = authenticated_cables(&["a", "b"], &[("a", "b"), ("b", "a")]);
+    harness
+        .get_machine_mut("a")
+        .router_mut()
+        .set_link_speed(0, LinkSpeed::Fast);
+    harness.advance_trickle(Duration::from_secs(120));
+
+    set_tx_data(&mut harness, "a", false);
+    // The next event the mesh has due: the challenge.
+    let now = harness.clock;
+    harness.poll_due(now);
+    harness.settle();
+
+    let b = harness.get_machine("b").ident;
+    harness.get_machine_mut("a").send_local(b, b"hello");
+    harness.settle();
+    assert_eq!(harness.get_machine("b").local_deliveries().len(), 1);
+}
+
+/// Of two links to one neighbour, data takes the one this node sends data on,
+/// even when the other is faster.
+#[test]
+fn data_leaves_on_the_link_that_sends_data() {
+    setup();
+    let mut config = TestConfig::default();
+    for sw in ["fast", "slow"] {
+        config.switches.push(TestSwitchConfig::shared(sw));
+    }
+    for (name, tx_data) in [("a", false), ("b", true)] {
+        config.machines.push(TestMachineConfig {
+            name: name.into(),
+            wayfinder: Config {
+                links: vec![
+                    LinkConfig {
+                        features: LinkFeatures {
+                            tx_data,
+                            ..Default::default()
+                        },
+                        ..LinkConfig::test("fast")
+                    },
+                    LinkConfig::test("slow"),
+                ],
+                ..Default::default()
+            },
+        });
+    }
+    let mut harness = config.validate().unwrap();
+    let router = harness.get_machine_mut("a").router_mut();
+    router.set_link_speed(0, LinkSpeed::Fast);
+    router.set_link_speed(1, LinkSpeed::Slow);
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let b = harness.get_machine("b").ident;
+    harness.get_machine_mut("a").send_local(b, b"hello");
+    harness.settle();
+    assert_eq!(harness.get_machine("b").local_deliveries().len(), 1);
+}
+
 /// Three nodes share one switch, so each is a direct neighbor of the other
 /// two.  After OGM convergence a unicast is routed only to its addressee:
 /// machine0 → machine2 is delivered at machine2 and never seen by machine1,
@@ -5665,5 +5907,122 @@ fn a_mesh_longer_than_the_tq_scale_does_not_loop() {
             .get_machine(&name(ROWS - 1, COLUMNS - 1))
             .local_deliveries(),
         vec![host_frame(far, from, b"end to end")]
+    );
+}
+
+/// A node enrolled while its mesh is quiet is routed to within a few seconds,
+/// not after up to `i_max` (32 s here).
+///
+/// Before that it was silent, so nobody knows it, and its own schedule may have
+/// backed off for hours. Enrolled at several instants, because how long the old
+/// schedule had left is a matter of chance.
+#[test]
+fn a_node_enrolled_on_a_quiet_mesh_is_routed_to_promptly() {
+    setup();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    let waits: Vec<Duration> = (0..10)
+        .map(|n| {
+            let mut harness = simple_pair();
+            enable_auth(harness.get_machine_mut("machine1"), &authority, 0);
+            harness
+                .get_machine_mut("machine2")
+                .router_mut()
+                .set_require_auth(true);
+            harness.advance_trickle(Duration::from_secs(600 + 7 * n));
+
+            let enrolled = harness.clock;
+            enable_auth(harness.get_machine_mut("machine2"), &authority, 1);
+            let routed = |m: &TestRouter| {
+                m.router()
+                    .originator_table()
+                    .any(|r| r.best_next_hop.is_some())
+            };
+            while !harness.machines.values().all(routed) {
+                assert!(harness.clock < enrolled + Duration::from_secs(100));
+                harness.trickle_step();
+            }
+            harness.clock - enrolled
+        })
+        .collect();
+    assert!(
+        waits.iter().all(|w| *w < Duration::from_secs(5)),
+        "time from enrolment to routes both ways: {waits:?}"
+    );
+}
+
+/// Turning `tx_ogm` on at run time announces this node on that link within a
+/// few seconds, for the same reason: the schedule backs off while the flag is
+/// off.
+#[test]
+fn a_link_allowed_to_send_ogms_announces_promptly() {
+    setup();
+    let waits: Vec<Duration> = (0..10)
+        .map(|n| {
+            let mut harness = simple_pair();
+            let set_tx_ogm = |harness: &mut TestHarness, tx_ogm| {
+                let now = harness.clock;
+                let features = LinkFeatures {
+                    tx_ogm,
+                    ..Default::default()
+                };
+                let router = harness.get_machine_mut("machine2").router_mut();
+                assert!(router.apply_runtime_link_features(0, features, now));
+            };
+            set_tx_ogm(&mut harness, false);
+            harness.advance_trickle(Duration::from_secs(600 + 7 * n));
+
+            let allowed = harness.clock;
+            set_tx_ogm(&mut harness, true);
+            while harness.get_machine("machine1").router().originator_count() == 0 {
+                assert!(harness.clock < allowed + Duration::from_secs(100));
+                harness.trickle_step();
+            }
+            harness.clock - allowed
+        })
+        .collect();
+    assert!(
+        waits.iter().all(|w| *w < Duration::from_secs(5)),
+        "time from allowing OGMs to being known: {waits:?}"
+    );
+}
+
+/// Turning `require_auth` off at run time unlocks a node that holds no
+/// certificate, which is as new to its neighbours as an enrolled one.
+#[test]
+fn a_node_unlocked_by_policy_is_routed_to_promptly() {
+    setup();
+    let waits: Vec<Duration> = (0..10)
+        .map(|n| {
+            let mut harness = simple_pair();
+            harness
+                .get_machine_mut("machine2")
+                .router_mut()
+                .set_require_auth(true);
+            harness.advance_trickle(Duration::from_secs(600 + 7 * n));
+            assert_eq!(
+                harness.get_machine("machine1").router().originator_count(),
+                0
+            );
+
+            let unlocked = harness.clock;
+            harness
+                .get_machine_mut("machine2")
+                .router_mut()
+                .apply_runtime_require_auth(false);
+            let routed = |m: &TestRouter| {
+                m.router()
+                    .originator_table()
+                    .any(|r| r.best_next_hop.is_some())
+            };
+            while !harness.machines.values().all(routed) {
+                assert!(harness.clock < unlocked + Duration::from_secs(100));
+                harness.trickle_step();
+            }
+            harness.clock - unlocked
+        })
+        .collect();
+    assert!(
+        waits.iter().all(|w| *w < Duration::from_secs(5)),
+        "time from unlocking to routes both ways: {waits:?}"
     );
 }

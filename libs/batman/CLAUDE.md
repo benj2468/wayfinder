@@ -98,8 +98,10 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    describes only the frames that arrived, so a link losing four in five
    ranked like a clean one (#227,
    `docs/design/implemented/41-path-reception-ratio.md`).
-4. Selects the best path: a neighbour that has not missed its keep-alives,
-   then a path that is not late (two rounds missed while another path
+4. Selects the best path: a neighbour this node can send data to (not one
+   reached only on `tx_data`-off links, `sends_no_data_to`, nor, on a node with
+   such a link, one silent for `SINK_AFTER_OGMS` of its intervals), then one that has
+   not missed its keep-alives, then a path that is not late (two rounds missed while another path
    delivered them, `docs/design/implemented/34-late-path-ranking.md`; or silent
    for `SINK_AFTER_OGMS` of its intervals while another path holds a newer
    number, `docs/design/62-fading-silent-routes-and-links.md`), then the
@@ -117,9 +119,12 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
 5. Folds the OGM's multicast TVLV into `mcast_members` (authoritative per
    originator, so dropped groups are pruned).
 6. Re-floods the first copy of each seqno with decremented TTL, preserving the
-   TVLV tail verbatim. The re-flood describes the path this node would forward
+   TVLV tail verbatim. A copy from a neighbour this node sends no data to does
+   not count as the first (`reflood_due`): it would put a new number on an old
+   offer, which keeps a ring of three alive. The re-flood describes the path this node would forward
    on, not the one the copy arrived on: `PrevSender` is `next_hop(orig)`, the TQ
-   is clamped to that path's, and with no next hop nothing is sent. At TQ 0 the
+   is clamped to that path's, and with no next hop, or one this node sends no
+   data to, nothing is sent. At TQ 0 the
    TTL is clamped the same way (`cap_ttl`), and nothing is sent if that leaves
    none; above 0 it must stay the copy's, or an originator misses its echo. Naming the
    copy's sender looped two nodes across a one-way link (#120,

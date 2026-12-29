@@ -1050,8 +1050,9 @@ fn ogm_limit(fan_out: &[Option<FanOut>], idx: usize, buffer: usize) -> usize {
 }
 
 /// Warn about each link too small to carry this node's own OGMs, on which
-/// [`poll_due_ogms`] stays silent. A cap is configuration, so a shell calls
-/// this once, when it knows its links. The embedded shell does not: a board's
+/// [`poll_due_ogms`] stays silent. A cap is configuration, but the size of an
+/// OGM goes with the groups the node has joined, so a shell calls this when it
+/// knows its links and when those change. The embedded shell does not: a board's
 /// caps are constants well above the floor, and the check costs it 370 B of
 /// flash. Nor does the tick shell, whose caller sets the caps after
 /// construction.
@@ -1077,7 +1078,7 @@ pub fn warn_undersized_links<R: RouterOps>(router: &R, fan_out: &[Option<FanOut>
 /// entry's frame size bounds what authentication may attach (design 45 §3.1).
 /// An interface with no entry, or `None`, gets the whole `tx_buffer`. One whose
 /// link cannot carry even the bare OGM emits nothing; [`warn_undersized_links`]
-/// says so at startup.
+/// says so.
 pub fn poll_due_ogms<R: RouterOps>(
     router: &mut R,
     now: Duration,
@@ -5164,6 +5165,40 @@ mod tests {
             []
         );
         assert!(router.next_broadcast_after(Duration::from_millis(9_900)) > Duration::ZERO);
+    }
+
+    /// A Linux node's profile has room for 64 groups, more than a BLE frame does.
+    /// What counts is how many it has joined.
+    #[test]
+    fn a_host_sized_router_is_heard_on_ble() {
+        type HostRouter = wayfinder::router_for!(wayfinder::host);
+        // A host-sized router does not fit a test thread's stack.
+        std::thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn(|| {
+                let mut router = std::boxed::Box::new(HostRouter::with_capacities(mac(2)));
+                let i_min = Duration::from_secs(1);
+                router.configure_interface_ogm(0, i_min, i_min, Duration::ZERO);
+                let caps = [Some(FanOut::broadcast(BLE_CAP))];
+                let mut tx = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
+                for (joined, heard) in [(0, true), (39, true), (40, false)] {
+                    let groups: Vec<Mac> =
+                        (0..joined).map(|n| Mac([1, 0, 0x5e, 0, 0, n])).collect();
+                    router.set_local_mcast_groups(Duration::ZERO, &groups);
+                    let mut sink = CaptureSink::default();
+                    for s in 0..5 {
+                        let now = Duration::from_secs(u64::from(joined) + s);
+                        poll_due_ogms(&mut *router, now, &caps, &mut tx, &mut sink);
+                    }
+                    assert_eq!(!sink.mesh.is_empty(), heard, "{joined} groups");
+                    for ogm in &sink.mesh {
+                        assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// No cap, and a cap as large as the buffer, change no byte.

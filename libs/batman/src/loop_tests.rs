@@ -294,6 +294,20 @@ fn a_packet_older_than_the_newest_ogm_does_not_condemn_the_path() {
     assert_eq!(again, Some(mac(3)));
 }
 
+/// A neighbour this node sends no data to is no way out of a loop: nothing
+/// would reach it, and the looping path may be good again with its next OGM.
+#[test]
+fn a_neighbour_that_gets_no_data_does_not_win_over_a_looping_path() {
+    let mut engine = relay(&[(2, 200), (3, 100)]);
+    engine.set_require_proof(true);
+    engine.note_proven(NOW, mac(2), 0);
+    engine.note_proven(NOW, mac(3), 1);
+    engine.set_sends_data(1, false);
+    assert_eq!(relayed_to(&mut engine, SOURCE, 40, b"a"), Some(mac(2)));
+    assert_eq!(relayed_to(&mut engine, RETURNS, 37, b"a"), None);
+    assert_eq!(engine.next_hop(NOW, mac(DEST)), Some(mac(2)));
+}
+
 /// The log is a fixed size: an older packet is forgotten, and goes on as it
 /// did before there was one.
 #[test]

@@ -5,10 +5,11 @@ status: in-progress
 type: feature
 priority: low
 tags:
-    - 'area::ml'
-    - 'effort::L'
+    - area::ml
+    - effort::L
+    - agent::ml
 created_at: 2026-09-28T04:39:34Z
-updated_at: 2026-12-22T19:20:00Z
+updated_at: 2026-12-28T03:35:56Z
 ---
 
 > Imported from GitLab wf-8, opened 2026-08-06.
@@ -72,3 +73,7 @@ Still open here:
 - the counts it reads cannot be asked of a node yet (wf-cnt2, design 46);
 - a wormhole, Sybil identities and OGM flooding, which it does not look at;
 - an insider that turns its dropping on and off, and colluding insiders.
+
+## Jamming (the rest of roadmap 2.3)
+
+The roadmap's detector was for a misbehaving *or jammed* neighbour. `sim/scenarios/jam_detect_sweep.py` (#299) measured the jammed half: a radio beside a jammer can tell from its own neighbour timestamps, with almost no false alarms. What a simple rule misses is a radio that is only partly drowned. Raising an alarm in the router for either is a design doc first.
