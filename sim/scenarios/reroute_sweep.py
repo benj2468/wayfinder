@@ -79,8 +79,7 @@ Many flows are `unhealthy`: 9-15 of 39 deliver under 90% before anything
 fails (12-13 with adverts alone), although the picked route's weakest
 noiseless link is about 0.95 or better on 37 of them (seed 28: 0.92; seed 1:
 0.49 to 0.69). Noiseless is the catch: the channel's per-frame noise takes a link
-at 0.96 down to about 0.8 at its worst (`frame_delivery`), and on 66 of the 186
-unhealthy flows no route on the field delivers 90%. Each run traces every
+at 0.96 down to about 0.8 at its worst (`frame_delivery`). Each run traces every
 packet (`Flow.fate`) and charges each one lost in that window to one of
 `LOSS_CAUSES` (`Failure.lost_before`). With adverts alone, the 160-192 packets
 lost went: 100-119 to fading on strong links, 55-77 on marginal links (under
@@ -97,14 +96,14 @@ the best route around the victim would have delivered in that time
 (`Failure.attainable`). **On 86 of the 147, no route delivers 90%**
 (59% [37%, 78%]), so no route choice could be expected to hold
 them. Over all 147 the best route delivers 6 points more than the flow got
-[5, 7].
+[5, 7]. The pricing is checked against the packets counted: the routes the
+flows really used, priced the same way (`Failure.used`), come to 81.2% where
+80.8% was delivered on the 147, and 95.4% where 95.7% was on the 286 that held.
 
 An earlier version judged the field by its best detour's weakest noiseless
 link, called 0.95 strong, and so blamed route selection for about half of these
-reroutes. It left out both the noise and the loss each extra hop adds. Traced
-through the originator tables with adverts alone (wf-w0xy), the source is not
-stuck on a bad path: when it held one worth 5 points more, that path's TQ was
-no higher 93% of the time, and the spell lasted 2 s at the median.
+reroutes. It left out both the noise and the loss each extra hop adds. Why the
+router falls short of the best route is not settled here (wf-tq5p).
 
 The keep-alive headline is `HEADLINE_KEEPALIVE_MS`, named before the sweep
 ran, never the setting that happened to win. One run of the sweep (15-20
@@ -171,6 +170,8 @@ HEALTHY_DELIVERY = 0.9
 HEALTH_WINDOW_S = 10.0
 ATTAINABLE_STEP_S = 5.0
 """How often `attainable_delivery` looks at where the radios are."""
+ROUTE_STEP_MS = 500
+"""How often the flow's live route is read after the failure."""
 
 KEEPALIVE_MS: tuple[int | None, ...] = (None, 1000, 500, 250)
 """The detection settings swept: routing adverts alone, then adverts plus a
@@ -282,6 +283,19 @@ def frame_delivery(draw: FieldDraw, a: str, b: str, t_s: float) -> float:
     )
 
 
+def route_delivery(
+    draw: FieldDraw, path: Sequence[str] | None, t_s: float, *, dead: str
+) -> float:
+    """What the route `path` would deliver at `t_s`, priced as
+    `attainable_delivery` prices the best one. `0.0` for a broken or looping
+    route (`None`) and for one through the `dead` radio."""
+    if path is None or dead in path:
+        return 0.0
+    return math.prod(
+        frame_delivery(draw, a, b, t_s) for a, b in itertools.pairwise(path)
+    )
+
+
 def best_route_delivery(
     names: Sequence[str], delivers: Callable[[str, str], float], src: str, dst: str
 ) -> float:
@@ -375,6 +389,10 @@ class Failure:
     """What the best route around `victim` would have delivered over the window
     `held_after` covers (`attainable_delivery`): under `HEALTHY_DELIVERY`, no
     route could be expected to hold. `None` unless the outcome is `rerouted`."""
+    used: float | None
+    """What the routes the flow used over that window would deliver, priced
+    the same way (`route_delivery`, every `ROUTE_STEP_MS`). It should come out
+    at `held_after`, which checks the pricing. `None` when `attainable` is."""
 
 
 def classify(
@@ -453,7 +471,8 @@ def run_failure(
     if victim is not None:
         alternative = draw.reaches(pick.src, pick.dst, FAIL_AT_S, without={victim})
         sim.fail_node(victim, at_s=FAIL_AT_S)
-    sim.run(until_s=END_S)
+    sim.record("route", lambda s: s.route_path(pick.src, pick.dst))
+    routes = sim.run(until_s=END_S, sample_interval_ms=ROUTE_STEP_MS)
     restored_s = (
         flow.restored_after(FAIL_AT_S, window_s=RESTORE_WINDOW_S)
         if victim is not None
@@ -462,6 +481,7 @@ def run_failure(
     outcome = classify(path, alternative, delivered_before or 0.0, restored_s)
     held_after = None
     attainable = None
+    used = None
     lost_after = dict.fromkeys(LOSS_CAUSES, 0)
     if outcome == "rerouted" and restored_s is not None and victim is not None:
         held_from = FAIL_AT_S + restored_s + RESTORE_WINDOW_S
@@ -469,6 +489,11 @@ def run_failure(
         lost_after = loss_causes(flow, draw, held_from, END_S, dead={victim})
         attainable = attainable_delivery(
             draw, pick.src, pick.dst, held_from, without={victim}
+        )
+        used = statistics.fmean(
+            route_delivery(draw, route, t_s, dead=victim)
+            for t_s, route in zip(routes.times_s, routes.column("route"))
+            if t_s >= held_from
         )
     return Failure(
         seed=draw.seed,
@@ -486,6 +511,7 @@ def run_failure(
         lost_before=lost_before,
         lost_after=lost_after,
         attainable=attainable,
+        used=used,
     )
 
 
@@ -510,12 +536,7 @@ class Setting:
     def held(self) -> int:
         """Reroutes whose delivery afterwards stayed at `HEALTHY_DELIVERY`
         or better (`Failure.held_after`)."""
-        return sum(
-            f.outcome == "rerouted"
-            and f.held_after is not None
-            and f.held_after >= HEALTHY_DELIVERY
-            for f in self.failures
-        )
+        return len(self.held_failures)
 
     @property
     def lost_before(self) -> dict[str, int]:
@@ -524,6 +545,15 @@ class Setting:
         return {
             c: sum(f.lost_before.get(c, 0) for f in self.failures) for c in LOSS_CAUSES
         }
+
+    @property
+    def held_failures(self) -> list[Failure]:
+        """The reroutes that went on to deliver `HEALTHY_DELIVERY`."""
+        return [
+            f
+            for f in self.failures
+            if f.outcome == "rerouted" and (f.held_after or 0.0) >= HEALTHY_DELIVERY
+        ]
 
     @property
     def unheld_failures(self) -> list[Failure]:
@@ -776,6 +806,19 @@ def print_summary(failures: Sequence[Failure], skipped: Sequence[int]) -> None:
             f" {_mean(f.held_after for f in st.unheld_failures):>10}"
             f" {_mean(f.attainable for f in st.unheld_failures):>11}  "
             + "  ".join(f"{lost[c]:>{len(c)}}" for c in LOSS_CAUSES)
+        )
+    print(
+        "  a check on 'best route': the routes the flows used, priced the same way,"
+        " beside the packets counted"
+    )
+    print("  detection              not held: delivered  used  held: delivered  used")
+    for st in settings:
+        print(
+            f"  {_label(st.keepalive_ms):<22}"
+            f" {_mean(f.held_after for f in st.unheld_failures):>19}"
+            f" {_mean(f.used for f in st.unheld_failures):>5}"
+            f" {_mean(f.held_after for f in st.held_failures):>16}"
+            f" {_mean(f.used for f in st.held_failures):>5}"
         )
 
 

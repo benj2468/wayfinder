@@ -18,11 +18,11 @@ updated_at: 2026-12-28T15:34:17Z
 
 ## Summary of Changes
 
-Traced, and **it is not a routing bug**. Most of these reroutes could not have held whatever route was chosen. The sweep's test for "a strong detour existed" was wrong, and it now asks a better question.
+Traced, and **path selection is not what loses these packets**. Most of these reroutes could not have held whatever route was chosen. The sweep's test for "a strong detour existed" was wrong, and it now asks a better question.
 
 **The yardstick.** `best_detour` took the weakest *noiseless* link of the widest path and called 0.95 strong. That leaves out the channel's per-frame noise, which takes such a link down to as little as 0.8, and the loss each extra hop adds. `attainable_delivery` in `sim/scenarios/reroute_sweep.py` replaces it: what the best route around the dead relay would deliver over the same window, noise included. `run_failure` calls it for every reroute, and the printed table and the showcase text use it.
 
-**Is the new one right?** Priced the same way, the routes the flows really took should deliver 82.3% on the reroutes that did not hold with adverts alone; the packets counted gave 81.9%. On those that held: 95.1% and 95.6%.
+**Is the new one right?** The sweep now prices the routes the flows really used the same way (`Failure.used`) and prints them beside the packets counted. Over all four settings they come to 81.2% on the 147 reroutes that did not hold, where 80.8% was delivered, and to 95.4% on the 286 that held, where 95.7% was.
 
 **Result** (seeds 0-39, `--mac-offset` 0, 1000, 5000 and 9000, `main` at 91a4a946):
 
@@ -40,6 +40,6 @@ Of the 46 that the old test blamed on a marginal link with a strong detour avail
 
 - With perfect knowledge of the links and its own hop penalty, the router would have delivered 87.1% on the 30 that did not hold, against 82.3%. On the 73 that held, 96.8% against 95.1%. The penalty itself costs 1 to 2 points against the best route, which is often 4 to 5 hops.
 - When the source held a path worth at least 5 points more than the one it used, that path's TQ was no higher in 764 of 822 samples. So selection follows its table, and the TQ is what is off.
-- Those spells last 2 s at the median (131 of them), and 7% of the time in them is in spells over 20 s. That fits a noisy estimate, not a route stuck on a bad link. What makes the estimate noisy was not traced.
+- Those spells last 2 s at the median (131 of them), and 7% of the time in them is in spells over 20 s. That fits a noisy estimate, not a route stuck on a bad link. What makes the estimate noisy was not traced: wf-tq5p is filed for it, with these numbers.
 
 **Older conclusions that used "a strong detour existed":** the comments on wf-227 and wf-223 (30 of 39 unheld reroutes) and wf-r3sw's docstring figures. They were measured on older routers and not re-run. Design 41, which fixed wf-227, counts packets lost on marginal links and delivery, not detours, so it stands.
