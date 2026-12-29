@@ -4396,9 +4396,12 @@ def attack_outsider_from_range_spends_airtime(
     every seed of `OUTSIDER_SEEDS`; the table reports each point's worst seed.
 
     Each minute is judged against the same minute of the same seed with no
-    flood. The members can lose their own frames to lockstep
-    (`QuietMinuteLost`) after a good quiet minute: seed 19 delivers 83% and
-    then 70% with nobody attacking, and that is not the outsider's doing.
+    flood, because the members can lose frames after a good quiet minute with
+    nobody attacking. Seed 19 delivers 83% and then 70%. All 5 frames lost in
+    the first of those minutes were overlapped by `hq`'s own transmission
+    (`QuietMinuteLost`), but only 4 of the 9 lost in the second: `field` never
+    sent the other 5, because it had missed three of `hq`'s adverts in a row
+    and its route to `hq` had aged out (wf-cr8r).
     """
     seeds = tuple(seeds)
     sweep = _outsider_sweep(seeds)

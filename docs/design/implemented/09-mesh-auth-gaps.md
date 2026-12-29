@@ -1771,20 +1771,29 @@ tick, `hq` keys up inside `field`'s data frame and, half duplex with no
 listen-before-talk, never hears it. A real pair of radios drifts out of that
 alignment; the simulator's clocks do not (design 50). A seed is skipped only
 when every lost quiet-minute frame was overlapped by `hq`'s own transmission,
-and a case refuses a verdict if fewer than half its seeds measure. The same
-losses can start after a good quiet minute, as on seed 19 (83% and 70% in the
-next two, with no flood), so the airtime case judges each minute against the
-same seed run with no flood.
+and a case refuses a verdict if fewer than half its seeds measure.
+
+Losses can also start after a good quiet minute with nobody attacking, so the
+airtime case judges each minute against the same seed run with no flood. Seed 19
+delivers 83% and then 70% in its next two minutes. `hq`'s own transmission
+overlapped all 5 frames lost in the first. In the second it overlapped 4 of 9;
+`field` never sent the other 5, because it had no route. The same alignment
+makes `field` miss `hq`'s adverts, since it is sending data when they arrive.
+It missed three in a row, and the route aged out 182 s after the last one it
+heard (wf-cr8r).
 
 Until wf-94t4 all 20 seeds ran the members on one advert schedule: it follows
 from their keys, and the mesh root was fixed. Each seed now draws its own root.
 No verdict moved. On seeds 20 to 219 as well, no forged originator was learned
 and no transmission bound was exceeded. The airtime case does not hold on every
 seed that far out. Of the 95 seeds among 0 to 99 that measure, two (24 and 89)
-read `GAP`: `field`'s route ages out 26 to 32 s after the flood stops, so that
+read `GAP`: `field`'s route ages out 36 to 42 s after the flood stops, so that
 minute delivers 67% and 53% against 90% and 93% with no flood. A flood from 1500 m
-that costs nothing while it runs is enough. It was the same before design 36's
-delivery check (#596), and why is not traced (wf-cr8r). On seeds 21 and 51 the
+that costs no data while it runs is enough. It is seed 19's loss with one advert
+taken by the flood: `field` had already missed the two adverts before it, and
+the members' own data cost it the one after, so the one it missed during the
+flood was the only one left to renew the route. It was the same before design
+36's delivery check (#596). On seeds 21 and 51 the
 mesh does not deliver in the quiet minute, for reasons other than lockstep, and
 the case raises.
 
