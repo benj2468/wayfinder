@@ -527,6 +527,30 @@ def test_an_outsider_sweep_refuses_a_verdict_most_seeds_skipped(monkeypatch, att
         red_team._outsider_sweep.cache_clear()
 
 
+@pytest.mark.parametrize("minute", ["under_fire", "after"])
+def test_the_airtime_case_reads_gap_when_one_flooded_run_delivers_less(
+    monkeypatch, minute
+):
+    """The case judges a flooded minute as a share of the same minute with no
+    flood. That must still fail on a real cost, so cut one run to 85% of what
+    it delivered: an outsider out of range, where nothing may be lost."""
+    real_run = red_team._outsider_run
+
+    def one_run_delivers_less(distance_m, rate_hz, *, seed=0, **kwargs):
+        run = real_run(distance_m, rate_hz, seed=seed, **kwargs)
+        if (seed, distance_m, rate_hz) != (3, 5000.0, 5.0):
+            return run
+        return dataclasses.replace(run, **{minute: 0.85 * getattr(run, minute)})
+
+    monkeypatch.setattr(red_team, "_outsider_run", one_run_delivers_less)
+    red_team._outsider_sweep.cache_clear()
+    try:
+        finding = red_team.attack_outsider_from_range_spends_airtime(seeds=[3])
+    finally:
+        red_team._outsider_sweep.cache_clear()
+    assert finding.verdict == red_team.GAP, finding.detail
+
+
 @pytest.mark.parametrize("seed", [6, 16])
 def test_a_skipped_seed_lost_its_quiet_minute_to_lockstep(seed):
     """Seeds 6 and 16 skip: their quiet minute delivers about 80%, in
