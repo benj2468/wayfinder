@@ -7026,6 +7026,64 @@ mod tests {
         );
     }
 
+    /// A wormhole can repeat genuine bytes as often as it likes, and a relay
+    /// heard on two links brings each number twice. Neither shortens the wait.
+    #[test]
+    fn repeated_copies_of_a_number_count_once() {
+        let copies: [fn(u32) -> Vec<u8>; 2] = [
+            |seqno| ogm_via(4, 2, seqno, 255),
+            |seqno| ogm_after(4, 5, seqno, 0, 2),
+        ];
+        for copy in copies {
+            let mut engine = engine_refusing_2_for_3();
+            for seqno in 2..10 {
+                for _ in 0..5 {
+                    assert_eq!(reflood_claim(&mut engine, 0, &copy(seqno)), None);
+                }
+                assert_eq!(
+                    reflood_claim(&mut engine, 0, &ogm_via(4, 3, seqno, 200)),
+                    Some((Some(mac(3)), 190))
+                );
+            }
+            // Three numbers still end it, however often each came.
+            for seqno in 10..13 {
+                for _ in 0..5 {
+                    assert_eq!(reflood_claim(&mut engine, 0, &copy(seqno)), None);
+                }
+            }
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &copy(13)),
+                Some((Some(mac(3)), 0))
+            );
+        }
+    }
+
+    /// The same where other neighbours hold the four path slots, so the
+    /// record has no path that shows the refused one brought the number.
+    #[test]
+    fn repeated_copies_count_once_from_a_neighbour_without_a_path() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, now);
+        for via in [2, 3, 5, 6, 7] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        engine.note_refused(now, mac(2), true);
+        for via in [3, 5, 6, 7] {
+            feed(&mut engine, 0, &ogm_via(4, via, 1, 200));
+        }
+        let via = engine.next_hop(now, mac(4)).unwrap();
+        for _ in 0..5 {
+            assert_eq!(reflood_claim(&mut engine, 0, &ogm_via(4, 2, 2, 100)), None);
+        }
+        let record = engine.originator_table.get(&mac(4)).unwrap();
+        assert!(record.paths.iter().all(|p| p.neighbor_ident != mac(2)));
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_via(4, via.0[5], 2, 200)),
+            Some((Some(via), 190))
+        );
+    }
+
     /// An originator with four radios numbers them from one counter, so a node
     /// that hears one of them sees every fourth number. The three between were
     /// never held back, and must not use up the wait. This is why `withheld` is
