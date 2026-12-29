@@ -29,3 +29,11 @@ Without the one-way link neither loops. A link with `tx_data` off should do the 
 
 - The count of withheld numbers starts again on every number from an unproven neighbour, so a given-up route's TQ 0 never went out in the six numbers tried.
 - `path_late` ignores a refused neighbour's numbers but not those of a neighbour that gets no data. An honest path two numbers behind such a neighbour lost to the refused one. It lasts at most until that neighbour's proof lapses, three intervals.
+
+**Fixed in #643**, except the last item above:
+
+- A number is passed on only when a neighbour that can carry data brings it (`OriginatorRecord::unflooded`). In the scene of the table, with 20 seeds and one outage each, `main` at dbdfcd23 loops for 13 s on average and 46 s at worst. #643 does not loop.
+- A withheld number is counted once, whoever brought it first (`BatmanEngine::withhold`).
+- A number heard one way no longer frees a refused next hop from its rule in `select_path`.
+
+**Left:** `path_late` still counts the numbers of a neighbour that gets no data.

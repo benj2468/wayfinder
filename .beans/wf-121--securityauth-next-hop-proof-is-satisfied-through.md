@@ -78,8 +78,8 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
   - Five red-team cases are HELD: one repeated member, many, a tunnel that
     withholds other nodes' adverts, one heard by two members (4, 8 and 16 hops),
     and one that overhears two members (4 and 6 hops). One beside honest links
-    that lose a fifth of their frames is caught too, but keeps the route for
-    longer than the case allows on 2 of seeds 0-9 (GAP, wf-7acx).
+    that lose a fifth of their frames is HELD too, but keeps the route for
+    longer than the case allows on 1 of 60 seeds (wf-7acx).
 
 ## Still open
 

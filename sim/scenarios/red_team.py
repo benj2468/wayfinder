@@ -3758,8 +3758,8 @@ def attack_wormhole_beside_lossy_links(seed: int = 0) -> Finding:
     Measured against the same mesh with a tunnel that carries nothing, since
     four such links deliver only about 40% by themselves.
 
-    Judged over ten seeds, because one says little here. In about one run of ten
-    the tunnel gets more than the limit. An honest advert that was lost leaves
+    Judged over ten seeds, because one says little here. In one run of 60
+    (seed 40) the tunnel gets more than the limit. An honest advert that was lost leaves
     `field` no offer of the newest number, and it leaves a refused neighbour only
     for one, or honest nodes that share a relay loop their data (design 36 §11.3,
     wf-7acx).

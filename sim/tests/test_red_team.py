@@ -110,7 +110,7 @@ BASELINE = {
     "attack_wormhole_greyhole": red_team.BY_DESIGN,
     "attack_wormhole_heard_by_two_members": red_team.HELD,
     "attack_wormhole_overhears_two_members": red_team.HELD,
-    "attack_wormhole_beside_lossy_links": red_team.GAP,  # wf-7acx
+    "attack_wormhole_beside_lossy_links": red_team.HELD,  # wf-7acx, 1 run in 60
     "attack_wormhole_forges_a_route_given_up": red_team.GAP,  # wf-rjwp
     "attack_wormhole_beside_a_medium_path": red_team.GAP,  # wf-rjwp
     "attack_wormhole_joins_the_honest_way_twice": red_team.GAP,  # wf-rjwp

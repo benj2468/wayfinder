@@ -21,23 +21,23 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 69 attacks and reports **58 held, 5 by
-design, 6 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
+**Where the red team stands.** It runs 69 attacks and reports **59 held, 5 by
+design, 5 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
 gap, measured as a blackhole, and design 36 holds it except where the honest way
 reads TQ 0 after few hops: because one of its links is poor, because the
 outsider forges an advert that says so, or because both her radios hear relays of
-a longer way and those tell each other so. Those are three of the six, and need a
-mark on the wire (wf-rjwp, design 36 §11.2). A fourth is the same wormhole beside
-honest links that lose a fifth of their frames: it is caught, but in about one run
-of ten it keeps the route for longer than the case allows (wf-7acx). An outsider
+a longer way and those tell each other so. Those are three of the five, and need a
+mark on the wire (wf-rjwp, design 36 §11.2). The same wormhole beside
+honest links that lose a fifth of their frames is held on the ten seeds judged, but
+in one run of 60 it keeps the route for longer than the case allows (wf-7acx). An outsider
 naming a fresh originator in every lazy-distribution OGM was the second, and
 design 39 holds it (#197, §8.13). An outsider
 jamming one member through a revocation's flood was four more, one for each
 kind of jammer, and design 68 holds them (#296, §8.14). On LoRa they are held but
 slow: 8.5% of victims still lack the revocation 125 s after the jam, and the
-slowest seen learned it after 1,308 s (wf-rwt8, filed in #618). The fifth gap is now a
+slowest seen learned it after 1,308 s (wf-rwt8, filed in #618). The fourth gap is now a
 captured member that relays adverts and drops data (§8.15), which no
-control-plane check can see. The sixth is the same captured member holding
+control-plane check can see. The fifth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
 passes it too, and nothing in the mesh measures latency. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
