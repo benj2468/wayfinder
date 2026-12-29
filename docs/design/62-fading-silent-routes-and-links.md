@@ -176,8 +176,11 @@ length and the first 96 bytes after the TTL, the TTL, the neighbour the packet
 went to, and when. A packet that arrives again with a TTL at least three lower went round a
 loop, since a relay never hands one back and so no loop has two nodes. Then:
 
-1. The path it was sent along ranks below every other path to that destination,
-   until the next OGM on it. Its last offer has been shown to be wrong. If an OGM
+1. The path it was sent along ranks below every other live path to that destination,
+   until the next OGM on it. The exception is where one of them is through a
+   neighbour refused for swallowing data (design 36): then this path ranks as if
+   nothing had come back, or such a neighbour could win the route back by faking a
+   loop. Its last offer has been shown to be wrong. If an OGM
    has come on it since the packet left, the packet says nothing about that offer:
    the path is left alone and the packet goes on as if it were new.
 2. The packet goes out by the best other path, once. If it comes back a second
@@ -216,7 +219,8 @@ next copy is an ordinary packet again.
 
 **What a false return can do.** Payloads are not encrypted, so any node in range can
 record a unicast and send it to the relay again with a TTL three lower. If the
-relay believes it, its best path to that destination ranks last until the next OGM,
+relay believes it, its best path to that destination ranks last until the next OGM, unless a neighbour
+refused under design 36 offers one too,
 and a re-flood it is still holding for that path is not sent. Two frames per OGM
 interval hold the path down. The sender needs no traffic to that destination
 itself, and what it does applies to everyone's packets through that relay and to

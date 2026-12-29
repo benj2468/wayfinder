@@ -309,6 +309,21 @@ fn a_neighbour_that_gets_no_data_does_not_win_over_a_looping_path() {
     assert_eq!(engine.next_hop(NOW, mac(DEST)), Some(mac(2)));
 }
 
+/// A late path is a way out of a loop. The one that went round is known to be
+/// wrong, and the late one is only old.
+#[test]
+fn a_late_path_wins_over_a_looping_one() {
+    let mut engine = relay(&[(2, 200), (3, 100)]);
+    let after = NOW + Duration::from_secs(3);
+    let record = engine.originator_table.get_mut(&mac(DEST)).unwrap();
+    record.last_seqno = SEQNO + 3;
+    record.paths[0].last_seqno = SEQNO + 3;
+    record.paths[0].last_heard = Millis::from_duration(after);
+    let mut pass = |from, ttl| relayed_to_at(after, &mut engine, from, ttl, b"a");
+    assert_eq!(pass(SOURCE, 40), Some(mac(2)));
+    assert_eq!(pass(RETURNS, 37), Some(mac(3)));
+}
+
 /// A member that swallows data can make the honest path look like a loop. That
 /// must not win it the route back once it is refused (design 36 §11.1).
 #[test]

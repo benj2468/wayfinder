@@ -148,7 +148,8 @@ two lost OGMs take while the sender is still backing off, whichever is longer.
 
 **A unicast that comes back ends the loop** (`relay_log.rs`, design 62 §3.3).
 The relay ranks the path it used last until that path's next OGM, by zeroing its
-TQ and TTL together, and sends the packet by another path once.
+TQ and TTL together, and sends the packet by another path once. It never gives way
+to a refused neighbour like that, or a member could fake a loop to win a route back.
 
 **Relays never send a packet back** (`relay_next_hop`): unicast, probes,
 credential packets and multicast skip the neighbour that handed the packet over,

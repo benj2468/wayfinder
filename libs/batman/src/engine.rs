@@ -349,14 +349,15 @@ impl<
     /// may lead back through this node. That would be a loop, and with every
     /// offer in it at TQ 0 nothing would end it.
     ///
-    /// A path a packet has [come back](Self::looped) by stays before a refused
-    /// one. A member can make an honest path look like that (design 62 §3.3), and
-    /// one that swallows data would win the route back with it.
+    /// A path a packet has [come back](Self::looped) by goes behind every path
+    /// that is alive, late ones included, unless one of `others` is refused. Then
+    /// it stays in good order: a member can make an honest path look like a loop
+    /// (design 62 §3.3), and one that swallows data would win the route back.
     fn rank<'a>(
         &self,
         now: core::time::Duration,
         path: &NeighborStats,
-        others: impl Iterator<Item = &'a NeighborStats>,
+        others: impl Iterator<Item = &'a NeighborStats> + Clone,
         seed_ms: u32,
     ) -> (bool, u8, bool, bool, bool, u8, u8) {
         let now_ms = Millis::from_duration(now);
@@ -364,17 +365,22 @@ impl<
             || (!self.sends_no_data_to(path.neighbor_ident)
                 && !Self::path_silent(now_ms, path, seed_ms));
         let alive = !self.keepalive_missed(now, path.neighbor_ident);
+        let straight = !Self::looped(path);
+        let no_loop = straight || others.clone().any(|p| self.refused(p.neighbor_ident));
         let on_time = !self.path_late(now_ms, path, others, seed_ms);
         let tier = if self.refused(path.neighbor_ident) {
             u8::from(alive)
-        } else if alive && on_time && !Self::offered_as_last_resort(path.last_tq, path.last_ttl) {
+        } else if alive
+            && no_loop
+            && on_time
+            && !Self::offered_as_last_resort(path.last_tq, path.last_ttl)
+        {
             2
         } else {
             0
         };
         let tq = self.effective_tq(now, path);
         let ttl = if tq == 0 { path.last_ttl } else { 0 };
-        let straight = !Self::looped(path);
         (gets_data, tier, alive, straight, on_time, tq, ttl)
     }
 
