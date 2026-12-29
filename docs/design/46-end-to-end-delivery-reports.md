@@ -816,10 +816,10 @@ not rediscovered:
 seeds 0-19 on two OGM schedules, signed fields). Ranking by TQ times the ratio
 costs honest fields about 1.6 points of delivery. Applying the ratio only to a
 hop the §5 alarm would name costs them nothing measurable: with the four busiest
-relays dropping data, a prototype router delivers 46% instead of 35%. The
-report-path dropper above, which drops reports and carries data, is not measured
-yet, nor are the reroute and mobility sweeps and the loop share. wf-6u6g carries
-the numbers and asks for the proposal.
+relays dropping data, a prototype router delivers 46% instead of 35%. wf-6u6g
+carries the numbers. **The proposal is design 71**, which measures the
+report-path dropper, relay failure, mobility and loops, and needs neither the
+factor nor the map above.
 
 ### 3.7 Who handles which packet type
 
