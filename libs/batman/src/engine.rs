@@ -6855,6 +6855,31 @@ mod tests {
         assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)), "a new number");
     }
 
+    /// The same when a neighbour this node cannot use hears each number before
+    /// the refused one brings it. That number brings no route, so the refused
+    /// next hop is still as current as any.
+    #[test]
+    fn a_number_heard_one_way_does_not_free_a_refused_next_hop() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        for via in [2, 3] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        feed(&mut engine, 0, &ogm_via(4, 2, 1, 200));
+        engine.note_reflooded(now, &ogm_via(4, 1, 1, 190)[14..]);
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 190));
+        engine.note_refused(now, mac(2), true);
+
+        feed(&mut engine, 0, &ogm_via(4, 6, 2, 255));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)), "a poorer offer");
+        feed(&mut engine, 0, &ogm_via(4, 2, 2, 200));
+        feed(&mut engine, 0, &ogm_via(4, 6, 3, 255));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)), "an old offer");
+
+        feed(&mut engine, 0, &ogm_via(4, 3, 3, 190));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)), "a new number");
+    }
+
     /// An engine that uses neighbour 3's route to originator 4, and refuses
     /// neighbour 2. The number both last brought is 1.
     fn engine_refusing_2_for_3() -> BatmanEngine<4> {
