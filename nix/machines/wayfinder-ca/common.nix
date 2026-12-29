@@ -199,7 +199,9 @@ in
     # instance before trusting this.
     openFirewall = [ "ens3" ];
 
-    config = {
+    # Named `wayfinder` because the name is also the state directory, and the
+    # mesh root seed is in /var/lib/wayfinder (see `secretsDir`).
+    nodes.wayfinder.config = {
       # No `local_egress`: see the header. `wayfinder-tap` runs a `NullEgress`
       # for the local device in this posture — the node routes, it just has no
       # host traffic of its own to bridge.

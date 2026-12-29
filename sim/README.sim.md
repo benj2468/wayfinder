@@ -107,9 +107,9 @@ uses all three to kill the relay a flow is crossing on each of 40 fields and
 time the reroute, comparing keep-alive settings on the fields measured under
 every one. It charges every packet lost before the failure, and after each
 reroute's first clean 2 s, to a cause (a loop, a marginal or a strong link,
-the dead relay), and records the best noiseless detour around the victim, so
-a reroute that does not hold says whether the field or the route was to
-blame. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
+the dead relay), and works out what the best route around the victim would
+have delivered, so a reroute that does not hold says whether the field or the
+route was to blame. On 86 of 147 it was the field: no route delivers 90%. `sim/scenarios/jammer_sweep.py` streams every radio of 20 static
 fields to one gateway and tries a jammer beside the gateway, beside the
 relay the most gateway-bound paths cross (`relay_load(towards=...)`), at stand-off distances from the gateway and on
 a grid, to find the worst placement and how far from the gateway it still
@@ -752,7 +752,9 @@ packet a second time: nothing on the mesh removes duplicates of directed data
 
 `sim/scenarios/delivery_rank_shadow.py` asks what routing by delivery reports
 (design 46) would do about it, on the real router without changing it: which next
-hop each source would pick, and what the route from there would deliver.
+hop each source would pick, and what the route from there would deliver. It also
+runs `ReportDropper`, an insider that drops the reports of flows it does not
+carry, so that honest next hops look bad and it looks good.
 
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps
@@ -778,8 +780,9 @@ intruder as admitted.
 
 `Simulation.wormhole(a, b)` models two colluding keyless radios that repeat
 each other's frames verbatim (`wayfinder_sim.wormhole`); pass
-`passes=control_only` for one that swallows the data it attracts. The battery's
-wormhole case is a **GAP**.
+`passes=control_only` for one that swallows the data it attracts. The battery
+holds most wormholes that swallow data (design 36). One that carries part of the
+data is BY DESIGN, and three cases are still a **GAP** (wf-rjwp).
 
 ### Reports
 

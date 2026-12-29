@@ -745,6 +745,19 @@ pub struct KeepAliveStats {
     pub interval_estimate_ms: u32,
 }
 
+/// A neighbor's answer to its last next-hop challenge that earned a proof.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Proof {
+    /// When the answer was credited.
+    pub(crate) at: Millis,
+    /// The interface the neighbor last answered on. One byte, so that a node's
+    /// table of these stays the size it was; [`MAX_INTERFACES`] is 8.
+    pub(crate) iface: u8,
+    /// The neighbor is being refused for not delivering, so this proof is a
+    /// last resort ([`BatmanEngine::note_refused`]).
+    pub(crate) refused: bool,
+}
+
 /// Track metrics for a specific path to an originator via a specific immediate neighbor
 #[derive(Debug, Clone)]
 pub struct NeighborStats {
@@ -755,8 +768,9 @@ pub struct NeighborStats {
     pub last_tq: u8,
     /// Hops the OGM that set [`last_tq`](Self::last_tq) had left when it
     /// arrived, so the higher it is, the shorter the path. Selection reads it
-    /// only between paths that rank at TQ 0 (design 66). Relays rewrite it, so
-    /// no signature covers it.
+    /// only for paths at TQ 0: to rank them (design 66), and to tell one that is
+    /// long from one a node on the way has given up on (design 36). Relays
+    /// rewrite it, so no signature covers it.
     pub last_ttl: u8,
     /// Sequence number of the most recent OGM accepted on this path, used to
     /// reject stale/duplicate OGMs arriving out of order.
@@ -841,7 +855,8 @@ pub struct OriginatorRecord {
     pub advertised_ttl: u8,
     /// How many of the newest sequence numbers, counting back from
     /// [`last_seqno`](Self::last_seqno), are still to be re-flooded because no
-    /// neighbour this node can send data to has brought them. Stops counting at
+    /// neighbour this node can send data to has brought them, or only a copy
+    /// that is [waiting for a better one](Self::withheld). Stops counting at
     /// [`MAX_UNFLOODED`]: an older copy is not believed anyway.
     ///
     /// Each goes out at most once, and in order. A flag for the newest would
@@ -849,6 +864,17 @@ pub struct OriginatorRecord {
     /// a number heard from an unusable neighbour can overtake the relayed one
     /// before it every round.
     pub unflooded: u8,
+    /// How many of the [`unflooded`](Self::unflooded) numbers were held back
+    /// although a neighbour that carries data brought them, because it is
+    /// refused or gave its route up and a better route was in use. At most
+    /// [`SINK_AFTER_OGMS`]: the next goes out at TQ 0. Back to 0 once a number
+    /// is re-flooded.
+    ///
+    /// Not the same count as `unflooded`, which also takes in numbers no such
+    /// neighbour brought: those that were lost, those that went out on the
+    /// originator's other radios, and those heard one way. An originator with
+    /// four radios would use up the wait with every number heard.
+    pub withheld: u8,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.
@@ -901,6 +927,17 @@ impl OriginatorRecord {
     /// wait is over.
     pub(crate) fn reflooded_seqno(&self) -> u32 {
         self.last_seqno.wrapping_sub(u32::from(self.unflooded))
+    }
+
+    /// Note that `seqno`, which must be [owed](Self::owes_reflood), is being
+    /// passed on. What was offered for an older number no longer binds
+    /// selection.
+    pub(crate) fn pass_on(&mut self, seqno: u32) {
+        // Below `MAX_UNFLOODED`, since it is owed.
+        self.unflooded = self.last_seqno.wrapping_sub(seqno) as u8;
+        self.withheld = 0;
+        self.advertised_tq = None;
+        self.advertised_ttl = 0;
     }
 
     /// Whether a copy of `seqno` is one to re-flood if a usable neighbour
@@ -1057,7 +1094,7 @@ pub struct BatmanEngine<
     /// unforgeable, but the interface is whichever link delivered the answer
     /// first, which a wormhole relaying the genuine answer can be (see
     /// "Residual: wormhole" in `docs/design/implemented/09-mesh-auth-gaps.md`).
-    pub(crate) proven: FnvIndexMap<Mac, (Millis, usize), MAX_ORIGINATORS>,
+    pub(crate) proven: FnvIndexMap<Mac, Proof, MAX_ORIGINATORS>,
     /// When each neighbor was last *challenged*, and how many attempts have
     /// gone unanswered since it last proved itself — so a candidate is
     /// re-probed on a bounded cadence rather than on every driver tick.

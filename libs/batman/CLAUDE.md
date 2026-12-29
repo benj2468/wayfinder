@@ -108,11 +108,19 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    highest effective TQ, then, only where that is 0, the highest TTL its OGM
    arrived with, which is the shortest path
    (`docs/design/implemented/66-long-paths-by-hop-count.md`), a tie keeping the
-   next hop in use. Once this node has re-flooded a seqno, and until it re-floods a newer one
+   next hop in use. A neighbour the
+   router refuses for not delivering (`note_refused`, design 36) goes behind
+   every route in good order, but before one that is late or that another node
+   offers as a last resort (TQ 0 after too few hops to explain it): taking one
+   of those can close a loop. Its own numbers make another path late only if
+   that path's neighbour has gone quiet. Once this node has re-flooded a seqno,
+   and until it re-floods a newer one
    (`note_reflooded`, called by the router when the frame leaves), it only
    moves to a neighbour that offered more for that seqno than it advertised
    (TQ, or TTL where both are 0), or a loop can close that nobody hears about
-   (`docs/design/implemented/47-loop-free-selection.md` §11). One selection
+   (`docs/design/implemented/47-loop-free-selection.md` §11). A refused next hop
+   that still brings the newest number holds it to the same, and before the
+   re-flood it yields only to an offer of that number (design 36 §11.1). One selection
    serves both forwarding (`next_hop`) and the reported `best_next_hop`/
    `max_tq` cache; a second rule for either lets a node report a route its
    traffic does not take (#117).
@@ -129,8 +137,19 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    is clamped to that path's, and with no next hop, or one this node sends no
    data to, nothing is sent. At TQ 0 the
    TTL is clamped the same way (`cap_ttl`), and nothing is sent if that leaves
-   none; above 0 it must stay the copy's, or an originator misses its echo. Naming the
-   copy's sender looped two nodes across a one-way link (#120,
+   none; above 0 it must stay the copy's, or an originator misses its echo. A
+   copy from a refused neighbour, or one that says the route was given up (TQ 0
+   after few hops), does not count as the first while a better route is in use,
+   unless no other came for `SINK_AFTER_OGMS` numbers; it then goes out at TQ 0.
+   A refused neighbour carries data, so where it is the only way its copy goes
+   out at once, at TQ 0. The two counts are not one: `unflooded` is every number
+   owed since the last re-flood, lost ones and those of the originator's other
+   radios included, and says which offer binds selection. `withheld` is those of
+   them that a refused or given-up copy brought, and ends the wait. Only a number
+   going out (`pass_on`) or a restarted high-water resets `withheld`. The bound
+   (`advertised_tq`, `advertised_ttl`) is cleared by those two, and by
+   `unflooded` saturating, never by a number that is only owed or withheld.
+   Naming the copy's sender looped two nodes across a one-way link (#120,
    `docs/design/implemented/29-relay-advertises-its-own-path.md`). The router
    then holds the re-flood for a random time, and `refresh_reflood` rewrites
    those fields as it leaves (design 61).

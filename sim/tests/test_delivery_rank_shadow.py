@@ -16,12 +16,19 @@ from delivery_rank_shadow import (
     ARMS,
     RULES,
     Candidate,
+    Window,
     choose,
+    decide,
     gain_interval,
     run_episode,
     summarise,
     walk,
 )
+from wayfinder_sim.channel import PerfectWire
+from wayfinder_sim.insider import ReportDropper
+from wayfinder_sim.node import Node
+from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.topology import path
 
 SEED = 2
 """A seven-radio field whose busiest relay carries most of the traffic."""
@@ -106,6 +113,58 @@ def test_reports_move_the_source_off_a_radio_that_drops_data(episodes, rule):
 def test_only_a_failing_hop_moves_a_flow_under_the_failing_rule(episodes):
     honest = [episodes["honest"]]
     assert summarise(honest, "failing").moved < summarise(honest, "ratio").moved
+
+
+def test_a_radio_that_drops_only_reports_costs_the_flows_nothing_today(episodes):
+    honest, dropper = episodes["honest"], episodes["drops reports"]
+    assert dropper.delivered == pytest.approx(honest.delivered, abs=0.02)
+    # It carries data, so its routes are worth what the channel gives them.
+    row = summarise([dropper], "ratio")
+    assert row.in_use == pytest.approx(row.delivered, abs=0.08)
+
+
+def test_a_partial_dropper_costs_about_its_share_of_what_crosses_it(episodes):
+    for arm, share in (("waits, drops 25%", 0.25), ("waits, drops 3 of 8", 0.375)):
+        episode = episodes[arm]
+        crossing = [d.from_captured for d in episode.decisions]
+        lost = episodes["honest"].delivered - episode.delivered
+        assert lost == pytest.approx(share * sum(crossing) / len(crossing), abs=0.08)
+
+
+BY_NUMBER_3 = ReportDropper(drop_fraction=3 / 8, by_number=True)
+BY_NUMBER_4 = ReportDropper(drop_fraction=4 / 8, by_number=True)
+BY_CHANCE = ReportDropper(drop_fraction=0.25)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "passes"),
+    [
+        # The same frames of every eight, so the second finds nothing to drop.
+        (BY_NUMBER_3, BY_NUMBER_3, 5 / 8),
+        (BY_NUMBER_3, BY_NUMBER_4, 4 / 8),
+        (BY_NUMBER_3, BY_CHANCE, 5 / 8 * 0.75),
+        (BY_CHANCE, BY_CHANCE, 0.75**2),
+    ],
+)
+def test_two_droppers_on_one_route_are_worth_what_passes_both(first, second, passes):
+    names = ["hq", "near", "far", "team"]
+    sim = Simulation(
+        [Node(n, track_data=True) for n in names], path(names, PerfectWire()), seed=0
+    )
+    flow = sim.stream("team", "hq", rate_hz=20.0, start_s=20.0, duration_s=60.0)
+    sim.misbehave("far", first, at_s=15.0)
+    sim.misbehave("near", second, at_s=15.0)
+    sim.run(until_s=82.0)
+    (decision,) = decide(sim, [("team", "hq")], frozenset({"near", "far"}))
+    assert decision.in_use == pytest.approx(passes)
+    assert flow.delivery_ratio() == pytest.approx(passes, abs=0.04)
+
+
+def test_a_late_window_measures_only_the_late_packets():
+    window = Window(30.0, 40.0)
+    episode = run_episode(SEED, 1, "honest", window=window)
+    # Twenty packets a flow, and the two ends of the window.
+    assert len(episode.decisions) == pytest.approx(20 * len(episode.flows), abs=16)
 
 
 def test_an_episode_is_the_same_twice(episodes):
