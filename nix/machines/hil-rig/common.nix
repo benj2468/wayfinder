@@ -30,10 +30,12 @@ in
   };
 
   services.udev.extraRules = ''
-    # SEGGER J-Link, ST-LINK, Nordic.
+    # SEGGER J-Link, ST-LINK, Nordic, and the ESP32-S3's on-die USB-JTAG
+    # (303a:1001), which `probe-rs` resets it through (wf-360).
     SUBSYSTEM=="usb", ATTR{idVendor}=="1366", GROUP="hil", MODE="0660"
     SUBSYSTEM=="usb", ATTR{idVendor}=="0483", GROUP="hil", MODE="0660"
     SUBSYSTEM=="usb", ATTR{idVendor}=="1915", GROUP="hil", MODE="0660"
+    SUBSYSTEM=="usb", ATTR{idVendor}=="303a", ATTR{idProduct}=="1001", GROUP="hil", MODE="0660"
 
     # Management ports and the RYLR998's UART adapter.
     SUBSYSTEM=="tty", KERNEL=="ttyACM[0-9]*", GROUP="hil", MODE="0660"
@@ -99,7 +101,7 @@ in
     # The ESP boards are flashed over their ROM serial bootloader, not a probe
     # (`espflash flash --chip <part> --partition-table partitions.csv`, with
     # the `partitions.csv` `firmware-hil` carries beside each ESP image).
-    # On PATH for hand flashing until `hil flash` has an ESP kind (wf-360).
+    # On PATH for hand flashing until `hil flash` can write an ESP board (wf-360).
     espflash
     probe-rs-tools
     uhubctl

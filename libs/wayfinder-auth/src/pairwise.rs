@@ -78,8 +78,25 @@ pub fn verify_frame_tag(
     frame: &[u8],
     tag: &[u8; TAG_LEN],
 ) -> bool {
+    verify_frame_tag_prefix(key, counter, context, frame, tag)
+}
+
+/// [`verify_frame_tag`] for a frame that carries only the first `N` bytes of its
+/// tag, compared in constant time.
+///
+/// A forger succeeds once in 2^(8·`N`) guesses, so the protocol that picks `N`
+/// has to say what one success is worth. `N` outside `1..=`[`TAG_LEN`] does not
+/// compile.
+pub fn verify_frame_tag_prefix<const N: usize>(
+    key: &[u8; 32],
+    counter: u64,
+    context: &[u8],
+    frame: &[u8],
+    tag: &[u8; N],
+) -> bool {
+    const { assert!(N > 0 && N <= TAG_LEN) };
     let expected = frame_tag(key, counter, context, frame);
-    expected.ct_eq(tag).into()
+    expected[..N].ct_eq(&tag[..]).into()
 }
 
 #[cfg(test)]
@@ -96,6 +113,22 @@ mod tests {
         let frame = b"dst|src|proto|payload";
         let tag = frame_tag(&key, 1, A, frame);
         assert!(verify_frame_tag(&key, 1, A, frame, &tag));
+    }
+
+    /// A truncated tag verifies as a prefix of the full one, and every byte it
+    /// carries is compared.
+    #[test]
+    fn truncated_tag_checks_every_byte_it_carries() {
+        let key = [7u8; 32];
+        let full = frame_tag(&key, 1, A, b"frame");
+        let mut tag = [0u8; 8];
+        tag.copy_from_slice(&full[..8]);
+        assert!(verify_frame_tag_prefix(&key, 1, A, b"frame", &tag));
+        for i in 0..tag.len() {
+            let mut flipped = tag;
+            flipped[i] ^= 0x80;
+            assert!(!verify_frame_tag_prefix(&key, 1, A, b"frame", &flipped));
+        }
     }
 
     /// Changing the frame bytes invalidates the tag (integrity).

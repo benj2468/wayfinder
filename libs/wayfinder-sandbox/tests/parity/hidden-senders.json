@@ -1,0 +1,79 @@
+{
+  "about": "Two senders out of each other's range, one receiver between them.",
+  "expect": {
+    "seeds": 10,
+    "delivered": [
+      0.87,
+      0.97
+    ],
+    "retries_per_frame": [
+      0.35,
+      0.43
+    ]
+  },
+  "scenario": {
+    "schema": 1,
+    "seed": 0,
+    "duration_s": 30,
+    "radio": {
+      "tx_power_dbm": 20,
+      "max_range_m": 300,
+      "freq_hz": 2400000000.0,
+      "bitrate_bps": 250000.0,
+      "capture_db": 6,
+      "tx_delay_ms": 0,
+      "csma": "wifi-6m"
+    },
+    "router": {
+      "trickle_ms": [
+        1000,
+        2000
+      ]
+    },
+    "nodes": [
+      {
+        "name": "a",
+        "x": 0,
+        "y": 0
+      },
+      {
+        "name": "r",
+        "x": 200,
+        "y": 0
+      },
+      {
+        "name": "b",
+        "x": 400,
+        "y": 0
+      }
+    ],
+    "jammers": [],
+    "streams": [
+      {
+        "src": "a",
+        "dst": "r",
+        "rate_hz": 45,
+        "start_s": 20
+      },
+      {
+        "src": "a",
+        "dst": "r",
+        "rate_hz": 45,
+        "start_s": 20
+      },
+      {
+        "src": "b",
+        "dst": "r",
+        "rate_hz": 45,
+        "start_s": 20
+      },
+      {
+        "src": "b",
+        "dst": "r",
+        "rate_hz": 45,
+        "start_s": 20
+      }
+    ],
+    "events": []
+  }
+}

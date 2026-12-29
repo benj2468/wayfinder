@@ -68,11 +68,13 @@ use wayfinder_protos::wayfinder::v1alpha::CompleteUserRegistrationRequest;
 use wayfinder_protos::wayfinder::v1alpha::CreateUserInviteRequest;
 use wayfinder_protos::wayfinder::v1alpha::CreateUserInviteResponse;
 use wayfinder_protos::wayfinder::v1alpha::CreateUserRequest;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::DenyCsrRequest;
 use wayfinder_protos::wayfinder::v1alpha::EnrollmentPolicy;
 use wayfinder_protos::wayfinder::v1alpha::FinishFirmwareUpdateRequest;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
 use wayfinder_protos::wayfinder::v1alpha::GetAlarmsRequest;
+use wayfinder_protos::wayfinder::v1alpha::GetDeliveryStatusRequest;
 use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusRequest;
 use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::GetKeepAliveTableRequest;
@@ -460,6 +462,21 @@ pub fn parse_key32(s: &str) -> anyhow::Result<[u8; 32]> {
 /// as a stall rather than a hang.
 const RESPONSE_DEADLINE: Duration = Duration::from_secs(10);
 
+/// Run `connect`, everything between dialling `addr` and having a usable
+/// connection, under one [`RESPONSE_DEADLINE`].
+///
+/// A port forward or a container's port proxy accepts the connection whatever
+/// the far end is doing, so a hung node shows up as a handshake that never
+/// finishes rather than as a refused dial.
+async fn within_connect_deadline<T>(
+    addr: &NodeAddr,
+    connect: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    timeout(RESPONSE_DEADLINE, connect).await.map_err(|_| {
+        anyhow!("tls://{addr} did not finish connecting within {RESPONSE_DEADLINE:?}")
+    })?
+}
+
 /// A connected management-API client over a single transport.
 pub struct Client {
     conn: Conn,
@@ -474,8 +491,18 @@ impl Client {
     /// handshake it sends its membership certificate (`identity.cert`; empty to
     /// bootstrap an un-enrolled node), which the node binds to the handshake key
     /// and authorizes via `decide_access`. Returns once authentication succeeds;
-    /// a rejection surfaces as an error.
+    /// a rejection surfaces as an error, and so does a node that has not
+    /// finished answering within ten seconds.
     pub async fn connect_tls(
+        addr: &NodeAddr,
+        node_key: &[u8; 32],
+        identity: &Identity,
+    ) -> anyhow::Result<Self> {
+        within_connect_deadline(addr, Self::connect_tls_unbounded(addr, node_key, identity)).await
+    }
+
+    /// [`connect_tls`](Self::connect_tls) without its deadline.
+    async fn connect_tls_unbounded(
         addr: &NodeAddr,
         node_key: &[u8; 32],
         identity: &Identity,
@@ -717,6 +744,18 @@ impl Client {
         {
             ResponseKind::LinkFeaturesTable(table) => Ok(table),
             other => Err(unexpected("LinkFeaturesTable", &other)),
+        }
+    }
+
+    /// Query how much of the node's tracked traffic arrived, and what it counts
+    /// for the nodes that track theirs.
+    pub async fn delivery_status(&mut self) -> anyhow::Result<DeliveryStatus> {
+        match self
+            .request(RequestKind::GetDeliveryStatus(GetDeliveryStatusRequest {}))
+            .await?
+        {
+            ResponseKind::DeliveryStatus(status) => Ok(status),
+            other => Err(unexpected("DeliveryStatus", &other)),
         }
     }
 
@@ -1233,6 +1272,10 @@ impl Client {
     /// no certificate at all — which is what a client that has not logged in
     /// yet is. The password and code are sent over the authenticated TLS
     /// channel and never persisted by either side.
+    ///
+    /// `ed_pubkey` must be the key this connection was opened with
+    /// ([`Identity::seed`]): the handshake is the proof that the caller holds
+    /// it, and the provider refuses a login naming any other.
     pub async fn authenticate_user(
         &mut self,
         username: &str,
@@ -1680,7 +1723,14 @@ impl Client {
 /// and the caller must confirm the value with a person before using it as a
 /// pin. A programmatic caller that skips that confirmation has built an
 /// unauthenticated management client.
+///
+/// Fails if the node has not finished the handshake within ten seconds.
 pub async fn probe_node_key(addr: &NodeAddr) -> anyhow::Result<[u8; 32]> {
+    within_connect_deadline(addr, probe_node_key_unbounded(addr)).await
+}
+
+/// [`probe_node_key`] without its deadline.
+async fn probe_node_key_unbounded(addr: &NodeAddr) -> anyhow::Result<[u8; 32]> {
     // An ephemeral identity: this connection issues no request, so what it
     // presents is never authorized against anything, and minting a throwaway
     // key avoids reaching for a real one to do it.
@@ -1716,6 +1766,7 @@ fn unexpected(want: &str, got: &ResponseKind) -> anyhow::Error {
         ResponseKind::RoutingTable(_) => "RoutingTable",
         ResponseKind::LinkQualityTable(_) => "LinkQualityTable",
         ResponseKind::LinkFeaturesTable(_) => "LinkFeaturesTable",
+        ResponseKind::DeliveryStatus(_) => "DeliveryStatus",
         ResponseKind::KeepaliveTable(_) => "KeepaliveTable",
         ResponseKind::ResolveRoute(_) => "ResolveRoute",
         ResponseKind::Ping(_) => "Ping",
@@ -1946,6 +1997,35 @@ impl Client {
     }
 }
 
+/// A node's well-formed refusal of a request, as distinct from a transport or
+/// decode failure.
+///
+/// The two need telling apart by anything that reacts to an error by dropping
+/// the connection. A `ServerError` arrives *on a healthy stream* — the frame was
+/// sent, a reply was read, and it said no — so the connection is fine and
+/// reconnecting would achieve nothing. Anything else means the stream is
+/// suspect and the client should be rebuilt.
+///
+/// That distinction used to be drawn by testing the rendered message for a
+/// `"server error: "` prefix, which is a contract nothing enforced. The
+/// [`Display`](fmt::Display) impl still renders exactly that prefix, so existing
+/// message-matching callers are unaffected, but new code should
+/// `downcast_ref::<ServerError>()` instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerError {
+    /// The message the node sent. Deliberately the node's own wording: a
+    /// refusal explains itself, and rephrasing it here would lose that.
+    pub message: String,
+}
+
+impl fmt::Display for ServerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "server error: {}", self.message)
+    }
+}
+
+impl std::error::Error for ServerError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2029,32 +2109,3 @@ mod tests {
         );
     }
 }
-
-/// A node's well-formed refusal of a request, as distinct from a transport or
-/// decode failure.
-///
-/// The two need telling apart by anything that reacts to an error by dropping
-/// the connection. A `ServerError` arrives *on a healthy stream* — the frame was
-/// sent, a reply was read, and it said no — so the connection is fine and
-/// reconnecting would achieve nothing. Anything else means the stream is
-/// suspect and the client should be rebuilt.
-///
-/// That distinction used to be drawn by testing the rendered message for a
-/// `"server error: "` prefix, which is a contract nothing enforced. The
-/// [`Display`](fmt::Display) impl still renders exactly that prefix, so existing
-/// message-matching callers are unaffected, but new code should
-/// `downcast_ref::<ServerError>()` instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServerError {
-    /// The message the node sent. Deliberately the node's own wording: a
-    /// refusal explains itself, and rephrasing it here would lose that.
-    pub message: String,
-}
-
-impl fmt::Display for ServerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "server error: {}", self.message)
-    }
-}
-
-impl std::error::Error for ServerError {}

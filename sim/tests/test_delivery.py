@@ -57,6 +57,23 @@ def test_a_first_hop_that_drops_everything_raises_the_alarm_within_the_timeout()
     assert raised - 20.0 <= delivery.timeout_s(0.1) + 1.5
 
 
+def test_three_lost_reports_in_a_row_do_not_alarm():
+    # Reports cross the same lossy air as the data: a flow that delivers
+    # everything must not read as failing because some of them did not arrive.
+    flow = make_flow(rate_hz=5.0, end_s=60.0)
+    lost = {t for t, _, _ in delivery.report_times(flow)[8:11]}
+    ledger = delivery.judge(flow, report_arrives=lambda t: t not in lost)
+    assert all(v.received for v in ledger.verdicts)
+    assert not ledger.alarms
+
+
+def test_the_first_window_folds_from_one_like_any_other():
+    # Design 46 §3.4: an unjudged first hop reads 1.0, so its first window
+    # counts for half.
+    flow = make_flow(rate_hz=10.0, end_s=60.0, dropped=lambda t: True)
+    assert [w.ratio for w in delivery.judge(flow).windows[:1]] == [0.5]
+
+
 def test_only_the_dropping_first_hop_is_alarmed():
     # Alternate first hops; only frames through "bad" are dropped.
     def hop(seq: int) -> str:
@@ -133,3 +150,26 @@ def test_the_captured_relay_is_flagged_in_the_simulator(attack_runs):
 
 def test_no_honest_first_hop_is_flagged_in_the_simulator(attack_runs):
     assert not delivery.judge(attack_runs["honest"].flow).alarms
+
+
+def test_a_lost_report_is_covered_by_the_next_one():
+    # A report's bitmap reaches back 64 seqnos, so one lost now and then
+    # costs an honest stream nothing.
+    flow = make_flow(rate_hz=5.0, end_s=60.0)
+    asked: list[float] = []
+
+    def every_third_lost(t_s: float) -> bool:
+        asked.append(t_s)
+        return len(asked) % 3 != 0
+
+    ledger = delivery.judge(flow, report_arrives=every_third_lost)
+    assert ledger.reports == asked
+    # The last packets may have no later report to cover them.
+    lost = [v for v in ledger.verdicts if not v.received and v.seq < 270]
+    assert lost == []
+
+
+def test_with_every_report_lost_an_honest_stream_reads_as_lost():
+    flow = make_flow(rate_hz=5.0, end_s=60.0)
+    ledger = delivery.judge(flow, report_arrives=lambda _: False)
+    assert ledger.verdicts and not any(v.received for v in ledger.verdicts)

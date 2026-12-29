@@ -59,6 +59,11 @@ pub enum LinkCommand {
         /// link.
         #[arg(long)]
         rx_data: Option<bool>,
+        /// Track whether the traffic this node sends on this link arrives, as
+        /// `wayfinderctl delivery` reports. Every node on the way must be
+        /// recent enough to relay tracked traffic, or it is lost.
+        #[arg(long)]
+        track_data: Option<bool>,
         /// Arm (or re-arm) keep-alive heartbeat transmission on this link at
         /// this cadence, in milliseconds. Mutually exclusive with
         /// `--tx-keepalive-disable`; omit both to leave the schedule
@@ -126,6 +131,7 @@ pub async fn run(
             rx_ogm,
             tx_data,
             rx_data,
+            track_data,
             tx_keepalive_interval_ms,
             tx_keepalive_disable,
         } => {
@@ -147,6 +153,7 @@ pub async fn run(
                     rx_ogm,
                     tx_data,
                     rx_data,
+                    track_data,
                     tx_keepalive_update,
                 })
                 .await
@@ -198,6 +205,8 @@ fn all_gates(iface: u32, on: bool, keepalive: Option<TxKeepaliveUpdate>) -> Link
         rx_ogm: Some(on),
         tx_data: Some(on),
         rx_data: Some(on),
+        // Not a gate: turning a link on or off says nothing about measuring it.
+        track_data: None,
         tx_keepalive_update: keepalive,
     }
 }

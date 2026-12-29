@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+zerocopy = "0.8.48"
 
 [dependencies.batman]
 path = ".."
@@ -24,6 +25,13 @@ members = ["."]
 [[bin]]
 name = "find_tvlv"
 path = "fuzz_targets/find_tvlv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handle_rx"
+path = "fuzz_targets/handle_rx.rs"
 test = false
 doc = false
 bench = false

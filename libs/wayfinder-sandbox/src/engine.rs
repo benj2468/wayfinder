@@ -1,25 +1,37 @@
 //! The event loop: nodes, the shared medium, streams and events.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::BinaryHeap;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
 use wayfinder::config::TrickleConfig;
 use wayfinder::features::KeepAliveConfig;
 use wayfinder::features::LinkFeatures;
+use wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN;
 use wayfinder::interfaces::frame::Mac;
+use wayfinder_alarm::SharedBoard;
+use wayfinder_alarm::with_board;
 use wayfinder_tick_driver::Driver;
 
+use crate::credentials::Credentials;
+use crate::csma::Csma;
+use crate::csma::Verdict;
+use crate::csma::wants_ack;
 use crate::radio::Loss;
 use crate::radio::Medium;
 use crate::radio::Outcome;
 use crate::rng::Rng;
+use crate::scenario::POWER_DBM_RANGE;
 use crate::scenario::Scenario;
 use crate::scenario::ScenarioError;
+use crate::scenario::position;
+use crate::scenario::within;
 
 /// Tick cadence: `i_min / 4`, clamped to `[10, 1000]` ms (`scenario.py`'s
 /// `_TICK_INTERVAL_DIVISOR`, `_MIN_TICK_INTERVAL_MS`, `_MAX_TICK_INTERVAL_MS`).
@@ -27,8 +39,12 @@ const TICK_DIVISOR: u64 = 4;
 const TICK_MS_RANGE: (u64, u64) = (10, 1000);
 /// Frames a radio holds waiting for the air before it drops (`Medium.queue_limit`).
 const QUEUE_LIMIT: usize = 32;
+/// Most attacker radios one run may have.
+const MAX_ATTACKERS: usize = 8;
 /// The locally administered OUI auto-derived MACs use (`scenario.py`'s
-/// `_AUTO_MAC_OUI`); the last byte is the node's index.
+/// `_AUTO_MAC_OUI`) in an unsigned run; the last byte is the node's place in
+/// the file, counting from 1 as `Simulation` does. A signed run takes each MAC
+/// from the node's certificate instead (`Credentials::mac`).
 const AUTO_MAC_OUI: [u8; 5] = [0x02, 0, 0, 0, 0];
 /// A stream packet's payload: this magic, then the flow id (u16) and sequence
 /// number (u32), big-endian — `traffic.py`'s `encode_payload`.
@@ -36,6 +52,26 @@ const FLOW_MAGIC: &[u8; 6] = b"wfFLOW";
 const FLOW_PAYLOAD_LEN: usize = 12;
 /// Odd constant separating the per-node phase streams from the delivery stream.
 const PHASE_STREAM: u64 = 0xa076_1d64_78bd_642f;
+/// Separates the MAC-prefix draw from the run's other streams; must match
+/// `scenario.py`'s `_MAC_STREAM`, so both engines draw the same prefix.
+const MAC_STREAM: u64 = 0xe703_7ed1_a0b4_28db;
+
+/// The first five bytes of every unsigned node's MAC: [`AUTO_MAC_OUI`], or,
+/// with a `mac_seed`, `0x02` (locally administered, unicast) and four bytes
+/// drawn from it (`scenario.py`'s `_auto_mac_prefix`). A router's Trickle
+/// jitter reads bytes 2-5 of its MAC: the last three drawn bytes and the
+/// node's number, so the first drawn byte is never read and a seed picks one
+/// of 2^24 OGM schedules. The last byte stays the node's number, so the MACs
+/// of one run stay distinct.
+fn auto_mac_prefix(mac_seed: Option<u64>) -> [u8; 5] {
+    match mac_seed {
+        None => AUTO_MAC_OUI,
+        Some(seed) => {
+            let [b, c, d, e] = (Rng::new(seed ^ MAC_STREAM).next_u64() as u32).to_le_bytes();
+            [0x02, b, c, d, e]
+        }
+    }
+}
 
 /// One scheduled happening. The derived order only breaks ties between events
 /// at the same instant *and* insertion number, which never happens; it exists
@@ -44,6 +80,8 @@ const PHASE_STREAM: u64 = 0xa076_1d64_78bd_642f;
 enum Event {
     /// Node `0` ticks its router. `true` keeps its tick chain going.
     Tick(usize, bool),
+    /// Node `0`'s next waiting re-flood is due (design 61).
+    Wake(usize),
     /// Node `0`'s transmit delay for its head-of-queue frame is over; it was
     /// in boot epoch `1`.
     TxStart(usize, u32),
@@ -51,6 +89,16 @@ enum Event {
     TxDone(usize, u32),
     /// Reception `1` at node `0` ended.
     RxEnd(usize, u64),
+    /// With `csma`, node `0`'s wait for the channel was to end now; it was in
+    /// boot epoch `1`.
+    Contend(usize, u32),
+    /// Node `0`, in boot epoch `1`, answers exchange `2` with an ACK.
+    AckStart(usize, u32, u64),
+    /// The ACK received at node `0` as reception `1`, for exchange `2`, ended.
+    AckEnd(usize, u64, u64),
+    /// Node `0` has waited long enough for the ACK of exchange `1`'s latest
+    /// attempt.
+    AckTimeout(usize, u64),
     /// Stream `0` sends packet `1`.
     Stream(usize, u32),
     /// Node `0` powers off.
@@ -70,25 +118,69 @@ struct Stats {
     half_duplex_losses: u64,
     noise_losses: u64,
     queue_drops: u64,
+    retries: u64,
+    gave_up: u64,
+    duplicates: u64,
+}
+
+/// One frame's life on a radio that resends (`scenario.py`'s `_Exchange`).
+struct Exchange {
+    /// Unique within a run, so a late event of an earlier one is recognised.
+    id: u64,
+    frame: Vec<u8>,
+    /// Times it has been sent.
+    attempts: u32,
 }
 
 struct Node {
     name: String,
     mac: Mac,
     driver: Driver,
+    /// Its own alarm board: nodes sharing the process-wide one would coalesce
+    /// each other's alarms.
+    alarms: Arc<SharedBoard>,
     up: bool,
     /// Bumped on every power-off and reboot, so frames from or to a previous
     /// life are recognised as lost.
     epoch: u32,
     tick_us: u64,
+    /// When it next ticks for a waiting re-flood, if one waits.
+    wake_us: Option<u64>,
     /// Frames waiting for the air behind the one being sent.
     queue: VecDeque<Vec<u8>>,
     /// The frame at the head of the queue, waiting out its transmit delay.
     delayed: Option<Vec<u8>>,
+    /// With `csma`, the frame at the head of the queue until it is
+    /// acknowledged or given up on.
+    exchange: Option<Exchange>,
+    /// The last exchange each sender's frame was handed up from. A sender
+    /// finishes one before it starts the next, so one per sender recognises
+    /// every repeat.
+    handed_up: BTreeMap<usize, u64>,
     /// Whether the radio is busy: sending a frame, or waiting out the delay
     /// before one.
     sending: bool,
     stats: Stats,
+}
+
+/// A radio that belongs to nobody on the mesh.
+#[derive(Default)]
+struct Attacker {
+    /// When it finishes what it is sending or jamming.
+    busy_until_us: u64,
+    heard: Vec<Heard>,
+}
+
+/// A frame an attacker's radio received intact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    /// When it ended, in microseconds.
+    pub at_us: u64,
+    /// How strong it was.
+    pub rssi_dbm: i16,
+    /// Its bytes on the air: destination, source and EtherType, then the
+    /// payload. Nothing on a mesh is encrypted.
+    pub frame: Vec<u8>,
 }
 
 struct Stream {
@@ -108,7 +200,10 @@ pub struct Engine {
     end_us: u64,
     trickle: TrickleConfig,
     features: LinkFeatures,
+    /// The mesh's root of trust, or `None` when nobody signs anything.
+    credentials: Option<Credentials>,
     nodes: Vec<Node>,
+    attackers: Vec<Attacker>,
     streams: Vec<Stream>,
     medium: Medium,
     /// The most a radio waits at the head of its queue before sending, in
@@ -122,6 +217,8 @@ pub struct Engine {
     /// a pure function of its scenario.
     queue: BinaryHeap<Reverse<(u64, u64, Event)>>,
     inserted: u64,
+    /// Exchanges started, to number the next.
+    exchanges: u64,
 }
 
 /// What the page draws at one instant. Counters are cumulative from the start
@@ -165,6 +262,13 @@ pub struct NodeView {
     pub noise_losses: u64,
     /// Frames dropped because its transmit queue was full.
     pub queue_drops: u64,
+    /// Transmissions, counted in `tx_frames` too, that repeated a frame nobody
+    /// acknowledged (`radio.csma`).
+    pub retries: u64,
+    /// Frames dropped because no attempt was acknowledged.
+    pub gave_up: u64,
+    /// Receptions of a frame it already had, resent because its ACK was lost.
+    pub duplicates: u64,
 }
 
 /// A router's own estimate of the link it hears a neighbour on. A powered-off
@@ -200,6 +304,22 @@ impl Engine {
     /// Build an engine from a scenario, validating it first. Fails with a
     /// reason a page can show.
     pub fn new(scenario: &Scenario) -> Result<Self, ScenarioError> {
+        Self::build(scenario, None)
+    }
+
+    /// Build an engine whose nodes are enrolled in one mesh and refuse
+    /// everyone else, as real nodes with certificates do.
+    ///
+    /// Every key comes from `secret` and none from the scenario's seed: the
+    /// seed drives an invertible generator, and some of its draws can be
+    /// observed on the air. Whoever knows `secret` can sign as any node. It
+    /// changes every MAC, so a signed run is not the unsigned one plus
+    /// signatures.
+    pub fn signed(scenario: &Scenario, secret: &[u8; 32]) -> Result<Self, ScenarioError> {
+        Self::build(scenario, Some(Credentials::new(secret)))
+    }
+
+    fn build(scenario: &Scenario, credentials: Option<Credentials>) -> Result<Self, ScenarioError> {
         scenario.validate()?;
         let [i_min_ms, i_max_ms] = scenario.router.trickle_ms;
         let trickle = TrickleConfig { i_min_ms, i_max_ms };
@@ -218,27 +338,48 @@ impl Engine {
             end_us: secs_to_us(scenario.duration_s),
             trickle,
             features,
+            credentials,
+            attackers: Vec::new(),
             nodes: Vec::with_capacity(scenario.nodes.len()),
             streams: Vec::new(),
-            medium: Medium::new(&scenario.radio, &scenario.nodes, &scenario.jammers),
+            medium: Medium::new(
+                &scenario.radio,
+                &scenario.nodes,
+                &scenario.jammers,
+                scenario.seed,
+            ),
             tx_delay_us: scenario.radio.tx_delay_ms * 1000.0,
             rng: Rng::new(scenario.seed),
             queue: BinaryHeap::new(),
             inserted: 0,
+            exchanges: 0,
         };
+        let [a, b, c, d, e] = auto_mac_prefix(scenario.mac_seed);
         for (idx, spec) in scenario.nodes.iter().enumerate() {
-            let [a, b, c, d, e] = AUTO_MAC_OUI;
-            // Validation caps nodes at 64, so the index fits a byte.
-            let mac = Mac([a, b, c, d, e, idx as u8]);
+            // An unsigned node is numbered from 1, as the simulator numbers
+            // them: a router's Trickle jitter is seeded from its MAC, so any
+            // other numbering gives a node a different OGM schedule in each
+            // engine (wf-dfgp). A signed node's MAC is the one its key's
+            // certificate names, so numbering does not apply there, and the
+            // Python simulator has no signed twin to keep parity with.
+            // Validation caps nodes at 64, so the number fits a byte.
+            let mac = match &engine.credentials {
+                Some(credentials) => credentials.mac(idx),
+                None => Mac([a, b, c, d, e, idx as u8 + 1]),
+            };
             engine.nodes.push(Node {
                 name: spec.name.clone(),
                 mac,
-                driver: engine.fresh_driver(mac),
+                driver: engine.fresh_driver(idx, mac, 0),
+                alarms: Arc::new(SharedBoard::new()),
                 up: true,
                 epoch: 0,
                 tick_us,
+                wake_us: None,
                 queue: VecDeque::new(),
                 delayed: None,
+                exchange: None,
+                handed_up: BTreeMap::new(),
                 sending: false,
                 stats: Stats::default(),
             });
@@ -274,6 +415,84 @@ impl Engine {
             }
         }
         Ok(engine)
+    }
+
+    /// Put an attacker's radio at `(x, y)`, transmitting at `power_dbm`, and
+    /// return its number. It shares the nodes' channel and their range, but it
+    /// runs no router: what it sends is up to the caller, between two calls of
+    /// [`run_until`](Self::run_until).
+    ///
+    /// An attacker that only listens leaves the run exactly as it was.
+    pub fn add_attacker(&mut self, x: f64, y: f64, power_dbm: f64) -> Result<usize, ScenarioError> {
+        if self.attackers.len() >= MAX_ATTACKERS {
+            return Err(ScenarioError(format!(
+                "the sandbox runs up to {MAX_ATTACKERS} attackers"
+            )));
+        }
+        position("an attacker", x, y)?;
+        let (lo, hi) = POWER_DBM_RANGE;
+        within("attacker power_dbm", power_dbm, lo, hi)?;
+        self.medium.add_attacker((x, y), power_dbm);
+        self.attackers.push(Attacker::default());
+        Ok(self.attackers.len() - 1)
+    }
+
+    /// Move attacker `a`, at once. How fast it may go is the caller's rule.
+    pub fn move_attacker(&mut self, a: usize, x: f64, y: f64) -> Result<(), ScenarioError> {
+        position("an attacker", x, y)?;
+        if a >= self.attackers.len() {
+            return Err(ScenarioError(format!("there is no attacker {a}")));
+        }
+        self.medium.place(self.nodes.len() + a, (x, y));
+        Ok(())
+    }
+
+    /// Attacker `a` sends `frame` now, whatever is on the air. Returns how
+    /// long that takes in microseconds, or `None` if it was still busy, does
+    /// not exist, or the frame is empty or longer than a link carries.
+    pub fn attacker_send(&mut self, a: usize, frame: &[u8]) -> Option<u64> {
+        if frame.is_empty() || frame.len() > MAX_LINK_FRAME_LEN {
+            return None;
+        }
+        let airtime_us = self.medium.airtime_us(frame.len());
+        self.occupy(a, airtime_us)?;
+        let end_us = self.now_us + airtime_us;
+        for (dst, id) in self.transmit(self.nodes.len() + a, airtime_us, Rc::from(frame)) {
+            self.schedule(end_us, Event::RxEnd(dst, id));
+        }
+        Some(airtime_us)
+    }
+
+    /// Attacker `a` makes noise for `duration_us` from now. Returns whether it
+    /// did: not if it was still busy, does not exist, or `duration_us` is 0
+    /// (a jam of no time would leave the radio free and still be counted
+    /// against every reception on the air).
+    pub fn attacker_jam(&mut self, a: usize, duration_us: u64) -> bool {
+        if duration_us == 0 || self.occupy(a, duration_us).is_none() {
+            return false;
+        }
+        let radio = self.nodes.len() + a;
+        self.medium
+            .jam(radio, self.now_us, self.now_us.saturating_add(duration_us));
+        true
+    }
+
+    /// Every frame attacker `a` has received since this was last asked.
+    pub fn take_heard(&mut self, a: usize) -> Vec<Heard> {
+        self.attackers
+            .get_mut(a)
+            .map(|attacker| std::mem::take(&mut attacker.heard))
+            .unwrap_or_default()
+    }
+
+    /// Claim attacker `a`'s radio for `duration_us`, if it is free.
+    fn occupy(&mut self, a: usize, duration_us: u64) -> Option<()> {
+        let attacker = self.attackers.get_mut(a)?;
+        if attacker.busy_until_us > self.now_us {
+            return None;
+        }
+        attacker.busy_until_us = self.now_us.saturating_add(duration_us);
+        Some(())
     }
 
     /// The virtual clock, in milliseconds.
@@ -332,6 +551,9 @@ impl Engine {
                 half_duplex_losses: n.stats.half_duplex_losses,
                 noise_losses: n.stats.noise_losses,
                 queue_drops: n.stats.queue_drops,
+                retries: n.stats.retries,
+                gave_up: n.stats.gave_up,
+                duplicates: n.stats.duplicates,
             })
             .collect();
         let links = self
@@ -408,8 +630,14 @@ impl Engine {
         )
     }
 
-    fn fresh_driver(&self, mac: Mac) -> Driver {
-        Driver::new(mac, &[self.trickle], &[self.features], &["radio"])
+    /// Node `n`'s router as it comes up in boot epoch `epoch`.
+    fn fresh_driver(&self, n: usize, mac: Mac, epoch: u32) -> Driver {
+        let mut driver = Driver::new(mac, &[self.trickle], &[self.features], &["radio"]);
+        driver.pace_refloods(&[self.medium.speed()]);
+        if let Some(credentials) = &self.credentials {
+            credentials.install(&mut driver, n, epoch);
+        }
+        driver
     }
 
     /// Queue `event` at `at_us`, unless that is past the end of the run.
@@ -430,9 +658,22 @@ impl Engine {
                 }
                 self.tick(n);
             }
+            Event::Wake(n) => {
+                // An earlier wake may have replaced this one.
+                if let Some(node) = self.nodes.get_mut(n)
+                    && node.wake_us == Some(self.now_us)
+                {
+                    node.wake_us = None;
+                    self.tick(n);
+                }
+            }
             Event::TxStart(n, epoch) => self.tx_start(n, epoch),
             Event::TxDone(n, epoch) => self.tx_done(n, epoch),
             Event::RxEnd(n, id) => self.rx_end(n, id),
+            Event::Contend(n, epoch) => self.contend_end(n, epoch),
+            Event::AckStart(n, epoch, exchange) => self.ack_start(n, epoch, exchange),
+            Event::AckEnd(n, id, exchange) => self.ack_end(n, id, exchange),
+            Event::AckTimeout(n, exchange) => self.ack_timeout(n, exchange),
             Event::Stream(s, seq) => self.stream_send(s, seq),
             Event::Kill(n) => {
                 if let Some(node) = self.nodes.get_mut(n)
@@ -442,21 +683,29 @@ impl Engine {
                     node.epoch += 1;
                     node.queue.clear();
                     node.delayed = None;
+                    node.exchange = None;
                     node.sending = false;
+                    self.medium.stop_listening(n);
                 }
             }
             Event::Revive(n) => {
-                let Some(mac) = self.nodes.get(n).map(|node| node.mac) else {
+                let Some((mac, epoch)) = self
+                    .nodes
+                    .get(n)
+                    .map(|node| (node.mac, node.epoch + u32::from(node.up)))
+                else {
                     return;
                 };
-                let driver = self.fresh_driver(mac);
+                let driver = self.fresh_driver(n, mac, epoch);
                 if let Some(node) = self.nodes.get_mut(n) {
                     // Reviving a node that is up reboots it.
                     if node.up {
                         node.epoch += 1;
                         node.queue.clear();
                         node.delayed = None;
+                        node.exchange = None;
                         node.sending = false;
+                        self.medium.stop_listening(n);
                     }
                     node.driver = driver;
                     node.up = true;
@@ -476,7 +725,17 @@ impl Engine {
         if !node.up {
             return;
         }
-        node.driver.tick(now);
+        let alarms = Arc::clone(&node.alarms);
+        with_board(&alarms, || node.driver.tick(now));
+        // Rounded up, so the re-flood is due when the wake runs.
+        let wake_us = node
+            .driver
+            .next_reflood_after(now)
+            .map(|after| self.now_us + after.as_nanos().div_ceil(1000) as u64)
+            .filter(|&at_us| node.wake_us.is_none_or(|next_us| at_us < next_us));
+        if wake_us.is_some() {
+            node.wake_us = wake_us;
+        }
         let mut frames = Vec::new();
         while let Some(frame) = node.driver.poll_egress(0) {
             frames.push(frame);
@@ -484,6 +743,9 @@ impl Engine {
         let mut payloads = Vec::new();
         while let Some(payload) = node.driver.poll_local() {
             payloads.push(payload);
+        }
+        if let Some(at_us) = wake_us {
+            self.schedule(at_us, Event::Wake(n));
         }
         for frame in frames {
             self.enqueue(n, frame);
@@ -511,8 +773,23 @@ impl Engine {
     /// `frame` has reached the head of node `n`'s queue: wait `U(0,
     /// tx_delay)`, then send it (design 50 §3.2). The radio is busy while it
     /// waits, so nothing overtakes the frame. The delay is drawn from the
-    /// delivery stream, and not at all when it is zero.
+    /// delivery stream, and not at all when it is zero. With `csma` it waits
+    /// for the channel instead (design 56 §3.2).
     fn head_of_queue(&mut self, n: usize, frame: Vec<u8>) {
+        if let Some(csma) = self.medium.csma() {
+            let Some(node) = self.nodes.get_mut(n) else {
+                return;
+            };
+            self.exchanges += 1;
+            node.sending = true;
+            node.exchange = Some(Exchange {
+                id: self.exchanges,
+                frame,
+                attempts: 0,
+            });
+            self.contend(n, &csma);
+            return;
+        }
         if self.tx_delay_us <= 0.0 {
             self.start_tx(n, frame);
             return;
@@ -540,10 +817,142 @@ impl Engine {
         }
     }
 
+    /// Draw a backoff for node `n`'s frame and start listening
+    /// (`Simulation._await_channel`).
+    fn contend(&mut self, n: usize, csma: &Csma) {
+        let Some(node) = self.nodes.get(n) else {
+            return;
+        };
+        let epoch = node.epoch;
+        let failed = node.exchange.as_ref().map_or(0, |x| x.attempts);
+        let slots = (self.rng.uniform() * f64::from(csma.window(failed) + 1)) as u32;
+        if let Some(at_us) = self.medium.listen(n, self.now_us, slots) {
+            self.schedule(at_us, Event::Contend(n, epoch));
+        }
+    }
+
+    fn contend_end(&mut self, n: usize, epoch: u32) {
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        if node.epoch != epoch {
+            return;
+        }
+        match self.medium.judge(n, self.now_us) {
+            Some(Verdict::AskAt(at_us)) => self.schedule(at_us, Event::Contend(n, epoch)),
+            Some(Verdict::Send) => {
+                let Some(exchange) = node.exchange.as_mut() else {
+                    return;
+                };
+                exchange.attempts += 1;
+                node.stats.retries += u64::from(exchange.attempts > 1);
+                let frame = exchange.frame.clone();
+                self.start_tx(n, frame);
+            }
+            None => {}
+        }
+    }
+
+    /// `Simulation._acknowledge`: node `n` answers a frame it decoded one SIFS
+    /// ago. An ACK is airtime, not a frame.
+    fn ack_start(&mut self, n: usize, epoch: u32, exchange: u64) {
+        let Some(csma) = self.medium.csma() else {
+            return;
+        };
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        if !node.up || node.epoch != epoch {
+            return;
+        }
+        node.stats.tx_airtime_us += csma.ack_us;
+        for (dst, id) in self.transmit(n, csma.ack_us, Rc::from([])) {
+            self.schedule(self.now_us + csma.ack_us, Event::AckEnd(dst, id, exchange));
+        }
+    }
+
+    /// An ACK ended at node `n`. Losing one is not counted: it shows as a
+    /// retry.
+    fn ack_end(&mut self, n: usize, id: u64, exchange: u64) {
+        let outcome = self.settle(n, id);
+        let waiting = self
+            .nodes
+            .get(n)
+            .and_then(|node| node.exchange.as_ref())
+            .is_some_and(|x| x.id == exchange);
+        if waiting && matches!(outcome, Outcome::Delivered { .. }) {
+            self.finish_frame(n);
+        }
+    }
+
+    fn ack_timeout(&mut self, n: usize, exchange: u64) {
+        let Some(csma) = self.medium.csma() else {
+            return;
+        };
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        // Acknowledged since, or given up with the node's previous life.
+        let Some(attempts) = node
+            .exchange
+            .as_ref()
+            .filter(|x| x.id == exchange)
+            .map(|x| x.attempts)
+        else {
+            return;
+        };
+        if attempts < csma.attempts {
+            self.contend(n, &csma);
+        } else {
+            node.stats.gave_up += 1;
+            self.finish_frame(n);
+        }
+    }
+
+    /// Node `n`'s radio is done with its frame: on to the next.
+    fn finish_frame(&mut self, n: usize) {
+        let Some(node) = self.nodes.get_mut(n) else {
+            return;
+        };
+        node.exchange = None;
+        node.sending = false;
+        if let Some(frame) = node.queue.pop_front() {
+            self.head_of_queue(n, frame);
+        }
+    }
+
+    /// Every radio's boot epoch and power state, attackers after the nodes. An
+    /// attacker never reboots.
+    fn power(&self) -> (Vec<u32>, Vec<bool>) {
+        self.nodes
+            .iter()
+            .map(|node| (node.epoch, node.up))
+            .chain(self.attackers.iter().map(|_| (0, true)))
+            .unzip()
+    }
+
+    /// Put `frame` on the air from radio `n` for `airtime_us`.
+    fn transmit(&mut self, n: usize, airtime_us: u64, frame: Rc<[u8]>) -> Vec<(usize, u64)> {
+        let (epochs, up) = self.power();
+        self.medium.transmit(
+            n,
+            self.now_us,
+            airtime_us,
+            frame,
+            &epochs,
+            &up,
+            &mut self.rng,
+        )
+    }
+
+    /// Decide reception `id` at radio `n`, which ends now.
+    fn settle(&mut self, n: usize, id: u64) -> Outcome {
+        let (epochs, up) = self.power();
+        self.medium.settle(n, id, &epochs, &up, &mut self.rng)
+    }
+
     fn start_tx(&mut self, n: usize, frame: Vec<u8>) {
         let airtime_us = self.medium.airtime_us(frame.len());
-        let epochs: Vec<u32> = self.nodes.iter().map(|node| node.epoch).collect();
-        let up: Vec<bool> = self.nodes.iter().map(|node| node.up).collect();
         let Some(node) = self.nodes.get_mut(n) else {
             return;
         };
@@ -551,15 +960,7 @@ impl Engine {
         node.stats.tx_frames += 1;
         node.stats.tx_airtime_us += airtime_us;
         let epoch = node.epoch;
-        let opened = self.medium.transmit(
-            n,
-            self.now_us,
-            airtime_us,
-            Rc::from(frame),
-            &epochs,
-            &up,
-            &mut self.rng,
-        );
+        let opened = self.transmit(n, airtime_us, Rc::from(frame));
         let end_us = self.now_us + airtime_us;
         for (dst, id) in opened {
             self.schedule(end_us, Event::RxEnd(dst, id));
@@ -576,25 +977,57 @@ impl Engine {
         if node.epoch != epoch {
             return;
         }
-        node.sending = false;
-        if let Some(frame) = node.queue.pop_front() {
-            self.head_of_queue(n, frame);
+        if let Some(csma) = self.medium.csma()
+            && let Some(exchange) = node.exchange.as_ref()
+            && wants_ack(&exchange.frame)
+        {
+            let timeout = Event::AckTimeout(n, exchange.id);
+            self.schedule(self.now_us + csma.ack_timeout_us(), timeout);
+            return;
         }
+        self.finish_frame(n);
     }
 
     fn rx_end(&mut self, n: usize, id: u64) {
-        let epochs: Vec<u32> = self.nodes.iter().map(|node| node.epoch).collect();
-        let up: Vec<bool> = self.nodes.iter().map(|node| node.up).collect();
-        let outcome = self.medium.settle(n, id, &epochs, &up, &mut self.rng);
+        let sensed = self.medium.sensed_reception(n, id);
+        let outcome = self.settle(n, id);
+        if let Some(attacker) = n
+            .checked_sub(self.nodes.len())
+            .and_then(|a| self.attackers.get_mut(a))
+        {
+            if let Outcome::Delivered { frame, metrics, .. } = outcome {
+                attacker.heard.push(Heard {
+                    at_us: self.now_us,
+                    rssi_dbm: metrics.rssi_dbm.unwrap_or_default(),
+                    frame: frame.to_vec(),
+                });
+            }
+            return;
+        }
+        if let Some(csma) = self.medium.csma() {
+            match &outcome {
+                Outcome::Delivered { src, frame, .. } if wants_ack(frame) => {
+                    if self.exchange_frame(n, *src, frame, &csma) {
+                        return;
+                    }
+                }
+                // It cannot tell whose the frame was, so it leaves room for an
+                // ACK in case somebody else owes one (802.11's EIFS).
+                Outcome::Lost(Loss::Collision | Loss::Jammed | Loss::Noise) if sensed => {
+                    self.medium.reserve_ack(n, self.now_us);
+                }
+                _ => {}
+            }
+        }
         let Some(node) = self.nodes.get_mut(n) else {
             return;
         };
         let stats = &mut node.stats;
         match outcome {
-            Outcome::Delivered { frame, metrics } => {
+            Outcome::Delivered { frame, metrics, .. } => {
                 stats.rx_frames += 1;
-                // Every frame on the air came out of a router's own
-                // `poll_egress`, so it parses; a refusal is not worth a panic.
+                // Refused if it does not parse, which only an attacker's can
+                // fail to. A real shell drops it the same way.
                 let _ = node.driver.push_rx(0, metrics, &frame);
                 // Process it now, as a shell's `handle_link_result` does,
                 // rather than at the next tick (design 50 §3.1).
@@ -606,6 +1039,37 @@ impl Engine {
             Outcome::Lost(Loss::Jammed) => stats.jammed += 1,
             Outcome::Lost(Loss::Noise) => stats.noise_losses += 1,
         }
+    }
+
+    /// Node `n`'s radio decoded a unicast frame from `src`: it leaves room for
+    /// the ACK, sends it if the frame was for this node, and says whether it
+    /// had handed the same frame up before.
+    fn exchange_frame(&mut self, n: usize, src: usize, frame: &[u8], csma: &Csma) -> bool {
+        self.medium.reserve_ack(n, self.now_us);
+        // The sender holds the exchange until its ACK arrives or times out,
+        // both later than now.
+        let Some(exchange) = self
+            .nodes
+            .get(src)
+            .and_then(|sender| sender.exchange.as_ref())
+            .map(|x| x.id)
+        else {
+            return false;
+        };
+        let Some(node) = self.nodes.get_mut(n) else {
+            return false;
+        };
+        let epoch = node.epoch;
+        let mine = frame.starts_with(&node.mac.0);
+        let duplicate = node.handed_up.insert(src, exchange) == Some(exchange);
+        node.stats.duplicates += u64::from(duplicate);
+        if mine {
+            self.schedule(
+                self.now_us + csma.sifs_us,
+                Event::AckStart(n, epoch, exchange),
+            );
+        }
+        duplicate
     }
 
     /// `Simulation._stream_proc`: count the packet as sent even when the
@@ -688,6 +1152,7 @@ mod tests {
                 noise_sigma_db: 1.5,
                 delivery_steepness: 0.3,
                 tx_delay_ms: 100.0,
+                csma: None,
             },
             router: RouterSettings {
                 trickle_ms: [1000, 8000],
@@ -702,6 +1167,7 @@ mod tests {
                 start_s: 2.0,
             }],
             events: vec![],
+            mac_seed: None,
         }
     }
 
@@ -749,5 +1215,66 @@ mod tests {
         e.handle(Event::TxStart(0, old_epoch));
         assert_eq!(e.nodes[0].stats.tx_frames, sent, "the old wait sent");
         assert_eq!(e.nodes[0].delayed, fresh, "the old wait took the new frame");
+    }
+
+    /// wf-dfgp: the nodes take the simulator's automatic MACs, numbered from 1
+    /// in file order (`Simulation.__init__`'s `enumerate(node_list, start=1)`
+    /// in `scenario.py`). A router seeds its Trickle jitter from its MAC alone
+    /// (`batman::engine::jitter_seed`), so a node numbered differently runs a
+    /// different OGM schedule from its twin in the other engine, and does so
+    /// in every seed: the two engines then disagree on any scene whose result
+    /// depends on when OGMs go out, by more than chance.
+    #[test]
+    fn nodes_take_the_simulators_macs() {
+        let e = Engine::new(&busy_pair()).unwrap();
+        let macs: Vec<[u8; 6]> = e.nodes.iter().map(|n| n.mac.0).collect();
+        assert_eq!(macs, [[0x02, 0, 0, 0, 0, 1], [0x02, 0, 0, 0, 0, 2]]);
+    }
+
+    /// wf-k9ff: with a `mac_seed` every unsigned node takes the simulator's
+    /// prefix for that seed (pinned in `sim/tests/test_mac_seed.py`), still
+    /// numbered from 1, so a run's seed can reach a router's Trickle jitter
+    /// and both engines draw the same OGM schedule for it.
+    #[test]
+    fn a_mac_seed_draws_the_simulators_prefix() {
+        let e = Engine::new(&Scenario {
+            mac_seed: Some(7),
+            ..busy_pair()
+        })
+        .unwrap();
+        let macs: Vec<[u8; 6]> = e.nodes.iter().map(|n| n.mac.0).collect();
+        assert_eq!(
+            macs,
+            [[0x02, 161, 168, 245, 241, 1], [0x02, 161, 168, 245, 241, 2]]
+        );
+        let zero = Engine::new(&Scenario {
+            mac_seed: Some(0),
+            ..busy_pair()
+        })
+        .unwrap();
+        assert_eq!(zero.nodes[0].mac.0, [0x02, 208, 188, 35, 37, 1]);
+    }
+
+    /// A signed run's every life of a node seeds its session from a boot
+    /// number no earlier life used: a kill then a revive, and a revive of a
+    /// node that is up.
+    #[test]
+    fn every_life_of_a_signed_node_takes_a_new_boot() {
+        let mut e = Engine::signed(&busy_pair(), &[7; 32]).unwrap();
+        e.run_until(500);
+        e.handle(Event::Kill(0));
+        e.handle(Event::Revive(0));
+        e.handle(Event::Revive(0));
+        let boots: Vec<u32> = e
+            .credentials
+            .as_ref()
+            .unwrap()
+            .installed()
+            .into_iter()
+            .filter_map(|(n, boot)| (n == 0).then_some(boot))
+            .collect();
+        assert_eq!(boots.len(), 3, "one install per life: {boots:?}");
+        let distinct: std::collections::BTreeSet<_> = boots.iter().collect();
+        assert_eq!(distinct.len(), boots.len(), "a boot repeated: {boots:?}");
     }
 }

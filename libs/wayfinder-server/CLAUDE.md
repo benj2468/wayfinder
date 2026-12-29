@@ -8,6 +8,7 @@ embedded node links only what it can run.
 | `RouterAdapter`/`RouterView` — project a borrowed `CentralRouter` onto `RouterWrites`/`RouterReads` | always (`no_std` + `alloc`) | `adapter.rs`, `authz.rs`, `settings.rs` (trait half) |
 | `RouterHandle` — the shared read lock the management reads are served from | `std` | `router_handle.rs` |
 | host transports — authenticated TLS over TCP, plus an in-process channel | `std` (default) | `transport.rs`, `tls.rs`, `authority.rs`, `persistence.rs`, `users.rs`, `settings.rs` (`SettingsFile`) |
+| the host listener for a router driven by hand, with no event loop (the live simulator) | `std`, Unix | `polled.rs` |
 | the certificate authority's own task — `AuthorityAdapter` onto `AuthorityDataProvider` | `std` | `authority_task.rs`, `provider.rs` (the `MeshAuthority` trait half, compiled always so it stays `no_std`) |
 | embedded transport — length-delimited frames over `embedded-io-async` | `embedded` | `framing.rs`, `embedded.rs` |
 
@@ -67,9 +68,9 @@ A board's executor is cooperative and single-core and its management port is one
 serial connection issuing one request at a time, so there is no concurrency for
 a lock to recover — and the `no_std` half of this crate stays free of one.
 
-## `RouterAdapter` and the eleven const generics
+## `RouterAdapter` and the thirteen const generics
 
-`RouterAdapter` is generic over `CentralRouter`'s eleven capacity parameters, so
+`RouterAdapter` is generic over `CentralRouter`'s thirteen capacity parameters, so
 `adapter.rs` spells them out three times (~40 lines of pure boilerplate). This
 is a known wart, not a pattern to imitate — see the root `CLAUDE.md` capacity
 notes. If you are adding a method, copy the existing generic header verbatim
@@ -81,7 +82,7 @@ received frames. Don't call `Instant::now()` inside it — a metric read at a
 different clock than the frames it describes is how throughput graphs go
 subtly wrong.
 
-The sixteen reads do not actually live on `RouterAdapter`: they are implemented
+The reads do not actually live on `RouterAdapter`: they are implemented
 once on `RouterView`, which holds a shared `&CentralRouter`, and the adapter
 delegates to a view it builds from its own `&mut`. That is what lets a
 connection task answer them without the `&mut` the adapter requires. Add a read
@@ -416,8 +417,13 @@ replicated to every node. `AuthenticateUser` returns an ordinary membership
 certificate, so `decide_access`, the wire format and the `no_std` core are
 untouched and an embedded node never learns what a password is.
 
-Four rules to keep when touching it:
+Five rules to keep when touching it:
 
+- **A login names the key its connection proved.** `serve_authenticated_stream`
+  refuses an `AuthenticateUser` whose `ed_pubkey` is not the handshake's
+  `peer_key`; the authority cannot check this itself. Without it any account
+  could hold a session at a device's address, and ending that session would
+  revoke the device (wf-68te). A transport added later must check it too.
 - **A failed login is one answer.** Unknown account, wrong password, wrong
   code, locked and disabled are all `AuthOutcome::Rejected`, and
   `spend_absent_user_work` spends the same Argon2 work for an account that does

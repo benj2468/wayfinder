@@ -32,6 +32,8 @@ use tracing::info;
 use tracing::warn;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::wayfinder_auth::Keypair;
+use wayfinder::wayfinder_auth::SESSION_ENTROPY_LEN;
+use wayfinder::wayfinder_auth::SessionEntropy;
 use wayfinder_embedded_driver::NodeStore;
 use wayfinder_embedded_driver::NullStore;
 use wayfinder_embedded_driver::identity::IdentityError;
@@ -98,6 +100,8 @@ pub enum Identity {
         record: NodeRecord,
         /// The settings store the management API writes through.
         store: BoardStore,
+        /// This boot's nonce session; see [`Identity::take_session`].
+        session: Option<SessionEntropy>,
     },
     /// No usable durable medium. The board routes under its [`from_ficr`]
     /// address with **no seed**, so it cannot hold a credential.
@@ -111,6 +115,8 @@ pub enum Identity {
         mac: Mac,
         /// A store that refuses every write, with a reason.
         store: NullStore,
+        /// This boot's nonce session; see [`Identity::take_session`].
+        session: Option<SessionEntropy>,
     },
 }
 
@@ -128,6 +134,21 @@ impl Identity {
         match self {
             Identity::Durable { record, .. } => Some(record),
             Identity::Ephemeral { .. } => None,
+        }
+    }
+
+    /// Take this boot's challenge-nonce session, for `Driver::seed_session`
+    /// (design 51 §4.4). Drawn from the chip's random source on every boot,
+    /// with or without a durable store, and never stored or derived from the
+    /// seed.
+    ///
+    /// `Some` exactly once: an owned value can only be moved out of a borrowed
+    /// identity by leaving something behind.
+    pub fn take_session(&mut self) -> Option<SessionEntropy> {
+        match self {
+            Identity::Durable { session, .. } | Identity::Ephemeral { session, .. } => {
+                session.take()
+            }
         }
     }
 
@@ -163,6 +184,12 @@ impl Identity {
 /// than it had before and an operator should see that rather than infer it.
 pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base: u32) -> Identity {
     let mut rng = Rng::new_blocking(rng);
+
+    // First, so every path below (the fallback included) carries one.
+    let mut session = [0u8; SESSION_ENTROPY_LEN];
+    rng.blocking_fill_bytes(&mut session);
+    let session = Some(SessionEntropy::from_random_bytes(session));
+
     let mint = || {
         let mut seed = [0u8; Keypair::SEED_LEN];
         rng.blocking_fill_bytes(&mut seed);
@@ -179,7 +206,7 @@ pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base:
                 "durable store misconfigured; this node has no identity of its own and \
                  cannot hold a credential"
             );
-            return ephemeral();
+            return ephemeral(session);
         }
     };
 
@@ -209,6 +236,7 @@ pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base:
             Identity::Durable {
                 record,
                 store: RecordSettings::new(persisted),
+                session,
             }
         }
         // Permanent, not transient — and the two repair outcomes need
@@ -231,7 +259,7 @@ pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base:
                      until its flash is erased"
                 );
             }
-            ephemeral()
+            ephemeral(session)
         }
         // `error!` like its two siblings, and for the same reasons: node-local,
         // unreachable by any peer, not retryable this boot, and it leaves the
@@ -247,17 +275,18 @@ pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base:
                 ?e,
                 "this node's durable record could not be read; it cannot hold a credential"
             );
-            ephemeral()
+            ephemeral(session)
         }
     }
 }
 
 /// The no-store posture: a FICR address and nothing durable behind it.
-fn ephemeral() -> Identity {
+fn ephemeral(session: Option<SessionEntropy>) -> Identity {
     let mac = from_ficr();
     warn!(?mac, "running under the board's FICR address with no seed");
     Identity::Ephemeral {
         mac,
         store: NullStore::default(),
+        session,
     }
 }

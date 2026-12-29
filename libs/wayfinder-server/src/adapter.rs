@@ -29,6 +29,11 @@ use wayfinder_protos::service::AlarmSeverityData;
 use wayfinder_protos::service::AlarmSubjectData;
 use wayfinder_protos::service::AlarmsData;
 use wayfinder_protos::service::ClockPostureData;
+use wayfinder_protos::service::DeliveryCountersData;
+use wayfinder_protos::service::DeliveryDestinationData;
+use wayfinder_protos::service::DeliveryFirstHopData;
+use wayfinder_protos::service::DeliverySourceData;
+use wayfinder_protos::service::DeliveryStatusData;
 use wayfinder_protos::service::EgressDecisionData;
 use wayfinder_protos::service::EnrollmentPolicyStatusData;
 use wayfinder_protos::service::InterfaceThroughputData;
@@ -89,6 +94,8 @@ pub struct RouterAdapter<
     const REVOKED: usize = { wayfinder::default::REVOKED },
     const IN_FLIGHT_CERT_REQUESTS: usize = { wayfinder::default::IN_FLIGHT_CERT_REQUESTS },
     const PENDING_REPLIES: usize = { wayfinder::default::PENDING_REPLIES },
+    const TRACKED_DESTS: usize = { wayfinder::default::TRACKED_DESTS },
+    const REPORTING_SOURCES: usize = { wayfinder::default::REPORTING_SOURCES },
 > {
     router: &'a mut CentralRouter<
         ORIGINATORS,
@@ -102,6 +109,8 @@ pub struct RouterAdapter<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >,
     epoch_unix: Duration,
     now: Duration,
@@ -187,6 +196,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     RouterAdapter<
         'a,
@@ -201,6 +212,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     /// Wrap a borrowed router so its state can be served through the management
@@ -221,6 +234,8 @@ impl<
             REVOKED,
             IN_FLIGHT_CERT_REQUESTS,
             PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
         >,
         now: Duration,
     ) -> Self {
@@ -478,6 +493,11 @@ fn alarm_kind_data(kind: wayfinder_alarm::AlarmKind) -> AlarmKindData {
         wayfinder_alarm::AlarmKind::CertNotDurable => AlarmKindData::CertNotDurable,
         wayfinder_alarm::AlarmKind::RevocationNotDurable => AlarmKindData::RevocationNotDurable,
         wayfinder_alarm::AlarmKind::MisissuedCertificate => AlarmKindData::MisissuedCertificate,
+        wayfinder_alarm::AlarmKind::DataNotDelivered => AlarmKindData::DataNotDelivered,
+        wayfinder_alarm::AlarmKind::DeliveryEpochLost => AlarmKindData::DeliveryEpochLost,
+        wayfinder_alarm::AlarmKind::Overloaded => AlarmKindData::Overloaded,
+        wayfinder_alarm::AlarmKind::RevocationForgotten => AlarmKindData::RevocationForgotten,
+        wayfinder_alarm::AlarmKind::NextHopNotDelivering => AlarmKindData::NextHopNotDelivering,
     }
 }
 
@@ -527,6 +547,8 @@ pub struct RouterView<
     const REVOKED: usize = { wayfinder::default::REVOKED },
     const IN_FLIGHT_CERT_REQUESTS: usize = { wayfinder::default::IN_FLIGHT_CERT_REQUESTS },
     const PENDING_REPLIES: usize = { wayfinder::default::PENDING_REPLIES },
+    const TRACKED_DESTS: usize = { wayfinder::default::TRACKED_DESTS },
+    const REPORTING_SOURCES: usize = { wayfinder::default::REPORTING_SOURCES },
 > {
     router: &'a CentralRouter<
         ORIGINATORS,
@@ -540,6 +562,8 @@ pub struct RouterView<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >,
     now: Duration,
     /// Whether the host's clock is disciplined enough to make credential
@@ -578,6 +602,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     RouterView<
         '_,
@@ -592,6 +618,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     /// Wrap a borrowed router for reading, evaluating time-varying metrics as
@@ -610,6 +638,8 @@ impl<
             REVOKED,
             IN_FLIGHT_CERT_REQUESTS,
             PENDING_REPLIES,
+            TRACKED_DESTS,
+            REPORTING_SOURCES,
         >,
         now: Duration,
     ) -> RouterView<
@@ -625,6 +655,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     > {
         RouterView {
             router,
@@ -740,6 +772,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterReads
     for RouterView<
         '_,
@@ -754,6 +788,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn node_id(&self) -> Vec<u8> {
@@ -822,9 +858,74 @@ impl<
                     rx_data: f.rx_data,
                     tx_keepalive_interval_ms: f.tx_keepalive.map(|k| k.interval_ms),
                     iface_name: self.interface_name(idx),
+                    track_data: f.track_data,
                 }
             })
             .collect()
+    }
+
+    fn delivery_status(&self) -> DeliveryStatusData {
+        let router = self.router;
+        let occupancy = |(used, capacity): (usize, usize)| TableOccupancyData {
+            used: used as u32,
+            capacity: capacity as u32,
+        };
+        let hops_to = |dest: Mac| {
+            router
+                .delivery_by_first_hop(self.now)
+                .filter(move |hop| hop.dest == dest)
+                .map(|hop| DeliveryFirstHopData {
+                    first_hop: hop.first_hop.as_bytes().to_vec(),
+                    first_seqno: hop.first_seqno,
+                    sent: hop.sent,
+                    delivered: hop.delivered,
+                    judged: hop.judged.into(),
+                    ratio: hop.ratio.map(u32::from),
+                    ratio_age_ms: hop
+                        .ratio_age
+                        .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),
+                })
+                .collect()
+        };
+        let counters = router.delivery_counters();
+        DeliveryStatusData {
+            boot_epoch: router.boot_epoch(),
+            seqnos_exhausted: router.delivery_seqnos_exhausted(),
+            tracked_destinations: occupancy(router.tracked_dest_occupancy()),
+            reporting_sources: occupancy(router.reporting_source_occupancy()),
+            destinations: router
+                .untracked_by_dest()
+                .map(|(dest, untracked_frames)| DeliveryDestinationData {
+                    destination: dest.as_bytes().to_vec(),
+                    untracked_frames,
+                    first_hops: hops_to(dest),
+                })
+                .collect(),
+            sources: router
+                .delivery_receipts()
+                .map(|source| DeliverySourceData {
+                    source: source.orig.as_bytes().to_vec(),
+                    epoch: source.epoch,
+                    first_seqno: source.first_seqno,
+                    received: source.received,
+                })
+                .collect(),
+            counters: DeliveryCountersData {
+                data_unverified: counters.data_unverified,
+                data_no_key: counters.data_no_key,
+                data_older_epoch: counters.data_older_epoch,
+                data_no_free_row: counters.data_no_free_row,
+                reports_unverified: counters.reports_unverified,
+                reports_no_key: counters.reports_no_key,
+                reports_wrong_epoch: counters.reports_wrong_epoch,
+                reports_ahead: counters.reports_ahead,
+                reports_no_row: counters.reports_no_row,
+                reports_unsent: counters.reports_unsent,
+                data_unsent: counters.data_unsent,
+                data_sent_untracked: counters.data_sent_untracked,
+            },
+            sources_released: router.reporting_sources_released(),
+        }
     }
 
     fn keepalive_table(&self) -> Vec<KeepAliveEntryData> {
@@ -860,16 +961,19 @@ impl<
         // rather than a stale rate.
         (0..self.router.num_interfaces())
             .filter_map(|idx| {
-                self.router
-                    .interface_throughput(idx, self.now)
-                    .map(|t| InterfaceThroughputData {
-                        iface_idx: idx as u32,
-                        rx_bps: t.rx_bps,
-                        rx_fps: t.rx_fps,
-                        tx_bps: t.tx_bps,
-                        tx_fps: t.tx_fps,
-                        iface_name: self.interface_name(idx),
-                    })
+                let rates = self.router.interface_throughput(idx, self.now)?;
+                let drops = self.router.interface_tx_drops(idx, self.now)?;
+                Some(InterfaceThroughputData {
+                    iface_idx: idx as u32,
+                    rx_bps: rates.rx_bps,
+                    rx_fps: rates.rx_fps,
+                    tx_bps: rates.tx_bps,
+                    tx_fps: rates.tx_fps,
+                    iface_name: self.interface_name(idx),
+                    tx_busy_drops: drops.busy,
+                    tx_failed_drops: drops.failed,
+                    tx_drop_ratio: drops.ratio,
+                })
             })
             .collect()
     }
@@ -1029,6 +1133,7 @@ impl<
         NodeMetricsData {
             uptime_secs: self.now.as_secs(),
             neighbor_count: self.router.neighbor_count() as u32,
+            unverified_neighbor_count: self.router.unverified_neighbor_count() as u32,
             originators: occ(self.router.originator_occupancy()),
             broadcast_dedup: occ(self.router.broadcast_dedup_occupancy()),
             local_mcast_groups: occ(self.router.local_mcast_occupancy()),
@@ -1057,6 +1162,12 @@ impl<
             broadcast_seqno_refusals: self.router.broadcast_seqno_refusals(),
             proofs_swept: self.router.proofs_swept(),
             unjudged_cert_admissions: self.router.unjudged_cert_admissions(),
+            staging_drops: self.router.staging_drops(),
+            revocation_mismatch_neighbors: self
+                .router
+                .auth()
+                .map_or(0, |a| a.revocation_mismatch_neighbors(self.now) as u32),
+            revocation_repairs: self.router.auth().map_or(0, |a| a.revocation_repairs()),
         }
     }
 
@@ -1139,6 +1250,7 @@ impl<
             next_seq: snapshot.next_seq,
             dropped: snapshot.dropped,
             filter: wayfinder_log::current_spec().as_str().into(),
+            boot_id: snapshot.boot_id,
         }
     }
 
@@ -1199,6 +1311,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 >
     RouterAdapter<
         '_,
@@ -1213,6 +1327,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     /// A read-only view of this adapter's router, for answering the [`RouterReads`]
@@ -1235,6 +1351,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     > {
         RouterView::new(self.router, self.now)
             .with_clock_trusted(self.clock_trusted)
@@ -1256,6 +1374,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterReads
     for RouterAdapter<
         '_,
@@ -1270,6 +1390,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn node_id(&self) -> Vec<u8> {
@@ -1294,6 +1416,10 @@ impl<
 
     fn link_features_table(&self) -> Vec<LinkFeaturesEntryData> {
         self.view().link_features_table()
+    }
+
+    fn delivery_status(&self) -> DeliveryStatusData {
+        self.view().delivery_status()
     }
 
     fn keepalive_table(&self) -> Vec<KeepAliveEntryData> {
@@ -1426,6 +1552,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterWrites
     for RouterAdapter<
         '_,
@@ -1440,6 +1568,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn set_auth(
@@ -1752,6 +1882,16 @@ impl<
             if let Some(v) = lf.rx_data {
                 features.rx_data = v;
             }
+            if let Some(v) = lf.track_data {
+                if v && !self.router.tracks_own_traffic() {
+                    // Refused rather than accepted without effect: the operator
+                    // would believe that deliveries are being measured.
+                    return Err("this node cannot track its traffic: it has no boot epoch \
+                         (a host needs runtime_state_path)"
+                        .to_string());
+                }
+                features.track_data = v;
+            }
             if let Some(v) = lf.tx_keepalive {
                 features.tx_keepalive =
                     v.map(|interval_ms| wayfinder::features::KeepAliveConfig { interval_ms });
@@ -1978,6 +2118,29 @@ mod tests {
         assert_eq!(tp[1].iface_name, "");
     }
 
+    /// A client has to be able to tell a busy link from a broken one, and which
+    /// link it is.
+    #[test]
+    fn dropped_frames_are_reported_per_interface_and_per_reason() {
+        use wayfinder::load::TxDrop;
+
+        let now = Duration::from_secs(1);
+        let mut router = CentralRouter::new(mac(1));
+        router.record_tx(0, 100, now);
+        router.record_tx_drop(1, TxDrop::Busy, now);
+        router.record_tx_drop(1, TxDrop::Busy, now);
+        router.record_tx_drop(1, TxDrop::Failed, now);
+        router.record_staged(1, 4);
+
+        let adapter = RouterAdapter::new(&mut router, now);
+        let rows = adapter.throughput();
+        assert_eq!((rows[0].tx_busy_drops, rows[0].tx_failed_drops), (0, 0));
+        assert_eq!(rows[0].tx_drop_ratio, 0.0);
+        assert_eq!((rows[1].tx_busy_drops, rows[1].tx_failed_drops), (2, 1));
+        assert!(rows[1].tx_drop_ratio > 0.0);
+        assert_eq!(adapter.node_metrics().staging_drops, 4);
+    }
+
     /// A router with interface 0 already registered (as startup wiring would
     /// do) has no runtime config override yet; `set_config` with the Trickle
     /// field present installs the new bounds and flips `runtime_config_active`
@@ -2057,14 +2220,18 @@ mod tests {
         assert!(result.is_ok());
         assert!(RouterAdapter::new(&mut router, Duration::ZERO).runtime_config_active());
 
+        // The policy is in force. What the OGMs then carry is
+        // `wayfinder`'s to pin (`lazy_cert_distribution_switchover`): the
+        // full certificate on the first three, as an announcement (design 39
+        // §4.2), and its fingerprint after.
+        assert!(router.lazy_cert_distribution());
         let mut tx = [0u8; 1500];
         let ogm = router.poll(Duration::ZERO, 0, &mut tx).unwrap().payload;
         let hdr_len = core::mem::size_of::<BatmanOgmPacket>();
         assert!(
-            find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none(),
-            "must switch to fingerprint-only emission"
+            find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_some(),
+            "the first lazy OGM announces the certificate in full"
         );
-        assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_some());
     }
 
     /// `set_config` with a `link_features` update merges the present flags onto
@@ -2238,6 +2405,143 @@ mod tests {
         assert_eq!(e.iface_idx, 0);
         assert!(e.tx_ogm && e.rx_ogm && e.tx_data && e.rx_data);
         assert_eq!(e.tx_keepalive_interval_ms, None);
+    }
+
+    wayfinder::define_profile! {
+        /// Small tables, with room to track two flows each way.
+        pub tracking {
+            originators: 8,
+            interfaces: 2,
+            mcast_members: 4,
+            local_mcast: 4,
+            ident_table: 128,
+            ident_live: 100,
+            link_quality: 8,
+            neighbor_keys: 4,
+            revoked: 4,
+            in_flight_cert_requests: 4,
+            pending_replies: 4,
+            max_frame_len: 2048,
+            tracked_dests: 2,
+            reporting_sources: 2,
+        }
+    }
+
+    type TrackingRouter = wayfinder::router_for!(tracking);
+
+    fn tracking_router(n: u8) -> TrackingRouter {
+        let mut router = TrackingRouter::with_capacities(mac(n));
+        router.configure_interface_ogm(
+            0,
+            Duration::from_secs(1),
+            Duration::from_secs(8),
+            Duration::ZERO,
+        );
+        router
+    }
+
+    /// `set_config` for one flag of interface 0.
+    fn set_track_data(router: &mut TrackingRouter, on: bool) -> Result<(), String> {
+        RouterAdapter::new(router, Duration::ZERO).set_config(RuntimeConfigData {
+            link_features: Some(LinkFeaturesData {
+                iface_idx: 0,
+                track_data: Some(on),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+
+    /// Hand one batman packet from `from` to `router`.
+    fn hand(router: &mut TrackingRouter, now: Duration, from: Mac, packet: &[u8]) {
+        let bytes = link_frame_bytes(
+            from,
+            router.self_ident(),
+            wayfinder::DEFAULT_BATMAN_ETHER_TYPE,
+            packet,
+        );
+        let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+        let mut tx = [0u8; 256];
+        router.handle_frame(now, 0, frame, &mut tx, &mut ());
+    }
+
+    /// Both ends of one flow, read back over the management API: switched on at
+    /// runtime, 16 frames sent, 12 of them delivered, one report returned.
+    #[test]
+    fn delivery_status_reads_both_ends_of_a_tracked_flow() {
+        use wayfinder::batman::wire::BatmanUnicastPacket;
+
+        let mut source = tracking_router(1);
+        let mut sink = tracking_router(2);
+        source.set_boot_epoch(7).unwrap();
+        set_track_data(&mut source, true).unwrap();
+        assert!(
+            RouterAdapter::new(&mut source, Duration::ZERO).link_features_table()[0].track_data
+        );
+        // Any data from the sink makes it a known next hop.
+        let hello = BatmanUnicastPacket {
+            packet_type: BatmanPacketType::Unicast.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            dest: mac(1),
+        };
+        hand(&mut source, Duration::ZERO, mac(2), hello.as_bytes());
+
+        let mut tx = [0u8; 256];
+        for i in 0..16u8 {
+            let packet = source
+                .handle_local(Duration::ZERO, mac(2), b"a host frame", &mut tx)
+                .unwrap()
+                .payload
+                .to_vec();
+            if i >= 4 {
+                hand(&mut sink, Duration::ZERO, mac(1), &packet);
+            }
+        }
+        let later = Duration::from_secs(3);
+        let report = sink
+            .poll_delivery(later, &mut tx)
+            .expect("a report is due")
+            .payload
+            .to_vec();
+        hand(&mut source, later, mac(2), &report);
+
+        let status = RouterAdapter::new(&mut source, later).delivery_status();
+        assert_eq!(status.boot_epoch, Some(7));
+        assert!(!status.seqnos_exhausted);
+        let occupancy = |o: TableOccupancyData| (o.used, o.capacity);
+        assert_eq!(occupancy(status.tracked_destinations), (1, 2));
+        assert_eq!(occupancy(status.reporting_sources), (0, 2));
+        let [dest] = status.destinations.as_slice() else {
+            panic!("one destination");
+        };
+        assert_eq!(dest.destination, mac(2).as_bytes());
+        assert_eq!(dest.untracked_frames, 0);
+        let [hop] = dest.first_hops.as_slice() else {
+            panic!("one first hop");
+        };
+        assert_eq!(hop.first_hop, mac(2).as_bytes());
+        assert_eq!((hop.sent, hop.delivered), (16, 12));
+
+        let status = RouterAdapter::new(&mut sink, later).delivery_status();
+        assert_eq!(status.boot_epoch, None, "it does not track its own traffic");
+        assert!(status.destinations.is_empty());
+        let [src] = status.sources.as_slice() else {
+            panic!("one source");
+        };
+        assert_eq!(src.source, mac(1).as_bytes());
+        assert_eq!((src.epoch, src.received), (7, 12));
+    }
+
+    /// Accepting the switch on a node that cannot number its frames would tell
+    /// the operator that deliveries are being measured.
+    #[test]
+    fn set_config_refuses_to_track_without_a_boot_epoch() {
+        let mut router = tracking_router(1);
+        let err = set_track_data(&mut router, true).unwrap_err();
+        assert!(err.contains("boot epoch"), "got: {err}");
+        assert!(!router.link_features(0).track_data);
+        set_track_data(&mut router, false).expect("off is always possible");
     }
 
     /// A `link_features` update targeting an unregistered interface index is
@@ -2459,6 +2763,28 @@ mod tests {
         );
     }
 
+    /// A neighbour is counted as unheard-back while nothing shows it receives
+    /// this node, and not on a link where this node sends no OGMs to hear.
+    #[test]
+    fn node_metrics_report_neighbors_with_no_evidence_they_hear_us() {
+        let mut router = CentralRouter::new(mac(1));
+        feed_direct_ogm(&mut router, mac(2), 1, 255);
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(1)).node_metrics();
+        assert_eq!(m.unverified_neighbor_count, 1);
+
+        let mut router = CentralRouter::new(mac(1));
+        router.set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_ogm: false,
+                ..Default::default()
+            },
+        );
+        feed_direct_ogm(&mut router, mac(2), 1, 255);
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(1)).node_metrics();
+        assert_eq!(m.unverified_neighbor_count, 0);
+    }
+
     /// The TQ / path-diversity fold reports the true min / mean / max across
     /// originators (not, say, a `tq_min` stuck at its `u32::MAX` seed or a mean
     /// divided by the wrong count).  Direct OGMs at input TQ 255 / 205 / 155 are
@@ -2579,6 +2905,75 @@ mod tests {
         let m = RouterAdapter::new(&mut router, Duration::from_secs(5)).node_metrics();
         assert_eq!(m.cert_store.used, 1);
         assert_eq!(m.cert_store.capacity, 64);
+    }
+
+    /// Both revocation figures reach the wire from their own accessors: a
+    /// neighbour that never learns a revocation is reported after ten minutes,
+    /// and each repair sent to it is counted.
+    #[test]
+    fn node_metrics_report_a_neighbor_that_misses_a_revocation() {
+        use wayfinder::auth::OgmAuth;
+        use wayfinder::wayfinder_auth::Authority;
+        use wayfinder::wayfinder_auth::Keypair;
+
+        let ca = Authority::from_seed(&[1; 32], 0xABCD);
+        let member = |seed| {
+            let kp = Keypair::from_seed(&[seed; 32]);
+            let mac = kp.derived_mac();
+            let cert = ca.issue_cert(mac, kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000_000);
+            (mac, OgmAuth::new(kp, cert, ca.trust_anchor()))
+        };
+        let bare = |orig, seqno: u32| {
+            let ogm = BatmanOgmPacket {
+                packet_type: BatmanPacketType::Ogm.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 50,
+                flags: 0,
+                seqno: seqno.to_be(),
+                orig,
+                reserved: 0,
+                tq: 255,
+                tvlv_len: 0,
+            };
+            let mut buf = [0u8; 512];
+            buf[..ogm.as_bytes().len()].copy_from_slice(ogm.as_bytes());
+            (buf, ogm.as_bytes().len())
+        };
+        let (me, auth) = member(2);
+        let (peer, mut peer_auth) = member(3);
+        let mut router = CentralRouter::new(me);
+        router.set_auth(auth);
+        let (i_min, i_max) = (Duration::from_secs(1), Duration::from_secs(20));
+        router.configure_interface_ogm(0, i_min, i_max, Duration::ZERO);
+        let own = router.auth_mut().unwrap();
+        own.set_time(Duration::from_secs(100), Clocked::At(100));
+        assert!(own.ingest_revocation(&ca.revoke(mac(9), 50, 1_000_000)));
+
+        for (seqno, t) in (1u32..).zip((100u64..=700).step_by(40)) {
+            let now = Duration::from_secs(t);
+            peer_auth.set_time(now, Clocked::At(t));
+            let own = router.auth_mut().unwrap();
+            own.set_time(now, Clocked::At(t));
+            let (mut buf, len) = bare(me, seqno);
+            own.augment_ogm(0, &mut buf, len).expect("augment");
+
+            let (mut buf, len) = bare(peer, seqno);
+            let len = peer_auth.augment_ogm(0, &mut buf, len).expect("augment");
+            let bytes = link_frame_bytes(
+                peer,
+                Mac::BROADCAST,
+                wayfinder::DEFAULT_BATMAN_ETHER_TYPE,
+                &buf[..len],
+            );
+            let frame = LinkFrame::ref_from_bytes(&bytes).unwrap();
+            router.handle_frame(now, 0, frame, &mut [0u8; 512], &mut ());
+            let m = RouterAdapter::new(&mut router, now).node_metrics();
+            assert_eq!(m.revocation_mismatch_neighbors, u32::from(t == 700));
+        }
+        let m = RouterAdapter::new(&mut router, Duration::from_secs(700)).node_metrics();
+        // Six first sends from 140 s on, then repairs at 380, 420, 460, 540 and
+        // 700 s: the wait doubles from the link's 20 s.
+        assert_eq!(m.revocation_repairs, 5);
     }
 
     /// An alarm raised anywhere in the process is readable through the provider
@@ -3262,6 +3657,7 @@ mod tests {
         let ca = wayfinder::wayfinder_auth::Authority::from_seed(&[9; 32], 0xABCD);
         let kp = wayfinder::wayfinder_auth::Keypair::from_seed(&[3; 32]);
         let mut router = CentralRouter::new(kp.derived_mac());
+        router.seed_session(wayfinder::wayfinder_auth::SessionEntropy::from_random_bytes([3; 32]));
         router.set_auth(wayfinder::auth::OgmAuth::new(
             wayfinder::wayfinder_auth::Keypair::from_seed(&[3; 32]),
             ca.issue_cert(kp.derived_mac(), kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000),

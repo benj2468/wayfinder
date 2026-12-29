@@ -43,6 +43,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+beans-rs = { workspace = true }
 tempfile = "3"
 # Test-only since design 15: the `user` subcommands became pure RPC, so nothing
 # in `src/` constructs a `CertAuthority` any more. What still needs one is the

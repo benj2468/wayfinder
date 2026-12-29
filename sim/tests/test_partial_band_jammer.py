@@ -26,7 +26,7 @@ from wayfinder_sim.link import Link
 from wayfinder_sim.medium import FixedRate, Medium
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
-from wayfinder_sim.scenario import Simulation
+from wayfinder_sim.scenario import FIXED_MACS, Simulation
 from wayfinder_sim.topology import pair, shared_lan
 
 F0 = 915.0e6
@@ -118,7 +118,7 @@ def _run_pair(jammer: Jammer | ReactiveJammer, *, medium: Medium | None = SLOW):
         Node("b", mobility=Static(Vec3(200.0, 0.0, 0.0)), trickle=TRICKLE),
     ]
     links = shared_lan(["a", "b"], RADIO, medium=medium, band=CHANNEL)
-    sim = Simulation(nodes, links, seed=0)
+    sim = Simulation(nodes, links, seed=0, mac_seed=FIXED_MACS)
     flow = sim.stream("a", "b", rate_hz=2, start_s=3.0, duration_s=10.0)
     sim.add_jammer(jammer)
     sim.run(until_s=14.0)

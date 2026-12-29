@@ -49,6 +49,7 @@ use panic_halt as _;
 use tracing::error;
 use tracing::info;
 use wayfinder::interfaces::frame::Mac;
+use wayfinder::wayfinder_auth::SessionEntropy;
 use wayfinder_embedded_driver::Clock;
 use wayfinder_embedded_driver::Driver;
 use wayfinder_embedded_driver::Restored;
@@ -240,9 +241,13 @@ async fn main(spawner: Spawner) {
     };
     spawner.spawn(task);
 
-    let identity::Identity { mac, record } = resolve_identity(p.FLASH, Rng::new(p.RNG, Irqs));
+    let identity::Identity {
+        mac,
+        record,
+        session,
+    } = resolve_identity(p.FLASH, Rng::new(p.RNG, Irqs));
     let mut slot = None;
-    let driver = build_node(&mut slot, mac);
+    let driver = build_node(&mut slot, mac, session);
     if let Some(record) = record {
         restore_node(driver, record);
     }
@@ -275,9 +280,14 @@ fn resolve_identity(
 
 /// Build the driver for node `mac` into `slot`, the caller's storage, and
 /// return it there (see `Driver::init_with_capacities` for why it is not
-/// returned by value).
+/// returned by value), seeded with this boot's nonce session.
+///
+/// The relay has no `SetAuth`, but it does run auth: `restore_node` installs
+/// any credential the flash record holds. Seeding here, before that, keys its
+/// challenge nonces to this boot, so an answer recorded before a reboot does
+/// not prove a neighbour again (wf-qnp6, design 51 §4.4).
 #[inline(never)]
-fn build_node(slot: &mut Option<Node>, mac: Mac) -> &mut Node {
+fn build_node(slot: &mut Option<Node>, mac: Mac, session: SessionEntropy) -> &mut Node {
     // The mesh address the link and the router both key on. Its low two bytes
     // are the `src_id` every fragment carries, so it must differ between
     // boards, which a seed per board (or, failing that, the factory id)
@@ -288,7 +298,10 @@ fn build_node(slot: &mut Option<Node>, mac: Mac) -> &mut Node {
         i_max: core::time::Duration::from_secs(128),
     }];
     // Built at this board's capacities rather than the host defaults.
-    Driver::init_with_capacities(slot, mac, [link], EmbassyClock, &trickle, &[], &["lora"])
+    let driver =
+        Driver::init_with_capacities(slot, mac, [link], EmbassyClock, &trickle, &[], &["lora"]);
+    driver.seed_session(session);
+    driver
 }
 
 /// Restore the durable record into `driver`, in place. Runs before anything is

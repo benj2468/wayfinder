@@ -1,7 +1,5 @@
-"""Topology builders — wiring vocabulary mirroring `scripts/topology.py`'s
-`diamond`/`complete_graph`/`path`/`shared_lan`, adapted to this in-process
-engine: there are no docker networks here, so a link is a Python `Link`
-object carrying a `Channel` rather than a bare list of member names.
+"""Topology builders: `diamond`, `complete_graph`, `path`, `shared_lan` and
+the rest, each returning the `Link`s of one shape of mesh.
 """
 
 from __future__ import annotations
@@ -74,13 +72,25 @@ def shared_lan(
     medium: Medium | None = None,
     band: Band | None = None,
     hopping: Hopping | None = None,
+    tx_delay_s: float = 0.010,
 ) -> list[Link]:
     """One segment shared by all `names` (a single multi-access link) — every
     member hears every other, with per-pair metrics still evaluated from
     `channel` at delivery time. `medium` makes it a contended radio channel
     (airtime, collisions, duty cycle); `band` is its receivers' passband
-    (`Link.band`), or `hopping` its hop schedule (`Link.hopping`)."""
-    return [Link(tuple(names), channel, medium=medium, band=band, hopping=hopping)]
+    (`Link.band`), or `hopping` its hop schedule (`Link.hopping`).
+    `tx_delay_s` is `Link.tx_delay_s`, the most a radio waits before sending
+    under arrival timing (design 50 §3.2)."""
+    return [
+        Link(
+            tuple(names),
+            channel,
+            medium=medium,
+            band=band,
+            hopping=hopping,
+            tx_delay_s=tx_delay_s,
+        )
+    ]
 
 
 def diamond(a: str, b: str, c: str, d: str, channel: ChannelLike) -> list[Link]:

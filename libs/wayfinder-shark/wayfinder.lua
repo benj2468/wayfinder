@@ -87,6 +87,10 @@ local PKT_ECHO_REPLY = 0x0b
 local PKT_OGM_ECHO = 0x0e
 local PKT_CERT_REPLY = 0x06
 local PKT_MCAST = 0x04
+local PKT_UNICAST_TRACKED = 0x0f
+local PKT_DELIVERY_REPORT = 0x10
+local PKT_UNICAST_TRACKED_OPEN = 0x11
+local PKT_DELIVERY_REPORT_OPEN = 0x12
 local PACKET_TYPES = {
 	[PKT_ORIGINATOR] = "Originator",
 	[0x02] = "Broadcast",
@@ -100,6 +104,10 @@ local PACKET_TYPES = {
 	[PKT_ECHO_REQUEST] = "Echo Request",
 	[PKT_ECHO_REPLY] = "Echo Reply",
 	[PKT_OGM_ECHO] = "Originator Echo",
+	[PKT_UNICAST_TRACKED] = "Tracked Unicast",
+	[PKT_DELIVERY_REPORT] = "Delivery Report",
+	[PKT_UNICAST_TRACKED_OPEN] = "Tracked Unicast (open mesh)",
+	[PKT_DELIVERY_REPORT_OPEN] = "Delivery Report (open mesh)",
 }
 
 -- TVLV record type bytes carried in an Originator packet's tail (libs/batman/src/wire.rs).
@@ -137,6 +145,9 @@ f.flags = ProtoField.uint8("wayfinder.originator.flags", "Flags", base.HEX)
 f.seqno = ProtoField.uint32("wayfinder.originator.seqno", "Sequence Number", base.DEC)
 f.orig = ProtoField.ether("wayfinder.originator.addr", "Originator Address")
 f.reserved = ProtoField.uint8("wayfinder.originator.reserved", "Reserved", base.HEX)
+-- FLAGS and RESERVED together, as the originator signs them (design 68).
+f.revocation_hash = ProtoField.uint16("wayfinder.originator.revocation_hash", "Revocation Hash", base.HEX)
+f.revocations_full = ProtoField.bool("wayfinder.originator.revocations_full", "Revocation List Full")
 f.tq = ProtoField.uint8("wayfinder.originator.tq", "Transmission Quality", base.DEC)
 f.tvlv_len = ProtoField.uint16("wayfinder.originator.tvlv_len", "TVLV Length", base.DEC)
 f.tvlv = ProtoField.bytes("wayfinder.originator.tvlv", "TVLV Data")
@@ -217,6 +228,17 @@ f.echo_seqno = ProtoField.uint16("wayfinder.echo.seqno", "Probe Sequence", base.
 f.echo_req_hops = ProtoField.uint8("wayfinder.echo.req_hops", "Request Hops", base.DEC)
 f.echo_hops = ProtoField.uint8("wayfinder.echo.hops", "Hops", base.DEC)
 f.echo_pad = ProtoField.bytes("wayfinder.echo.pad", "Probe Payload")
+-- Tracked data and delivery reports (design 46; libs/batman/src/wire.rs).
+f.delivery_version = ProtoField.uint8("wayfinder.delivery.version", "Version", base.DEC)
+f.delivery_ttl = ProtoField.uint8("wayfinder.delivery.ttl", "TTL", base.DEC)
+f.delivery_dest = ProtoField.ether("wayfinder.delivery.dest", "Destination")
+f.delivery_orig = ProtoField.ether("wayfinder.delivery.orig", "Origin")
+f.delivery_epoch = ProtoField.uint32("wayfinder.delivery.epoch", "Boot Epoch", base.DEC)
+f.delivery_seqno = ProtoField.uint32("wayfinder.delivery.seqno", "Sequence Number", base.DEC)
+f.delivery_highest = ProtoField.uint32("wayfinder.delivery.highest", "Highest Received", base.DEC)
+f.delivery_bitmap = ProtoField.uint64("wayfinder.delivery.bitmap", "Received Bitmap", base.HEX)
+f.delivery_tag = ProtoField.bytes("wayfinder.delivery.tag", "End-to-End Tag")
+f.delivery_payload = ProtoField.bytes("wayfinder.delivery.payload", "Payload")
 f.ogm_echo_version = ProtoField.uint8("wayfinder.ogm_echo.version", "Version", base.DEC)
 f.ogm_echo_orig = ProtoField.ether("wayfinder.ogm_echo.orig", "Originator Address")
 f.ogm_echo_seqno = ProtoField.uint32("wayfinder.ogm_echo.seqno", "Sequence Number", base.DEC)
@@ -305,6 +327,30 @@ local ECHO = {
 	REQ_HOPS = 17,
 	HOPS = 18,
 	HEADER_LEN = 19,
+}
+
+-- Tag length of design 46's packets, by type: tracked data and the reports
+-- about it. An open mesh has no keys, so its two types carry none.
+local DELIVERY_TAG_LEN = {
+	[PKT_UNICAST_TRACKED] = 8,
+	[PKT_DELIVERY_REPORT] = 16,
+	[PKT_UNICAST_TRACKED_OPEN] = 0,
+	[PKT_DELIVERY_REPORT_OPEN] = 0,
+}
+
+-- Field offsets within those packets. All four share the fields up to SEQNO,
+-- which a report uses for the highest number received. Kept in sync with
+-- libs/batman/src/wire.rs.
+local DELIVERY = {
+	VERSION = 1,
+	TTL = 2,
+	DEST = 3, -- 6 bytes
+	ORIG = 9, -- 6 bytes
+	EPOCH = 15, -- u32, big-endian
+	SEQNO = 19, -- u32, big-endian
+	DATA_LEN = 23, -- the tag, then the payload, follow
+	BITMAP = 23, -- u64, big-endian; reports only
+	REPORT_LEN = 31, -- the tag follows
 }
 
 -- Field offsets within a MembershipCert value (libs/wayfinder-auth/src/cert.rs).
@@ -522,6 +568,36 @@ function wayfinder.dissector(tvb, pinfo, root)
 		return len
 	end
 
+	local tag_len = DELIVERY_TAG_LEN[ptype]
+	if tag_len then
+		local is_report = ptype == PKT_DELIVERY_REPORT or ptype == PKT_DELIVERY_REPORT_OPEN
+		local tag_at = is_report and DELIVERY.REPORT_LEN or DELIVERY.DATA_LEN
+		local body = tag_at + tag_len
+		if len < body then
+			return len
+		end
+		tree:add(f.delivery_version, tvb(DELIVERY.VERSION, 1))
+		tree:add(f.delivery_ttl, tvb(DELIVERY.TTL, 1))
+		tree:add(f.delivery_dest, tvb(DELIVERY.DEST, 6))
+		tree:add(f.delivery_orig, tvb(DELIVERY.ORIG, 6))
+		tree:add(f.delivery_epoch, tvb(DELIVERY.EPOCH, 4))
+		local seqno = tvb(DELIVERY.SEQNO, 4)
+		if is_report then
+			tree:add(f.delivery_highest, seqno)
+			tree:add(f.delivery_bitmap, tvb(DELIVERY.BITMAP, 8))
+		else
+			tree:add(f.delivery_seqno, seqno)
+		end
+		if tag_len > 0 then
+			tree:add(f.delivery_tag, tvb(tag_at, tag_len))
+		end
+		if len > body and not is_report then
+			tree:add(f.delivery_payload, tvb(body, len - body))
+		end
+		pinfo.cols.info = string.format("%s seq=%d", label, seqno:uint())
+		return len
+	end
+
 	if ptype ~= PKT_ORIGINATOR or len < ORIGINATOR.HEADER_LEN then
 		return len
 	end
@@ -532,6 +608,10 @@ function wayfinder.dissector(tvb, pinfo, root)
 	tree:add(f.seqno, tvb(ORIGINATOR.SEQNO, 4))
 	tree:add(f.orig, tvb(ORIGINATOR.ORIG, 6))
 	tree:add(f.reserved, tvb(ORIGINATOR.RESERVED, 1))
+	local hash_hi = tvb(ORIGINATOR.FLAGS, 1):uint()
+	local hash_lo = tvb(ORIGINATOR.RESERVED, 1):uint()
+	tree:add(f.revocation_hash, tvb(ORIGINATOR.RESERVED, 1), hash_hi % 0x80 * 0x100 + hash_lo)
+	tree:add(f.revocations_full, tvb(ORIGINATOR.FLAGS, 1), hash_hi >= 0x80)
 	tree:add(f.tq, tvb(ORIGINATOR.TQ, 1))
 	tree:add(f.tvlv_len, tvb(ORIGINATOR.TVLV_LEN, 2))
 

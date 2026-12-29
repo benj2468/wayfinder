@@ -65,10 +65,10 @@ COPY containers/with-sccache.sh /usr/local/bin/with-sccache
 # ---------------------------------------------------------------------------
 #
 # Pin the builder to the SAME Debian release (bookworm) as the distroless
-# runtime base (debian12 == bookworm). The unsuffixed `rust:1.96-slim` tracks
+# runtime base (debian12 == bookworm). The unsuffixed `rust:1.100.1-slim` tracks
 # the latest Debian (newer glibc); linking against that and running on an older
 # glibc fails at startup with a "GLIBC_x.yz not found" error.
-FROM --platform=$BUILDPLATFORM rust:1.96-slim-bookworm AS builder
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-bookworm AS builder
 
 # protoc is needed by wayfinder-protos' build.rs (prost-build) to compile the
 # management-API .proto files. It's a build-time code generator that runs on
@@ -215,7 +215,7 @@ RUN --mount=type=secret,id=sccache,required=false \
 # TARGETARCH: it runs natively on the build host and its output is byte-identical
 # for every image platform. `--frontend-only` skips the server half, which
 # `builder` already cross-compiled for the real target.
-FROM --platform=$BUILDPLATFORM rust:1.96-slim-bookworm AS site
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-bookworm AS site
 
 # protoc for wayfinder-protos' build.rs — the browser deserializes the same
 # proto types the server encodes, so the wasm build generates them too. curl is
@@ -284,7 +284,7 @@ RUN --mount=type=secret,id=sccache,required=false \
 # and the linker at it per target. It also links zig's compiler-rt, which is
 # what supplies the aarch64 outline-atomics helpers the Nix build has to turn
 # off with `-mno-outline-atomics` instead.
-FROM --platform=$BUILDPLATFORM rust:1.96-slim-bookworm AS builder-static
+FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-bookworm AS builder-static
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends protobuf-compiler xz-utils \

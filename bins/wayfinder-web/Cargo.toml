@@ -153,6 +153,7 @@ mock-node = [
 ]
 
 [dev-dependencies]
+beans-rs = { workspace = true }
 # `tests/render.rs` renders tabs outside a server, and a tab holding a
 # `Resource` spawns its fetcher even to render the fallback — which needs an
 # executor installed. Leptos does not re-export this, so the test harness

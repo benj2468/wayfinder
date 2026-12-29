@@ -54,6 +54,34 @@ const fn fmix32(mut h: u32) -> u32 {
     h
 }
 
+/// A starting state for [`uniform`]'s generator from `seed`, never zero.
+///
+/// Seeds are node identities, and neighbouring ones differ in a few low bits
+/// (sequential MACs). xorshift's first outputs from such seeds share their high
+/// bits, and the jitter reads the high bits, so the seed is avalanched first
+/// (murmur3's 32-bit finaliser). A zero state would make xorshift stick at zero
+/// forever; the constant keeps any identity usable.
+pub const fn seed_rng(seed: u32) -> u32 {
+    let rng = fmix32(seed ^ 0x9E37_79B9);
+    if rng == 0 { 0x9E37_79B9 } else { rng }
+}
+
+/// A duration drawn uniformly from `[0, width)`, advancing the xorshift32 state
+/// `rng` (from [`seed_rng`]). Zero for a zero `width`. For breaking up lockstep
+/// between nodes, never for anything secret.
+pub fn uniform(rng: &mut u32, width: Duration) -> Duration {
+    let mut x = *rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *rng = x;
+    // Scale the 32-bit word onto the window (multiply-shift) rather than
+    // taking it modulo the width: a u32 counts at most ~4.3 s of nanoseconds,
+    // so a modulo leaves every window longer than that bunched at its start —
+    // exactly the lockstep jitter exists to break.
+    Duration::from_nanos(((x as u128 * width.as_nanos()) >> 32) as u64)
+}
+
 impl TrickleTimer {
     /// Build a timer with the given bounds, seeded for jitter, scheduling its
     /// first emission within `[i_min/2, i_min)` after `now`.  `i_max` is clamped
@@ -62,32 +90,15 @@ impl TrickleTimer {
     pub fn new(i_min: Duration, i_max: Duration, now: Duration, seed: u32) -> Self {
         let i_min = i_min.max(Duration::from_nanos(1));
         let i_max = i_max.max(i_min);
-        // Seeds are node identities, and neighbouring ones differ in a few low
-        // bits (sequential MACs). xorshift's first outputs from such seeds
-        // share their high bits, and the jitter reads the high bits, so the
-        // seed is avalanched first (murmur3's 32-bit finaliser). A zero seed
-        // would make xorshift stick at zero forever; the constant keeps any
-        // identity usable.
-        let rng = fmix32(seed ^ 0x9E37_79B9);
         let mut timer = Self {
             i_min,
             i_max,
             interval: i_min,
             next_fire: now,
-            rng: if rng == 0 { 0x9E37_79B9 } else { rng },
+            rng: seed_rng(seed),
         };
         timer.next_fire = now + timer.jittered(i_min);
         timer
-    }
-
-    /// Advance the xorshift32 state and return the next pseudo-random word.
-    fn next_rand(&mut self) -> u32 {
-        let mut x = self.rng;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.rng = x;
-        x
     }
 
     /// A jittered duration uniformly within `[span/2, span)`, per RFC 6206.
@@ -95,13 +106,8 @@ impl TrickleTimer {
         let span_ns = span.as_nanos() as u64;
         let half = span_ns / 2;
         // Width of the half-open window, at least 1 ns.
-        let width = (span_ns - half).max(1);
-        // Scale the 32-bit word onto the window (multiply-shift) rather than
-        // taking it modulo the width: a u32 counts at most ~4.3 s of
-        // nanoseconds, so a modulo leaves every window longer than that
-        // bunched at its start — exactly the lockstep jitter exists to break.
-        let scaled = ((self.next_rand() as u128 * width as u128) >> 32) as u64;
-        Duration::from_nanos(half + scaled)
+        let width = Duration::from_nanos((span_ns - half).max(1));
+        Duration::from_nanos(half) + uniform(&mut self.rng, width)
     }
 
     /// Record that an emission just happened at `now`: schedule the next fire
@@ -129,6 +135,16 @@ impl TrickleTimer {
         if self.next_fire > now + self.i_min {
             let wait = self.jittered(self.i_min);
             self.next_fire = now + wait;
+        }
+    }
+
+    /// [`reset`](Self::reset) for a caller with no clock to hand: a timer that
+    /// has backed off is due at once. One still at `i_min` keeps its jittered
+    /// fire, so nodes that start together do not also emit together.
+    pub fn reset_due(&mut self) {
+        if self.interval > self.i_min {
+            self.interval = self.i_min;
+            self.next_fire = Duration::ZERO;
         }
     }
 
@@ -345,5 +361,20 @@ mod tests {
             until >= I_MIN / 2 && until < I_MIN,
             "post-reset fire {until:?}"
         );
+    }
+
+    /// `reset_due` makes a backed-off timer due at once and restarts its
+    /// backoff, but leaves one that has yet to fire at `i_min` as it is.
+    #[test]
+    fn reset_due_fires_only_a_backed_off_timer() {
+        let mut t = TrickleTimer::new(I_MIN, I_MAX, Duration::ZERO, 5);
+        let first = t.next_fire;
+        t.reset_due();
+        assert_eq!(t.next_fire, first);
+
+        t.on_emit(first);
+        t.reset_due();
+        assert!(t.due(first));
+        assert_eq!(t.interval(), I_MIN);
     }
 }

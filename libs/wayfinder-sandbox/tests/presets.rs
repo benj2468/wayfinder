@@ -155,10 +155,11 @@ mod kill_a_relay {
         let mut e = engine(&s, s.seed);
         let before = at(&mut e, KILL_S - 10);
         let just_before = at(&mut e, KILL_S - 1);
-        assert!(
-            path(&just_before).iter().any(|h| h == VICTIM),
-            "the stream does not use {VICTIM} at the kill: {:?}",
-            path(&just_before)
+        // The path the lab's own run kills too (`failover.py`, `SHOWCASE_SEED`).
+        assert_eq!(
+            path(&just_before),
+            ["team", VICTIM, "n01", "hq"],
+            "the stream does not use {VICTIM} at the kill"
         );
         assert!(
             delivery(&before, &just_before) >= 0.95,
@@ -209,9 +210,14 @@ mod kill_a_relay {
             );
         }
         // On a seed where the stream goes another way the kill is a bystander.
-        // The page says so; this bounds how often a visitor meets that.
+        // The page says so; this bounds how often a visitor meets that. The
+        // team's three neighbours are about equally good, and since nodes wait
+        // before they re-flood (design 61) none of them wins by being first:
+        // over seeds 0-79 the victim carries the stream on 53 (at 78cec435,
+        // with design 47 §11's hold on the advertised next hop). These ten are a
+        // small draw from that, so the bound only keeps the loop above busy.
         assert!(
-            on_path >= 6,
+            on_path >= 2,
             "{VICTIM} carries the stream on only {on_path} of 10 seeds"
         );
     }
@@ -262,19 +268,30 @@ mod jam_the_gateway {
         }
     }
 
+    /// `n01` and `n10` sit at the edge of the jammer's reach, so a run of lost
+    /// adverts empties one of their tables for a few seconds now and then: over
+    /// seeds 0-999 the worst node was cut off for 29% of the samples. A jammer
+    /// 2 dB stronger cuts one off for about half of them, and 3 dB for all.
     #[test]
     fn the_jammer_cuts_the_gateway_and_no_one_else() {
         let s = preset("jam-the-gateway");
         let j = &s.jammers[0];
-        let mid = ((j.on_s + j.off_s.unwrap()) / 2.0) as u64;
+        // By 20 s in, `hq`'s last neighbour has expired.
+        let (from, to) = (j.on_s as u64 + 20, j.off_s.unwrap() as u64);
         for seed in SEEDS {
             let mut e = engine(&s, seed);
-            let snap = at(&mut e, mid);
-            for n in &snap.nodes {
+            let snaps = trace(&mut e, from, to);
+            for (i, n) in s.nodes.iter().enumerate() {
+                let cut = snaps.iter().filter(|x| x.nodes[i].neighbours == 0).count();
                 if n.name == "hq" {
-                    assert_eq!(n.neighbours, 0, "seed {seed}: hq still hears someone");
+                    assert_eq!(cut, snaps.len(), "seed {seed}: hq still hears someone");
                 } else {
-                    assert!(n.neighbours > 0, "seed {seed}: {} is cut off too", n.name);
+                    assert!(
+                        cut * 3 <= snaps.len(),
+                        "seed {seed}: {} is cut off too, for {cut} of {} s",
+                        n.name,
+                        snaps.len()
+                    );
                 }
             }
         }

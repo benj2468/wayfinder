@@ -33,6 +33,8 @@
       "Bash(rm -rf ~*)",
       "Edit(scripts/agents/**)",
       "Write(scripts/agents/**)",
+      "Edit(.crew/**)",
+      "Write(.crew/**)",
       "Edit(.github/**)",
       "Write(.github/**)"
     ]

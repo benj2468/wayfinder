@@ -15,7 +15,17 @@ pub fn uptime_ms() -> u64 {
 }
 
 /// Milliseconds since this process started.
-#[cfg(not(target_os = "none"))]
+///
+/// Always 0 on `wasm32-unknown-unknown`, which has no clock: `Instant::now`
+/// aborts the module there. The browser sandbox runs on a virtual clock and
+/// reads no log or alarm timestamp.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub fn uptime_ms() -> u64 {
+    0
+}
+
+/// Milliseconds since this process started.
+#[cfg(not(any(target_os = "none", all(target_arch = "wasm32", target_os = "unknown"))))]
 pub fn uptime_ms() -> u64 {
     use std::sync::OnceLock;
     use std::time::Instant;

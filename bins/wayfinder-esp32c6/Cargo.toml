@@ -13,7 +13,7 @@ publish = false
 # `libs/wayfinder-esp` is a member here (it names this workspace back with
 # `package.workspace`) so that this board's plain `cargo clippy` lints it, and
 # so CI's `build-embedded` does: clippy runs only on workspace members, and this
-# is the one ESP workspace CI can build. It sits in `default-members` too, since
+# is the one ESP workspace that job builds. It sits in `default-members` too, since
 # a workspace with a root package otherwise acts on that package alone. The
 # Xtensa boards consume it by path.
 members = [".", "../../libs/wayfinder-esp"]

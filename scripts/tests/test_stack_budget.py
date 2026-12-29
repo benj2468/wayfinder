@@ -391,6 +391,50 @@ def test_xtensa_chain_follows_a_tail_jump():
     assert xchain_of(text)[0] == 32 + 0x40
 
 
+# The bytes after a function's last instruction can be a literal pool, which
+# objdump decodes as code and lists under that function. Copied from the ESP32's
+# `--release` image built with a firmware key: `Scalar::index` is 24 bytes, and
+# the 4,888 after it hold curve25519's constants, some of which read as `entry`.
+
+LITERAL_POOL_LISTING = """\
+40112ab8 <index>:
+40112ab8:\tentry\ta1, 32
+40112abb:\tmovi.n\ta8, 31
+40112ac2:\tretw.n
+40112ad0:\tand\ta14, a10, a11
+40113775:\tentry\ta1, 0x2008
+40113881:\tcall8\t400d5a24 <phantom>
+
+40113de8 <asm>:
+40113de8:\tentry\ta1, 48
+"""
+
+
+def test_a_literal_pool_after_a_function_is_not_part_of_it():
+    listing = stack_budget.drop_literal_pools(
+        LITERAL_POOL_LISTING, {0x40112AB8: 0x18, 0x40113DE8: 0}
+    )
+    assert stack_budget.parse_calls(listing, "xtensa")["index"] == (32, set())
+
+
+def test_a_function_with_no_size_is_kept_whole():
+    """Hand-written assembly may carry no size; dropping it would hide a frame."""
+    for sizes in ({0x40113DE8: 0}, {}):
+        listing = stack_budget.drop_literal_pools(LITERAL_POOL_LISTING, sizes)
+        assert dict(stack_budget.parse_frames(listing, "xtensa"))["asm"] == 48
+
+
+def test_function_sizes_read_nm_with_sizes():
+    """Two names for one address (an alias) keep the longer size."""
+    nm = """\
+40112ab8 00000018 t index
+40112ab8 00000010 T alias
+40113de8 T asm
+         U imported
+"""
+    assert stack_budget.function_sizes(nm) == {0x40112AB8: 0x18}
+
+
 # The stack the ESP32's main task runs on. `esp-rtos` hands cpu0's stack,
 # `_stack_end_cpu0.._stack_start_cpu0` as `esp-hal`'s `linkall.x` lays it out,
 # to the main task (`esp_rtos::start`), which is where `#[esp_rtos::main]`'s
@@ -501,6 +545,30 @@ def test_riscv_frame_past_the_immediate_is_counted():
 def test_riscv_li_built_frame_is_counted():
     text = riscv("f", "li\tt0, 0x4", "sub\tsp, sp, t0")
     assert stack_budget.parse_frames(text, "riscv") == [("f", 4)]
+
+
+def test_riscv_shifted_li_frame_is_counted():
+    """A constant too big for `li`'s 12 bits but with nine zero low bits is
+    built with a shift, not a `lui`: `handle_router`'s prologue as CI's stable
+    built it on PR #476, 0x100 + (0x1b << 9) bytes in all."""
+    text = riscv(
+        "handle_router",
+        "addi\tsp, sp, -0x100",
+        "addi\ts0, sp, 0x100",
+        "li\ta3, 0x1b",
+        "slli\ta3, a3, 0x9",
+        "sub\tsp, sp, a3",
+    )
+    assert stack_budget.parse_frames(text, "riscv") == [
+        ("handle_router", 0x100 + (0x1B << 9))
+    ]
+    assert stack_budget.riscv_listing_errors(text) == []
+
+
+def test_riscv_shift_of_an_unknown_register_is_still_an_error():
+    text = riscv("f", "lw\ta3, 0x0(a0)", "slli\ta3, a3, 0x9", "sub\tsp, sp, a3")
+    assert stack_budget.parse_frames(text, "riscv") == []
+    assert len(stack_budget.riscv_listing_errors(text)) == 1
 
 
 def test_riscv_large_epilogue_is_not_a_frame():
@@ -750,3 +818,19 @@ def test_every_esp_chip_has_a_parser_arch():
     is decided by `ARCHES`, not by "anything that is not ARM"."""
     assert set(stack_budget.ARCHES) == {"esp32", "esp32s3", "esp32c6"}
     assert all("FLASH" not in stack_budget.CHIPS[chip] for chip in stack_budget.ARCHES)
+
+
+def test_chain_through_mutual_recursion_is_not_cut_short():
+    """`b` is first reached through `a`, where `a` is already on the path. What
+    it costs there must not be reused where `a` is not."""
+    functions = {
+        "poll": (100, {"b", "z"}),
+        "b": (100, {"a", "big"}),
+        "a": (3000, {"b"}),
+        "big": (20000, set()),
+        "z": (10, {"a"}),
+    }
+    assert (
+        stack_budget.deepest_chain(functions, "poll")[0]
+        == 100 + 10 + 3000 + 100 + 20000
+    )

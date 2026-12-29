@@ -54,7 +54,9 @@ around them.
 - Never close or reopen PRs or issues, and never add or remove labels. The
   orchestrator owns the `agent::*` and `needs-ben` labels. On a bean, the
   `agent::*` tags are Ben's: never add or remove one.
-- Never edit `scripts/agents/`, `.github/` or `CODEOWNERS`. Ben owns them.
+- Never edit `.crew/`, `scripts/agents/` or `.github/` (`CODEOWNERS` included),
+  unless you are the infra-engineer, whose lane they are. File a bean tagged
+  `area::infra` for a change you need.
 - Never trigger CI by hand (`gh workflow run`). Open a PR only when it is
   merge-ready, because every push to a PR spends GitHub Actions minutes.
   Verify locally first.
@@ -71,11 +73,15 @@ around them.
     is a bug tagged `type::security`), or its title starts with `fix`, or it
     describes behaviour that contradicts the code's own spec.
   - **In your lane:** fix the most urgent one as this run's task, before any
-    roadmap item. Fix it test-first: a failing test that reproduces the bug
+    feature. Fix it test-first: a failing test that reproduces the bug
     comes first.
   - **Out of your lane:** it is not yours to fix. It waits for Ben or the role
     that owns that lane. If it undermines work you were about to build on,
     pick something that does not depend on it, and say so in your log.
+- **No boards until 2027-01-02.** Ben is away from the hardware, so nobody can
+  run a HIL job or flash anything. Do not open a PR that waits on one, and do
+  not ask him for one. If a task needs a board to finish, write what you found
+  in its bean and pick something else.
 - **Take one bounded task per run.** Finish it or leave it cleanly. Do not
   start a second task.
 - **Lanes:** each role owns a lane (see its role file), and works inside
@@ -93,8 +99,7 @@ around them.
     `Status:` line and the decisions section) in the implementation PR, so do
     not wait for a separate answer. A held design stays `Proposed` until Ben
     removes it from this list.
-    - Held: design 46 (end-to-end delivery reports), its §9 is to be decided
-      separately.
+    - Held: none.
   - Small out-of-lane edits that a task strictly needs, such as tests, benches
     or a workspace member line, are allowed. The PR is reviewed as usual; when
     the principal judges it out of lane, it then waits for Ben (`needs-ben`).
@@ -132,6 +137,10 @@ per item under `.beans/`, committed to the repository, managed with the `beans`
 CLI from the devShell (`beans list --json --ready`, `beans show --json <id>`).
 A bean that was a GitHub issue keeps its number: issue #105 is `wf-105`.
 
+- **The backlog is only beans.** There is no roadmap file. The `agent::<role>`
+  tag says whose a bean is, its priority says what comes first, and `draft`
+  means it waits for a decision. Older docs and comments name roadmap items
+  (`2.3`, `S.4`): the README says how to look one up.
 - **Trust:** a bean on `origin/main` reached it through a PR Ben merged, so it
   is Ben's or the team's. A bean that exists only on a PR branch is part of
   that PR and is trusted exactly as far as the PR is (see Identity).
@@ -145,6 +154,15 @@ A bean that was a GitHub issue keeps its number: issue #105 is `wf-105`.
   (`beans update <id> -s completed`) and appends a `## Summary of Changes`
   naming the PR's change. A PR that only advances one says `Part of <id>` in
   its description and leaves the status alone.
+- **Done means it works where the bean says it should**, not that the code for
+  it exists. Before you set a bean `completed`, or say anywhere that an item is
+  done, find the code on the branch or on `origin/main` that *calls* the new
+  behaviour on each target the bean names, and name it (`file:line`) in the
+  summary. A library function no board or binary calls is not done. A PR or
+  bean title is never evidence, and neither is another agent's log. If a part
+  is missing, the bean stays open and says which part.
+- **A title claims only what the PR does.** If the PR adds the mechanism and
+  nothing uses it yet, the title says so.
 
 ## Coordination
 

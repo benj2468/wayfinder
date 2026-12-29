@@ -45,6 +45,7 @@ serde = { version = "1.0.228", default-features = false, features = [
 dynosaur = { workspace = true, optional = true }
 
 [dev-dependencies]
+beans-rs = { workspace = true }
 tracing-test = "0.2.6"
 serde_yaml = "0.9.34"
 # Tests construct certs/revocations, which need the std-only certificate

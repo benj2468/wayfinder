@@ -31,7 +31,7 @@ pub mod wire;
 /// is built with, as a module of named constants.
 ///
 /// The routing core's tables are const-generic so a constrained node can trade
-/// mesh scale for RAM, but `CentralRouter` alone takes eleven const arguments —
+/// mesh scale for RAM, but `CentralRouter` alone takes thirteen const arguments —
 /// far past what should be written positionally, where transposing two numbers
 /// silently produces a working router with the wrong shape. A profile names
 /// each capacity once; the applicator macro in each crate (`router_for!`,
@@ -81,7 +81,9 @@ macro_rules! define_profile {
             revoked: $revoked:expr,
             in_flight_cert_requests: $in_flight:expr,
             pending_replies: $pending_replies:expr,
-            max_frame_len: $max_frame_len:expr $(,)?
+            max_frame_len: $max_frame_len:expr
+            $(, tracked_dests: $tracked_dests:expr, reporting_sources: $reporting_sources:expr)?
+            $(,)?
         }
     ) => {
         $(#[$meta])*
@@ -114,6 +116,13 @@ macro_rules! define_profile {
             /// tap/UDP host link needs -- the driver's staging buffers are
             /// this wide, per interface.
             pub const MAX_FRAME_LEN: usize = $max_frame_len;
+            /// Destinations whose delivery this node tracks at once (design
+            /// 46). Zero unless the profile names it, which is right for a
+            /// relay: it has no traffic of its own.
+            pub const TRACKED_DESTS: usize = 0 $(+ $tracked_dests)?;
+            /// Sources this node reports delivery back to at once (design 46).
+            /// Zero unless the profile names it.
+            pub const REPORTING_SOURCES: usize = 0 $(+ $reporting_sources)?;
         }
     };
 }

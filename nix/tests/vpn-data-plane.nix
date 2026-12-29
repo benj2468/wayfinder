@@ -64,9 +64,9 @@
 # deployment gets, and reusing them keeps this container an honest stand-in
 # for one. What the module *cannot* do is render this spoke's `UdpMulti`
 # link: `discovery_addr` is a Tailscale address that does not exist until
-# after `tailscale up`, and `services.wayfinder.config` is rendered once, at
+# after `tailscale up`, and the node's `config` is rendered once, at
 # build time, into an immutable store path — there is no config value that
-# would be correct yet. So `services.wayfinder.config` here is left at its
+# would be correct yet. So `nodes.wayfinder.config` here is left at its
 # default (`{}`; never read) and the module's own unit definition is
 # overridden with `lib.mkForce` on exactly the two properties that need to
 # differ: `wantedBy` (never start on boot, same reason `ca-provider.nix`
@@ -138,7 +138,10 @@ let
         loginServer = "https://hub:8080";
       };
 
-      services.wayfinder.enable = true;
+      services.wayfinder = {
+        enable = true;
+        nodes.wayfinder = { };
+      };
 
       systemd.services.wayfinder = {
         wantedBy = lib.mkForce [ ];
@@ -207,7 +210,7 @@ testers.nixosTest {
 
         services.wayfinder = {
           enable = true;
-          config = {
+          nodes.wayfinder.config = {
             server = {
               type = "Tls";
               addr = "0.0.0.0:7700";
@@ -404,15 +407,15 @@ testers.nixosTest {
             # `wayfinder.nix` module's own tmpfiles rule (active once
             # services.wayfinder.enable = true), owned wayfinder:wayfinder.
             seed_b64 = hub.succeed(
-                "wayfinder-ctl cert keygen --out-seed /tmp/spoke.seed >/dev/null; "
-                "base64 -w0 /tmp/spoke.seed"
+                f"wayfinder-ctl cert keygen --out-seed /tmp/{name}.seed >/dev/null; "
+                f"base64 -w0 /tmp/{name}.seed"
             ).strip()
             node.succeed(f"echo {seed_b64} | base64 -d > /var/lib/wayfinder/identity.seed")
             now = int(hub.succeed("date +%s").strip())
             hub.succeed(
                 "wayfinder-ctl cert issue "
                 "--ca-seed /var/lib/wayfinder/root.seed --mesh-id 0x5741594e "
-                "--node-seed /tmp/spoke.seed "
+                f"--node-seed /tmp/{name}.seed "
                 f"--not-before {now - 60} --not-after {now + 31536000} "
                 "--out-cert /tmp/spoke.cert"
             )

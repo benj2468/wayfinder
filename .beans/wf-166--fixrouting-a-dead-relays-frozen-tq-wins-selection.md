@@ -1,10 +1,10 @@
 ---
 # wf-166
 title: 'fix(routing): a dead relay''s frozen TQ wins selection back until its path ages out'
-status: todo
+status: completed
 type: bug
 created_at: 2026-11-29T04:56:21Z
-updated_at: 2026-12-21T23:30:00Z
+updated_at: 2026-12-22T21:40:00Z
 ---
 
 🤖 **routing-engineer**:
@@ -64,3 +64,11 @@ _Migrated from GitHub issue #166 (deleted after the move to beans, 2026-12-15), 
 ## Unblocked (2026-12-21)
 
 Ben accepted design 34 with §9's recommended rule: overdue at 1.5×, and passed by a path two numbers ahead that was heard more than 1.5 intervals later. This is the first of the three routing fixes; wf-227 (design 41) and wf-230 (design 43, path slots) follow it.
+
+## Summary of Changes
+
+- `BatmanEngine` ranks a path that has missed two rounds, while another path delivered them, below every path still delivering (design 34, now in `docs/design/implemented/`). `select_path` and `next_hop_unproven_ok` share the one ranking.
+- In `failover.py` over seeds 0-59, the median time to reroute falls from 5.4 s to 1.8 s, and delivery over the 10 s after the relay dies rises from 48% to 84%. Delivery with no failure does not change measurably on default, faded or moving fields, and falls 0.9 points on still fields of three to seven hops (design 34 §11).
+- `sim/tests/test_failover.py` now holds the 10 s after a reroute to 90%, up from 75%.
+- Deep moving fields loop more (0.09% to 0.19% of reachable pairs), so that ceiling in `sim/tests/test_mobility_sweep.py` went from 0.10% to 0.25%.
+- Not fixed here: a path that is alive but rarely heard (wf-227).

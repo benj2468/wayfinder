@@ -1,9 +1,9 @@
 //! Capacity-erased access to a [`CentralRouter`](crate::CentralRouter).
 //!
-//! [`CentralRouter`](crate::CentralRouter) is const-generic over eleven table
+//! [`CentralRouter`](crate::CentralRouter) is const-generic over thirteen table
 //! capacities so one routing core serves both a Linux gateway and a
 //! kilobytes-of-RAM MCU. That is right for the *type*, but it is a tax on every
-//! generic function written against it: each has to re-declare all eleven and
+//! generic function written against it: each has to re-declare all thirteen and
 //! then re-apply them to the router type, which buries the arguments that
 //! actually vary under thirty lines of boilerplate.
 //!
@@ -52,12 +52,14 @@ use interfaces::link::LinkMetrics;
 
 use crate::CentralRouter;
 use crate::EgressInterface;
+use crate::LocalFrame;
 use crate::LocalSendError;
 use crate::McastPlan;
 use crate::RxOutcome;
 use crate::auth::OgmAuth;
 use crate::features::LinkFeatures;
 use crate::link::LinkSpeed;
+use crate::load::TxDrop;
 use interfaces::engine::FrameSink;
 
 /// The operations generic code performs on a router's opt-in authentication
@@ -75,6 +77,12 @@ pub trait OgmAuthOps {
     /// `frame` is the frame body the tag covers; `trailer` is the reserved
     /// trailing bytes to write into.
     fn tag_directed(&mut self, dst: Mac, frame: &[u8], trailer: &mut [u8]) -> Option<usize>;
+
+    /// Count one pairwise-tagged directed frame as committed to next hop
+    /// `dst`: call it once the frame has at least one interface to go out on,
+    /// never merely because it was tagged. See
+    /// [`OgmAuth::note_directed_sent`].
+    fn note_directed_sent(&mut self, dst: Mac, frame: &[u8]);
 
     /// Whether `trailer` is a valid pairwise tag from `src` over `frame`.
     ///
@@ -122,6 +130,10 @@ impl<
         OgmAuth::tag_directed(self, dst, frame, trailer)
     }
 
+    fn note_directed_sent(&mut self, dst: Mac, frame: &[u8]) {
+        OgmAuth::note_directed_sent(self, dst, frame)
+    }
+
     fn verify_directed(&mut self, src: Mac, frame: &[u8], trailer: &[u8]) -> bool {
         OgmAuth::verify_directed(self, src, frame, trailer)
     }
@@ -154,7 +166,7 @@ impl<
 /// A mesh router, with its table capacities erased.
 ///
 /// Implemented once for every [`CentralRouter`](crate::CentralRouter) capacity
-/// profile, so a driver writes `R: RouterOps` instead of eleven const
+/// profile, so a driver writes `R: RouterOps` instead of thirteen const
 /// arguments. See the [module docs](self) for scope and rationale.
 pub trait RouterOps {
     /// This router's authentication state type — [`OgmAuth`] at whatever
@@ -205,14 +217,18 @@ pub trait RouterOps {
         tx_buf: &'tx mut [u8],
     ) -> Option<LinkFrameData<'tx>>;
 
-    /// The largest payload the engine writes for this node's own OGM before
+    /// Do the upkeep [`poll`](Self::poll) does, without an OGM, for a due
+    /// interface whose `tx_ogm` is off. See [`CentralRouter::poll_silently`].
+    fn poll_silently(&mut self, now: Duration);
+
+    /// The payload the engine writes for this node's own OGM before
     /// authentication adds to it: the OGM header plus a multicast TVLV naming
-    /// as many groups as the profile holds (design 45 §3.4).
+    /// the groups joined now (design 45 §3.4).
     ///
     /// The engine writes that much into `poll`'s buffer with no bounds check,
     /// so a driver sizing the buffer to a link's cap must not call `poll` with
-    /// less. Computed from the profile's own constants, so it always matches
-    /// the engine it guards.
+    /// less. It is not what the profile has room for: the `host` profile holds
+    /// 64 groups, 406 B, and a node in none of them fits a BLE frame.
     fn ogm_floor(&self) -> usize;
 
     /// Produce a due keep-alive into `tx_buf`, if one is due.
@@ -267,6 +283,44 @@ pub trait RouterOps {
     /// documents: a probe left riding the OGM schedule waits up to a full
     /// `i_max` on a settled mesh, by which time it has timed out.
     fn next_ping_after(&self, now: Duration) -> Option<Duration>;
+
+    /// Make re-floods wait a random time. The caller must then service
+    /// [`poll_reflood`](Self::poll_reflood). See
+    /// [`CentralRouter::pace_refloods`](crate::CentralRouter::pace_refloods).
+    fn pace_refloods(&mut self);
+
+    /// Produce the next re-flood due by `now` into `tx_buf`, with the interface
+    /// it leaves on. See
+    /// [`CentralRouter::poll_reflood`](crate::CentralRouter::poll_reflood).
+    fn poll_reflood<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)>;
+
+    /// Time from `now` until the next waiting re-flood is due, or `None` when
+    /// none waits. A shell that sleeps must fold this into the same `min` as
+    /// [`next_broadcast_after`](Self::next_broadcast_after), or a re-flood
+    /// waits for whatever wakes the loop next.
+    fn next_reflood_after(&self, now: Duration) -> Option<Duration>;
+
+    /// Produce one delivery report this node owes into `tx_buf`, and judge the
+    /// frames whose own report is overdue. Call until it returns `None`. See
+    /// [`CentralRouter::poll_delivery`].
+    fn poll_delivery<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>>;
+
+    /// Take back tracked data that was built and then not sent.
+    /// See [`CentralRouter::void_tracked`].
+    fn void_tracked(&mut self, packet: &[u8]);
+
+    /// Time from `now` until [`poll_delivery`](Self::poll_delivery) next has
+    /// work, or `None` while no tracked traffic is waiting. A shell that sleeps
+    /// must fold this into the same `min` as its siblings.
+    fn next_delivery_after(&self, now: Duration) -> Option<Duration>;
 
     /// Set interface `idx`'s Trickle bounds, so a fast LAN link and a slow LoRa
     /// link back off on their own schedules.
@@ -337,6 +391,14 @@ pub trait RouterOps {
     /// Fold `bytes` transmitted on interface `idx` into its rate estimator.
     fn record_tx(&mut self, idx: usize, bytes: usize, now: Duration);
 
+    /// Record a frame interface `idx` did not send, returning whether that is
+    /// now happening to a large share of its frames.
+    fn record_tx_drop(&mut self, idx: usize, drop: TxDrop, now: Duration) -> bool;
+
+    /// Record how many frames one pass staged and how many a full buffer
+    /// refused, returning whether many recent passes now refuse something.
+    fn record_staged(&mut self, accepted: usize, refused: usize) -> bool;
+
     /// Number of originators currently in the routing table.
     fn originator_count(&self) -> usize;
 
@@ -365,7 +427,7 @@ pub trait RouterOps {
         dest: Mac,
         payload: &[u8],
         tx_buf: &'tx mut [u8],
-    ) -> Result<LinkFrameData<'tx>, LocalSendError>;
+    ) -> Result<LocalFrame<'tx>, LocalSendError>;
 
     /// Wrap host data for a whole set of multicast listeners, emitting one
     /// frame per next hop into `out`. See [`CentralRouter::handle_local_mcast`].
@@ -541,6 +603,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterOps
     for CentralRouter<
         ORIGINATORS,
@@ -554,6 +618,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     type Auth = OgmAuth<NEIGHBOR_KEYS, REVOKED, IN_FLIGHT_CERT_REQUESTS, PENDING_REPLIES>;
@@ -585,10 +651,18 @@ impl<
         Self::poll(self, now, iface_idx, tx_buf)
     }
 
+    fn poll_silently(&mut self, now: Duration) {
+        Self::poll_silently(self, now)
+    }
+
     fn ogm_floor(&self) -> usize {
-        core::mem::size_of::<batman::wire::BatmanOgmPacket>()
-            + core::mem::size_of::<batman::wire::BatmanTvlvHdr>()
-            + LOCAL_MCAST * core::mem::size_of::<Mac>()
+        let groups = core::mem::size_of_val(self.batman.local_mcast_groups());
+        let record = if groups == 0 {
+            0
+        } else {
+            core::mem::size_of::<batman::wire::BatmanTvlvHdr>() + groups
+        };
+        core::mem::size_of::<batman::wire::BatmanOgmPacket>() + record
     }
 
     fn poll_keepalive<'tx>(&mut self, tx_buf: &'tx mut [u8]) -> Option<LinkFrameData<'tx>> {
@@ -621,6 +695,38 @@ impl<
 
     fn next_ping_after(&self, now: Duration) -> Option<Duration> {
         Self::next_ping_after(self, now)
+    }
+
+    fn pace_refloods(&mut self) {
+        Self::pace_refloods(self);
+    }
+
+    fn poll_reflood<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)> {
+        Self::poll_reflood(self, now, tx_buf)
+    }
+
+    fn next_reflood_after(&self, now: Duration) -> Option<Duration> {
+        Self::next_reflood_after(self, now)
+    }
+
+    fn poll_delivery<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<LinkFrameData<'tx>> {
+        Self::poll_delivery(self, now, tx_buf)
+    }
+
+    fn void_tracked(&mut self, packet: &[u8]) {
+        Self::void_tracked(self, packet);
+    }
+
+    fn next_delivery_after(&self, now: Duration) -> Option<Duration> {
+        Self::next_delivery_after(self, now)
     }
 
     fn configure_interface_ogm(
@@ -694,6 +800,14 @@ impl<
         Self::record_tx(self, idx, bytes, now);
     }
 
+    fn record_tx_drop(&mut self, idx: usize, drop: TxDrop, now: Duration) -> bool {
+        Self::record_tx_drop(self, idx, drop, now)
+    }
+
+    fn record_staged(&mut self, accepted: usize, refused: usize) -> bool {
+        Self::record_staged(self, accepted, refused)
+    }
+
     fn originator_count(&self) -> usize {
         Self::originator_count(self)
     }
@@ -720,7 +834,7 @@ impl<
         dest: Mac,
         payload: &[u8],
         tx_buf: &'tx mut [u8],
-    ) -> Result<LinkFrameData<'tx>, LocalSendError> {
+    ) -> Result<LocalFrame<'tx>, LocalSendError> {
         Self::handle_local(self, now, dest, payload, tx_buf)
     }
 
@@ -788,6 +902,8 @@ impl<
     const REVOKED: usize,
     const IN_FLIGHT_CERT_REQUESTS: usize,
     const PENDING_REPLIES: usize,
+    const TRACKED_DESTS: usize,
+    const REPORTING_SOURCES: usize,
 > RouterAuthOps
     for CentralRouter<
         ORIGINATORS,
@@ -801,6 +917,8 @@ impl<
         REVOKED,
         IN_FLIGHT_CERT_REQUESTS,
         PENDING_REPLIES,
+        TRACKED_DESTS,
+        REPORTING_SOURCES,
     >
 {
     fn poll_challenge<'tx>(
@@ -883,7 +1001,7 @@ mod tests {
     type TinyRouter = crate::router_for!(tiny);
 
     /// The whole point of the trait: **one** generic signature, naming a single
-    /// type parameter instead of eleven const arguments, drives a router at any
+    /// type parameter instead of thirteen const arguments, drives a router at any
     /// capacity profile.
     ///
     /// Returns the OGM this router emitted, so the caller can assert the
@@ -915,43 +1033,36 @@ mod tests {
         Some(emitted)
     }
 
-    /// `ogm_floor` is the largest payload `produce_periodic_broadcast` writes
-    /// (design 45 §3.4): the bare OGM plus a multicast TVLV naming every group
-    /// the profile can hold. A driver that hands `poll` a buffer shorter than
-    /// this risks an out-of-bounds write in the engine, so the floor must be
-    /// exactly what the engine writes, at every profile, and not a constant
-    /// that drifts from it.
+    /// `ogm_floor` is the payload `produce_periodic_broadcast` writes next (design
+    /// 45 §3.4): the bare OGM plus a multicast TVLV naming every joined group. A
+    /// driver that hands `poll` a buffer shorter than that has the engine write
+    /// out of bounds, and one that asks for more keeps a node off links it fits.
     #[test]
-    fn ogm_floor_is_the_largest_ogm_the_engine_writes() {
-        // More groups than any profile holds: the engine keeps as many as fit.
+    fn ogm_floor_is_the_ogm_the_engine_writes() {
+        fn check<R: RouterOps>(router: &mut R, joined: usize) {
+            let mut tx = [0u8; 1500];
+            let written = router
+                .poll(Duration::ZERO, 0, &mut tx)
+                .expect("an OGM is produced")
+                .payload
+                .len();
+            assert_eq!(router.ogm_floor(), written);
+            let groups = if joined == 0 { 0 } else { 4 + joined * 6 };
+            assert_eq!(written, 18 + groups, "{joined} groups");
+        }
         let groups: alloc::vec::Vec<Mac> = (0..=u8::MAX)
             .map(|n| Mac([0x01, 0x00, 0x5e, 0, 1, n]))
             .collect();
-        let mut tx = [0u8; 1500];
 
-        let mut default_router: CentralRouter = CentralRouter::new(mac(1));
-        default_router.set_local_mcast_groups(Duration::ZERO, &groups);
-        let written = default_router
-            .poll(Duration::ZERO, 0, &mut tx)
-            .expect("an OGM is produced")
-            .payload
-            .len();
-        assert_eq!(RouterOps::ogm_floor(&default_router), written);
-        assert_eq!(written, 18 + 4 + 16 * 6, "design 45 §3.4 quotes 118 B");
-
+        let mut router: CentralRouter = CentralRouter::new(mac(1));
+        // The engine keeps as many groups as the profile holds.
+        for (named, joined) in [(0, 0), (1, 1), (16, 16), (256, 16)] {
+            router.set_local_mcast_groups(Duration::ZERO, &groups[..named]);
+            check(&mut router, joined);
+        }
         let mut tiny = TinyRouter::with_capacities(mac(1));
         tiny.set_local_mcast_groups(Duration::ZERO, &groups);
-        let written = tiny
-            .poll(Duration::ZERO, 0, &mut tx)
-            .expect("an OGM is produced")
-            .payload
-            .len();
-        assert_eq!(RouterOps::ogm_floor(&tiny), written);
-        assert_eq!(
-            written,
-            18 + 4 + 4 * 6,
-            "a smaller profile lowers the floor"
-        );
+        check(&mut tiny, 4);
     }
 
     /// The contract, stated once: the same generic function drives the default

@@ -27,7 +27,7 @@
 //! is then the only thing the test talks to.
 //!
 //! That leaves the board running the echo firmware afterwards, not a mesh
-//! node. Reflash it (`cargo run --release` in `bins/wayfinder-wl55jc`) before
+//! node. Reflash it (`just flash-wl55jc`) before
 //! using it as one.
 
 use std::time::Duration;

@@ -15,24 +15,28 @@
 # Compare a local build only with another local build.
 #
 # The gate covers the five images `build-stack-budget` links. The ESP32 and
-# ESP32-S3 need Espressif's Xtensa compiler, which CI does not have, and CI
-# only lints the DK's bootloader, so it links no image of it to measure.
+# ESP32-S3 are linked in a job of their own (`build-xtensa`), which does not
+# measure them, and CI only lints the DK's bootloader, so it links no image of
+# it to measure.
 #
-# Each budget was set at the size CI measured on 2026-12-18 (PR #386's first
-# run) plus about 10%, rounded up to a KiB. That is a tripwire, not a
-# design: what each board *should* stay under is roadmap P.6's question. The
-# heap budgets are exact, because a heap only changes when someone changes
-# `HEAP_SIZE_BYTES`, and that change should come with its budget. Raising a
-# budget is fine; do it in the PR that needs it, and say why there, so review
-# sees the cost.
+# Unless its board says otherwise, each budget was set at the size CI measured
+# on 2026-12-18 (PR #386's first run) plus about 10%, rounded up to a KiB.
+# That is a tripwire, not a design: what each board *should* stay under is
+# wf-k0qy's question. The heap budgets are exact, because a heap only changes
+# when someone changes `HEAP_SIZE_BYTES`, and that change should come with its
+# budget. Raising a budget is fine; do it in the PR that needs it, and say why
+# there, so review sees the cost.
 #
 # A board CI measures with no entry here fails the check, and so does an
 # entry for a board CI no longer measures: both are boards nothing gates.
 
-# nRF52840 DK. CI measured flash 335,200, statics 101,836. The application
-# links into the 488 KiB ACTIVE slot in `memory.x` (499,712 B).
+# nRF52840 DK, built with a firmware key so that the update path is in the
+# image. The flash budget was set again for that on 2026-12-28: CI measured
+# 355,016 without a key (e891f504) and the key adds 11,064. The statics budget
+# is still from 2026-12-18, when CI measured 101,836. The application links
+# into the 488 KiB ACTIVE slot in `memory.x` (499,712 B).
 [boards.nrf52840]
-flash = 369_664
+flash = 403_456
 statics = 112_640
 heap = 32_768
 
@@ -59,8 +63,13 @@ flash = 232_448
 statics = 33_792
 heap = 2_048
 
-# ESP32-C6. CI measured flash 334,366, statics 82,708.
+# ESP32-C6. CI measured flash 427,594, statics 87,476 on Rust 1.100.1. On
+# 1.96.1 a local build of the same tree is 351,312. The likely cause: this board's only link
+# is `MeshLink::Absent`, whose `recv` never returns, and 1.96 used that to leave
+# out most of the router's receive path. Its image has 2 `batman` log callsites
+# where 1.100's has 37. A board with a radio needs that code, so the budget is
+# set for the larger image.
 [boards.esp32c6]
-flash = 368_640
+flash = 460_800
 statics = 91_136
 heap = 32_768

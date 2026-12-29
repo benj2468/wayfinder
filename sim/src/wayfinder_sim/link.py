@@ -13,14 +13,14 @@ import math
 from .channel import Channel
 from .hopping import Hopping
 from .interference import Band, validate_band
-from .medium import Medium
+from .medium import LoRaPhy, Medium
 
 
 @dataclasses.dataclass
 class Link:
     """`endpoints` names the member `Node`s (by `Node.name`), at least two
-    distinct. `name` defaults to the endpoints joined with `-`, matching
-    `scripts/topology.py`'s deterministic-name convention. `trickle`, if set,
+    distinct. `name` defaults to the endpoints joined with `-`.
+    `trickle`, if set,
     overrides every member's `Node.trickle` for the interface this link
     creates on that node. `tx_keepalive_interval_ms`, if set, likewise
     overrides every member's `Node.tx_keepalive_interval_ms` for that
@@ -41,7 +41,8 @@ class Link:
     `Simulation(timing="arrival")`; tick timing ignores it. The default 10 ms
     is a de-synchronising value borrowed from BLE's `advDelay`, not a model of
     any driver here. A scenario standing for a radio that sends at once (both
-    LoRa drivers) sets 0. A link with no `medium` still delays: frames leave
+    LoRa drivers) sets 0, and so must one whose `medium` has `csma`: its backoff
+    does this job. A link with no `medium` still delays: frames leave
     in the order they were staged, each waiting for the one before it."""
 
     endpoints: tuple[str, ...]
@@ -67,10 +68,31 @@ class Link:
                 f"link {self.name!r}: tx_delay_s={self.tx_delay_s} is not a "
                 "finite time >= 0"
             )
+        if self.tx_delay_s > 0.0 and self.medium is not None and self.medium.csma:
+            raise ValueError(
+                f"link {self.name!r}: set tx_delay_s=0 with csma, whose random "
+                "backoff replaces it"
+            )
         if self.band is not None and self.hopping is not None:
             raise ValueError(
                 f"link {self.name!r}: a link hops or sits on one band, not both"
             )
+
+    @property
+    def speed(self) -> str:
+        """How fast its routers are told it is: `"slow"`, `"medium"` or
+        `"fast"`, the classes a node's config gives each link (design 52). Read
+        off the medium's bit rate, so a link with no medium is `"medium"`, the
+        config's own default."""
+        phy = self.medium.phy if self.medium is not None else None
+        if isinstance(phy, LoRaPhy):
+            return "slow"
+        bitrate_bps = getattr(phy, "bitrate_bps", None)
+        if bitrate_bps is None:
+            return "medium"
+        if bitrate_bps < 100e3:
+            return "slow"
+        return "fast" if bitrate_bps > 2e6 else "medium"
 
     def band_at(self, t_s: float) -> Band | None:
         """The passband its receivers listen on at `t_s`: the current hop

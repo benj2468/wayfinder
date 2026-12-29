@@ -95,6 +95,7 @@ fn link_set_leaves_unnamed_gates_unchanged() {
         rx_ogm,
         tx_data,
         rx_data,
+        track_data,
         ..
     }) = parse(&["link", "set", "--iface", "3", "--tx-ogm", "false"])
     else {
@@ -105,6 +106,7 @@ fn link_set_leaves_unnamed_gates_unchanged() {
     assert_eq!(rx_ogm, None);
     assert_eq!(tx_data, None);
     assert_eq!(rx_data, None);
+    assert_eq!(track_data, None);
 }
 
 // ── auth: this node's own credential, and how it advertises it ──────────────

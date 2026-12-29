@@ -319,6 +319,30 @@ mod ogm_processing {
         assert_eq!(forwarded_ogm.tq, 235); // Attenuated from 245 to 235
     }
 
+    /// The originator signs both bytes (design 68 §3.2), so a relay that changed
+    /// one would have its copy rejected.
+    #[test]
+    fn a_relayed_ogm_keeps_both_revocation_hash_bytes() {
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        let mut ogm_payload = make_ogm(3, 1, 245, 50);
+        ogm_payload[3] = 0x92;
+        ogm_payload[14] = 0x34;
+        let frame_bytes = make_link_frame(2, 0xff, ETH_P_BATMAN, ogm_payload);
+        let mut reply_buffer = [0u8; 256];
+        let mut reply = LinkFrameDataMut::from(&mut reply_buffer[..]);
+
+        engine.handle_rx(
+            core::time::Duration::ZERO,
+            parse_link_frame(&frame_bytes),
+            None,
+            &mut reply,
+            &mut (),
+        );
+
+        assert_eq!(reply.protocol, ETH_P_BATMAN, "relayed");
+        assert_eq!((reply.payload[3], reply.payload[14]), (0x92, 0x34));
+    }
+
     /// A relay whose egress `reply` buffer is too small to hold even the fixed
     /// OGM header must skip the re-flood, not panic — same reasoning as the
     /// broadcast/unicast/mcast relay paths.
@@ -683,6 +707,120 @@ mod unicast_forwarding {
 
         // Should be consumed (dropped) - no route known
         assert!(matches!(action, RoutingAction::Consumed));
+    }
+}
+
+/// Design 46's four packet types on a relay, which holds no state for them and
+/// may be a board built with none of the ledger code.
+#[cfg(test)]
+mod delivery_packets {
+    use super::*;
+
+    /// Each type with the length of its header.
+    const TYPES: [(BatmanPacketType, usize); 4] = [
+        (BatmanPacketType::UnicastTracked, 31),
+        (BatmanPacketType::UnicastTrackedOpen, 23),
+        (BatmanPacketType::DeliveryReport, 47),
+        (BatmanPacketType::DeliveryReportOpen, 31),
+    ];
+
+    /// A packet of `ty` for `dest`, `len` bytes long, with every byte past the
+    /// destination distinct so a relay that disturbs one is caught.
+    fn packet(ty: BatmanPacketType, dest: u8, ttl: u8, len: usize) -> Vec<u8> {
+        let mut out = vec![ty.as_u8(), crate::wire::BATMAN_VERSION, ttl];
+        out.extend_from_slice(mac(dest).as_bytes());
+        out.extend((out.len()..len).map(|i| i as u8));
+        out.truncate(len);
+        out
+    }
+
+    /// An engine at node 1 with a route to node 5 through node 2.
+    fn relay() -> BatmanEngine<8> {
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        let ogm = make_link_frame(2, 0xff, ETH_P_BATMAN, make_ogm(5, 1, 255, 50));
+        let mut buf = [0u8; 256];
+        let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+        engine.handle_rx(
+            core::time::Duration::ZERO,
+            parse_link_frame(&ogm),
+            None,
+            &mut reply,
+            &mut (),
+        );
+        engine
+    }
+
+    /// Hand `payload` to `engine`, returning its verdict and what it relayed:
+    /// the next hop and the bytes, or `None`.
+    fn rx(
+        engine: &mut BatmanEngine<8>,
+        payload: Vec<u8>,
+    ) -> (RoutingAction, Option<(Mac, Vec<u8>)>) {
+        let len = payload.len();
+        let frame = make_link_frame(3, 1, ETH_P_BATMAN, payload);
+        let mut buf = [0u8; 256];
+        let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+        let action = engine.handle_rx(
+            core::time::Duration::ZERO,
+            parse_link_frame(&frame),
+            None,
+            &mut reply,
+            &mut (),
+        );
+        let relayed = (reply.protocol != 0).then(|| (reply.dst, reply.payload[..len].to_vec()));
+        (action, relayed)
+    }
+
+    /// Test 1: a relay spends one hop and changes nothing else.
+    #[test]
+    fn a_relay_changes_only_the_ttl() {
+        for (ty, header) in TYPES {
+            let sent = packet(ty, 5, 10, header + 20);
+            let (action, relayed) = rx(&mut relay(), sent.clone());
+            assert!(matches!(action, RoutingAction::Consumed), "{ty:?}");
+
+            let mut want = sent;
+            want[2] = 9;
+            assert_eq!(relayed, Some((mac(2), want)), "{ty:?}");
+        }
+    }
+
+    /// The hop limit stops a packet caught in a loop.
+    #[test]
+    fn an_expired_packet_is_dropped() {
+        for (ty, header) in TYPES {
+            let (action, relayed) = rx(&mut relay(), packet(ty, 5, 1, header));
+            assert!(matches!(action, RoutingAction::Consumed), "{ty:?}");
+            assert_eq!(relayed, None, "{ty:?}");
+        }
+    }
+
+    /// The destination's engine hands the packet up and relays nothing.
+    #[test]
+    fn a_packet_for_this_node_is_delivered() {
+        for (ty, header) in TYPES {
+            let (action, relayed) = rx(&mut relay(), packet(ty, 1, 10, header));
+            assert!(matches!(action, RoutingAction::DeliverLocal), "{ty:?}");
+            assert_eq!(relayed, None, "{ty:?}");
+        }
+    }
+
+    /// Test 1: every length short of the full header is dropped, at the
+    /// destination and at a relay, without a panic.
+    #[test]
+    fn a_truncated_header_is_dropped() {
+        for (ty, header) in TYPES {
+            for len in 2..header {
+                for dest in [1, 5] {
+                    let (action, relayed) = rx(&mut relay(), packet(ty, dest, 10, len));
+                    assert!(
+                        matches!(action, RoutingAction::Consumed),
+                        "{ty:?} at {len} bytes"
+                    );
+                    assert_eq!(relayed, None, "{ty:?} at {len} bytes");
+                }
+            }
+        }
     }
 }
 
@@ -1346,6 +1484,40 @@ mod mcast_membership {
             !engine.mcast_listeners(g2).any(|m| m == mac(5)),
             "g2 membership should have been pruned"
         );
+    }
+
+    /// An OGM that says it left its groups out changes nothing, and is passed on
+    /// still saying so. The next one without the mark prunes again.
+    #[test]
+    fn groups_left_out_of_an_ogm_are_kept() {
+        const LINK_HDR: usize = 14;
+        let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
+        let mut hear = |seqno, groups: &[Mac], version| {
+            let mut bytes = ogm_with_groups(5, seqno, groups);
+            let sig = BatmanTvlvHdr {
+                tvlv_type: TvlvType::OgmSig.as_u8(),
+                version: 1,
+                len: 0,
+            };
+            bytes.extend_from_slice(sig.as_bytes());
+            let ogm = &mut bytes[LINK_HDR..];
+            let (hdr, tail) = BatmanOgmPacket::mut_from_prefix(ogm).unwrap();
+            hdr.tvlv_len = (tail.len() as u16).to_be();
+            if version == crate::wire::OGM_SIG_GROUPS_LEFT_OUT {
+                let len = crate::wire::leave_groups_out(ogm).unwrap();
+                bytes.truncate(LINK_HDR + len);
+            }
+            let mut buf = [0u8; 256];
+            let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+            let frame = parse_link_frame(&bytes);
+            engine.handle_rx(core::time::Duration::ZERO, frame, None, &mut reply, &mut ());
+            let passed_on = crate::wire::groups_left_out(&buf);
+            (engine.mcast_listeners(group(1)).count(), passed_on)
+        };
+        let left_out = crate::wire::OGM_SIG_GROUPS_LEFT_OUT;
+        assert_eq!(hear(1, &[group(1)], 1), (1, false));
+        assert_eq!(hear(2, &[group(1)], left_out), (1, true));
+        assert_eq!(hear(3, &[group(2)], 1), (0, false));
     }
 }
 
@@ -3141,14 +3313,14 @@ mod reported_next_hop {
     }
 
     /// Two equal paths: the report used to keep the first one heard while
-    /// forwarding took the other.
+    /// forwarding took the other. Both keep the one in use.
     #[test]
     fn equal_paths_report_the_one_forwarded_on() {
         let mut engine: BatmanEngine<8> = crate::two_way(BatmanEngine::new(mac(1)));
         feed_ogm(&mut engine, 9, 2, 1, 255, Duration::ZERO);
         feed_ogm(&mut engine, 9, 3, 1, 255, Duration::ZERO);
 
-        assert_reports(&engine, Duration::ZERO, 9, 3, 245);
+        assert_reports(&engine, Duration::ZERO, 9, 2, 245);
     }
 
     /// The reported hop degrades below an alternate: the report must move with
@@ -3289,6 +3461,10 @@ mod cold_drop_trace {
             (BatmanPacketType::OgmEcho, "malformed OGM echo"),
             (BatmanPacketType::Bcast, "malformed broadcast"),
             (BatmanPacketType::Unicast, "malformed unicast"),
+            (BatmanPacketType::UnicastTracked, "malformed unicast"),
+            (BatmanPacketType::DeliveryReport, "malformed unicast"),
+            (BatmanPacketType::UnicastTrackedOpen, "malformed unicast"),
+            (BatmanPacketType::DeliveryReportOpen, "malformed unicast"),
             (BatmanPacketType::Mcast, "malformed multicast"),
             (BatmanPacketType::EchoRequest, "malformed echo packet"),
         ];

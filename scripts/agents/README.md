@@ -2,12 +2,12 @@
 
 wayfinder's autonomous agents run headlessly on Ben's server, driven by
 [crew](https://github.com/benj2468/crew) from systemd user timers. This
-directory holds what crew runs them *with*: the prompts, the backlog and the
-permission deny list. The team itself (roles, lanes, models, budgets, labels,
+directory holds what crew runs them *with*: the prompts and the permission
+deny lists. The team itself (roles, lanes, models, budgets, labels,
 limits) is declared in [`.crew/crew.yaml`](../../.crew/crew.yaml), and crew's
 own docs describe the loop in depth.
 
-Eight roles are declared; during the hardware freeze (see Scheduling) five of them run:
+Nine roles are declared; during the hardware freeze (see Scheduling) six of them run:
 
 | Role | Prompt | Lane | Model |
 |---|---|---|---|
@@ -18,12 +18,18 @@ Eight roles are declared; during the hardware freeze (see Scheduling) five of th
 | HIL engineer (the test rack; no hardware access) | [`hil-engineer.md`](hil-engineer.md) | `libs/wayfinder-hil`, `nix/machines/hil-rig`, `example.hil.toml`, `scripts/hil-rig-secrets.sh` | Opus |
 | Footprint engineer (evaluates flash, RAM, CPU and power; files beans, writes no code) | [`footprint-engineer.md`](footprint-engineer.md) | the `type::footprint` beans it files (its numbers are CI's `footprint` artifact) | Opus |
 | Marketing lead (the public site and what it claims) | [`marketing-lead.md`](marketing-lead.md) | `www/` except `www/sim/`, and `www/_headers` | Opus |
+| Infrastructure engineer (CI, Nix, the `justfile`, deployment, the agent team's setup) | [`infra-engineer.md`](infra-engineer.md) | `flake.nix`, `nix/` (except the HIL rig), the `justfile`, `scripts/`, `containers/`, `infra/`, `.github/`, `.crew/`, `scripts/agents/` | Opus |
 | Principal engineer | [`principal-engineer.md`](principal-engineer.md) | reviews everything; writes no code | Fable |
 
 - Every prompt is [`rules.md`](rules.md), then (for authors)
   [`author.md`](author.md), the run modes they share, then the role file.
-- [`roadmap.md`](roadmap.md) is the backlog. Edit it to steer the team; an
-  open bean (`.beans/`) tagged `agent::<role>` outranks it for that role.
+- **The backlog is beans** (`.beans/`), and nothing else. Steer the team with
+  them: tag a bean `agent::<role>` to give it to that role, set its priority to
+  order it, and leave it `draft` while it waits for a decision. An agent takes
+  bugs in its lane first, then the beans tagged for it.
+- Older docs and comments name items of the roadmap file that came before
+  (`2.3`, `S.4`, `P.6`). It was deleted on 2026-12-28; `git show
+  af3b4ce0:scripts/agents/roadmap.md` prints it.
 - crew reads `.crew/crew.yaml`, these prompts and `settings.json` at
   `origin/main`, never from a working tree, so an agent cannot change its own
   rules until Ben merges the change.
@@ -32,7 +38,12 @@ Eight roles are declared; during the hardware freeze (see Scheduling) five of th
 adds `needs-ben` alongside `agent::approved`) for any PR that:
 
 - touches keys, credentials or the wire (the `keys-credentials-wire` gate in
-  `crew.yaml`), whoever wrote it, which means every security PR; or
+  `crew.yaml`), whoever wrote it, which means every security PR;
+- touches what CI runs with secrets in scope (the `runs-with-secrets` gate),
+  whoever wrote it;
+- is the infra-engineer's, whatever it touches (`humanApproval` in
+  `crew.yaml`). The approver App never approves one, even after Ben removes
+  `needs-ben`; or
 - the principal judges outside its author's lane (`lane=out` on its
   approval). Lanes are prose in `crew.yaml`, not path lists.
 
@@ -100,11 +111,15 @@ reads the verdict from that line. On `reject` (the PR should not exist), crew
 itself closes the PR and cc's Ben: the agents still cannot close anything, and
 Ben overrules a rejection by reopening it. crew never closes a PR Ben opened.
 
-Merging is gated twice:
+Merging is gated three times:
 
-- The `main` ruleset requires a code owner's (Ben's) approval, dismisses it
-  on a new push, and lets only repo admins bypass, at merge time. The App is
-  not an admin, so it can never merge on its own.
+- The `main` ruleset requires one approving review, dismissed on a new push.
+  For the paths in [`CODEOWNERS`](../../.github/CODEOWNERS) it must be Ben's.
+  For the rest the approver App's counts: crew gives it once the principal
+  approves a PR that nothing holds for Ben.
+- A second ruleset, `main: only the maintainer merges`, lets only repo admins
+  update `main`, whoever approved the PR. Ben is the only admin; neither App
+  can bypass it.
 - crew's tool policy and `settings.json` deny `gh pr merge`, pushes outside an
   agent's own branches, force pushes and label edits.
 
@@ -134,7 +149,7 @@ All of these are crew's, configured in `.crew/crew.yaml`:
 
 | Risk | Rail |
 |---|---|
-| An agent edits its own rules | Prompts, config and `settings.json` are read at `origin/main`. `scripts/agents/**` and `.github/**` are also edit-denied. |
+| An agent edits its own rules | Prompts, config and `settings.json` are read at `origin/main`. `scripts/agents/**`, `.crew/**` and `.github/**` are also edit-denied for every role but `infra`, which has its own `settings-infra.json` and whose changes to them wait for Ben. |
 | Merge, force-push, labels, closing things | crew's tool policy (every tool call, before it runs) plus `settings.json`'s deny list |
 | Reach beyond the repo (Gmail, Drive, browser) | Sessions load **no MCP servers**; crew logs a warning if one loads anyway. |
 | OOM on a small box | Each session runs in a `systemd-run --user --scope` capped at `env.memoryMax`, with `env.buildJobs` cargo jobs |
@@ -147,13 +162,11 @@ All of these are crew's, configured in `.crew/crew.yaml`:
 ## Setup (once per role)
 
 ```bash
-scripts/agents/setup.sh   # labels + one agent-log issue per role (idempotent)
+crew setup --root .   # labels + one agent-log issue per role; creates only what is missing
 ```
 
-It posts as crew's GitHub App, so the log issues don't notify whoever ran
-it. Off the crew host, pass the App's token in
-(`GH_TOKEN=$(ssh gantz crew app token --slug crew-benj2468 --repo benj2468/wayfinder)`);
-without an App, `CREW_APP=` posts as your own `gh` login.
+It reads the roles and label names from `.crew/crew.yaml` and acts as your own
+`gh` login, which must be one of `humans`.
 
 **Run it before a new role's `crew.yaml` entry merges.** crew refuses to start
 any session while a role has no open log issue, so a role without one stops
@@ -161,22 +174,22 @@ every role's runs.
 
 ## Scheduling
 
-The schedule and the author list live in the host's NixOS configuration
-(`services.crew.projects.wayfinder`, outside this repository), with crew built
-from its flake. Each author role runs hourly, staggered so they rarely meet:
+The schedule is `schedule:` in `.crew/crew.yaml`. `crew service` on the host
+reads it at `origin/main` every few minutes, so a merged change takes effect
+without a redeploy. Each author role runs hourly, staggered so they rarely meet:
 `ml` at :00, `security` at :20, `hil` at :30, `routing` at :40 and `firmware`
 at :50. `footprint` runs every four hours at :10: it evaluates rather than
 builds, and `poke` still starts it when it is asked for a peer review.
-`marketing` runs every two hours at :30. `sweep` runs daily at 23:30, and
+`marketing` runs every two hours at :30, and `infra` every two hours at :10,
+on the odd hours. `sweep` runs daily at 23:30, and
 `poke` every 3 minutes.
 
 **Hardware freeze, 2026-12-19 to 2027-01-02.** Ben has no boards, so the
-`firmware`, `hil` and `footprint` timers are removed from the host's
+`firmware`, `hil` and `footprint` lines are commented out of the
 schedule, and `marketing` takes `hil`'s :30 slot. The three roles stay in
 `.crew/crew.yaml`, so their open PRs keep their place in the loop; `poke`
 logs that it could not start their units if Ben comments on one. To end the
-freeze, put the three back in the host's `schedule` and uncomment them in
-`crew.yaml`'s.
+freeze, uncomment the three.
 
 ```bash
 systemctl --user list-timers 'wayfinder-agents-*'
@@ -199,7 +212,7 @@ GitHub, every run also leaves a Done/Next/Blocked comment on its agent's
 2. Add the role to `.crew/crew.yaml` with its title, prompt, model, budget
    and lane. If it takes files from another lane, remove them there. Check it
    with `crew check --root .`.
-3. Add its `agent::<key>` label and its log issue to `setup.sh`, and **run it
-   before step 2 merges**.
-4. Give it a backlog section in `roadmap.md`.
-5. Add it to `authors` and `schedule` in the host's `services.crew` config.
+3. Run `crew setup --root .` on that branch **before step 2 merges** (see
+   Setup).
+4. Tag the first beans it should take `agent::<name>`.
+5. Give it a line in `crew.yaml`'s `schedule`.

@@ -27,6 +27,7 @@ zerocopy.workspace = true
 tracing = { version = "0.1.44", default-features = false }
 
 [dev-dependencies]
+beans-rs = { workspace = true }
 # The host certificate authority, to mint a real membership cert for the
 # auth-clock test. `std` only, and tests only — the crate itself stays `no_std`.
 wayfinder-auth = { workspace = true, features = ["std"] }

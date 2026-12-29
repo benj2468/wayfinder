@@ -26,7 +26,7 @@ with its defaults and no host node can choose another:
 
 | Table | `default` capacity | When full |
 |---|---|---|
-| originators (also sizes broadcast dedup, keepalive, proofs) | 128 | evicts the least recently heard |
+| originators (also sizes broadcast dedup, keepalive, proofs) | 128 | evicts a silent originator first, then the one unused longest (wf-4s5x) |
 | identity table | 128 (100 live) | evicts; slot index is a `u8`, so no profile can exceed a 128-slot table |
 | neighbour keys (also sizes the cert-request and renewal rate limiters) | 64 | overwrites the first slot, which can be a live member (deliberate trade-off, #50) |
 | multicast members | 64 | silently drops the rest |

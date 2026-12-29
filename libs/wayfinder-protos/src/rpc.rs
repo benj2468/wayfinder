@@ -261,6 +261,11 @@ rpc_table! {
         access: [Admin, SelfKey, Viewer],
         limit: Unmetered,
     }
+    GetDeliveryStatus(GetDeliveryStatusRequest) {
+        owner: RouterRead, audit: Query,
+        access: [Admin, SelfKey, Viewer],
+        limit: Unmetered,
+    }
     GetLinkFeaturesTable(GetLinkFeaturesTableRequest) {
         owner: RouterRead, audit: Query,
         access: [Admin, SelfKey, Viewer],

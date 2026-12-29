@@ -99,9 +99,9 @@ main task, and the top is checked against the die's DRAM.
 
 **The ESP32-C6 (`--chip esp32c6`) is RISC-V**, read by `parse_riscv` from the
 toolchain's own `llvm-objdump`: a frame is `addi sp, sp, -N`, or past the
-12-bit immediate a `lui`/`addi`-built constant subtracted from `sp`, and a call
-is `auipc ra` + `jalr off(ra) <sym>`, which objdump names. It shares the Xtensa
-parts' `linkall.x` stack symbols. Because both of its forms depend on resolving
+12-bit immediate a constant built in a register and subtracted from `sp`, and a
+call is `auipc ra` + `jalr off(ra) <sym>`, which objdump names. It shares the
+Xtensa parts' `linkall.x` stack symbols. Because both of its forms depend on resolving
 something, it fails outright when it cannot (`riscv_listing_errors`) rather
 than reading an unresolved frame or call as nothing.
 
@@ -459,6 +459,7 @@ def parse_calls(disassembly, arch="arm"):
 
 # Xtensa, windowed ABI, as GNU `objdump -d --no-show-raw-insn` prints it:
 # `400f3f6c:\tentry\ta1, 0x57d0`.
+ADDRESS_RE = re.compile(r"^\s*([0-9a-f]+):")
 INSN_RE = re.compile(r"^\s*[0-9a-f]+:\s+([a-z][\w.]*)\s*(.*)$")
 # `l32r a8, <literal address> [<sym>] (<value> [<sym>])`: the value loaded, and
 # the symbol objdump names it by when it is an address.
@@ -473,6 +474,40 @@ XT_NO_DEST_RE = re.compile(
 )
 
 
+def function_sizes(nm_listing):
+    """`{address: size}` for every sized symbol in `nm -S` output. Aliases of
+    one address keep the longest size; a symbol with no size (hand-written
+    assembly) is left out."""
+    sizes = {}
+    for line in nm_listing.splitlines():
+        parts = line.split(maxsplit=3)
+        if len(parts) == 4 and len(parts[2]) == 1:
+            address, size = int(parts[0], 16), int(parts[1], 16)
+            sizes[address] = max(size, sizes.get(address, 0))
+    return sizes
+
+
+def drop_literal_pools(disassembly, sizes):
+    """The listing without the lines past the end of each function.
+
+    Xtensa literal pools sit in `.text` between functions, and objdump decodes
+    them as code listed under the function before. A constant that happens to
+    read as `entry a1, N` then becomes part of that function's frame: 32 KB of
+    one, on a 24-byte function, in an ESP32 image with curve25519's constants.
+    A function `sizes` has no size for is kept whole."""
+    kept, end = [], None
+    for line in disassembly.splitlines():
+        if SYMBOL_RE.match(line):
+            start = int(line.split(maxsplit=1)[0], 16)
+            size = sizes.get(start, 0)
+            end = start + size if size else None
+        elif end is not None and (at := ADDRESS_RE.match(line)):
+            if int(at.group(1), 16) >= end:
+                continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def parse_xtensa(disassembly):
     """Every function in an Xtensa listing as `{symbol: (frame bytes, callees)}`.
 
@@ -481,8 +516,8 @@ def parse_xtensa(disassembly):
     out at 32,760, so a larger frame enters with 32 and then moves `sp` itself:
     `l32r aT, <N>; sub aT, a1, aT; movsp a1, aT`. Both are added, which
     over-states by the 32: the safe direction. A `movsp a1` whose amount was
-    not loaded in that shape is not counted; the image has those only where a
-    literal pool is decoded as code.
+    not loaded in that shape is not counted. Literal pools, which decode as
+    code, are taken out of the listing first (`drop_literal_pools`).
 
     **The callees** are `callN <sym>` and `j <sym>` targets, and `callxN aR`
     where `aR` was last written by an `l32r` of a symbol's address: almost
@@ -620,6 +655,8 @@ def scan_riscv(disassembly):
             regs[dest] = signed32(int(ops[1], 0))
         elif mnemonic == "addi" and ops[1] == dest and dest in regs:
             regs[dest] = signed32(regs[dest] + int(ops[2], 0))
+        elif mnemonic == "slli" and ops[1] in regs:
+            regs[dest] = signed32(regs[ops[1]] << int(ops[2], 0))
         else:
             regs.pop(dest, None)
     functions = {name: (frame, callees) for name, (frame, callees) in functions.items()}
@@ -631,8 +668,8 @@ def parse_riscv(disassembly):
 
     **The frame** is every `addi sp, sp, -N`, plus every `sub sp, sp, rX` (or
     `add sp, sp, rX` with a negative `rX`) where `rX` holds a constant this
-    function built with `lui`/`li`/`addi`: the form a prologue takes past the
-    12-bit immediate's +/-2 KiB, which `handle_router` is. A positive `addi`
+    function built with `lui`/`li`/`addi`/`slli`: the form a prologue takes past
+    the 12-bit immediate's +/-2 KiB, which `handle_router` is. A positive `addi`
     or the matching `add` gives the frame back and is not counted, nor is `sp`
     set from another register (`addi sp, s0, -N` from the frame pointer, or
     the startup code's `auipc sp`), which reserves nothing. A `sub sp` by a
@@ -674,6 +711,33 @@ def riscv_listing_errors(disassembly):
 PARSERS = {"xtensa": parse_xtensa, "riscv": parse_riscv}
 
 
+def cycles(functions):
+    """`{symbol: the symbols it is mutually recursive with, itself included}`:
+    the call graph's strongly connected components (Tarjan's algorithm)."""
+    index, low, stack, component = {}, {}, [], {}
+
+    def visit(name):
+        index[name] = low[name] = len(index)
+        stack.append(name)
+        for callee in functions[name][1]:
+            if callee not in functions:
+                continue
+            if callee not in index:
+                visit(callee)
+                low[name] = min(low[name], low[callee])
+            elif callee not in component:
+                low[name] = min(low[name], index[callee])
+        if low[name] == index[name]:
+            members = frozenset(stack[stack.index(name) :])
+            del stack[-len(members) :]
+            component.update(dict.fromkeys(members, members))
+
+    for name in functions:
+        if name not in index:
+            visit(name)
+    return component
+
+
 def deepest_chain(functions, root):
     """The deepest direct-call path from `root`, as `(bytes, [(symbol, frame)])`.
 
@@ -681,13 +745,18 @@ def deepest_chain(functions, root):
     register (`dyn`, wakers, `core::fmt`) are not followed, recursion is counted
     once round, and interrupt frames land on top of whatever this says.
     """
+    cycle = cycles(functions)
     memo, active = {}, set()
 
     def walk(name):
-        if name in memo:
-            return memo[name]
         if name in active or name not in functions:
             return 0, []
+        # What `name` costs depends on which functions of its own cycle are
+        # already on the path, since the walk stops at those, and on nothing
+        # else that is: a caller outside the cycle cannot be reached again.
+        key = name, cycle[name] & active
+        if key in memo:
+            return memo[key]
         active.add(name)
         frame, callees = functions[name]
         depth, path = max(
@@ -696,8 +765,8 @@ def deepest_chain(functions, root):
             default=(0, []),
         )
         active.discard(name)
-        memo[name] = (frame + depth, [(name, frame), *path])
-        return memo[name]
+        memo[key] = (frame + depth, [(name, frame), *path])
+        return memo[key]
 
     return walk(root)
 
@@ -771,6 +840,9 @@ def main():
 
     budget = int(region * args.task_poll_pct / 100)
     listing = run_tool(objdump, "-d", "--no-show-raw-insn", args.elf)
+    if arch == "xtensa":
+        sizes = function_sizes(run_tool(nm, "-S", args.elf))
+        listing = drop_literal_pools(listing, sizes)
     if arch == "riscv" and (listing_errors := riscv_listing_errors(listing)):
         print("FAIL: this listing cannot be measured:")
         for error in listing_errors:

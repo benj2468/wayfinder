@@ -33,6 +33,7 @@ from mobility_sweep import (
     classify_pair,
     draw_at_speed,
     run_field,
+    run_sweep,
     showcase,
     static_twin,
     summarise,
@@ -41,6 +42,7 @@ from mobility_sweep import (
 from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.mobility import Static, Vec3, Waypoints
 from wayfinder_sim.randomise import FieldDraw
+from wayfinder_sim.scenario import FIXED_MACS
 from wayfinder_sim.showcase import showcase_dict
 
 
@@ -193,7 +195,13 @@ def _line_field(mover: Waypoints | None = None) -> FieldDraw:
 
 
 def test_a_converged_static_line_holds_only_working_routes():
-    run = run_field(_line_field(), (200, 2000), speed_m_s=0.0, end_s=30.0)
+    run = run_field(
+        _line_field(),
+        (200, 2000),
+        speed_m_s=0.0,
+        end_s=30.0,
+        mac_seed=FIXED_MACS,
+    )
     assert run.unreachable == 0
     # Six ordered pairs, judged every 0.5 s over the 10 s after warm-up.
     assert run.reachable == 6 * 20
@@ -237,6 +245,43 @@ def test_the_deep_population_draws_deeper_fields_than_the_default():
 def test_a_seed_draws_its_field_from_the_population_it_names():
     assert draw_at_speed(3, 10.0) == draw_at_speed(3, 10.0, field="default")
     assert draw_at_speed(3, 10.0, field="deep") != draw_at_speed(3, 10.0)
+
+
+@pytest.mark.parametrize("mac_offset", [0, 1000])
+def test_the_sweep_draws_each_seeds_ogm_schedule_from_that_seed(mac_offset):
+    # wf-zywu: with the fixed MACs every seed ran each node on one schedule.
+    # Every speed of a seed shares its schedule, so a speed is still compared
+    # with the static twin on the same dice.
+    runs, _ = run_sweep(
+        seeds=(0, 1),
+        speeds=(0.0, 20.0),
+        schedules=((200, 2000),),
+        fields=("deep",),
+        end_s=30.0,
+        mac_offset=mac_offset,
+    )
+    assert runs == [
+        run_field(
+            draw_at_speed(seed, speed, field="deep"),
+            (200, 2000),
+            speed_m_s=speed,
+            field="deep",
+            end_s=30.0,
+            mac_seed=seed + mac_offset,
+        )
+        for seed in (0, 1)
+        for speed in (0.0, 20.0)
+    ]
+
+
+def test_a_mac_seed_changes_what_a_field_does():
+    def run(**kw):
+        draw = draw_at_speed(0, 20.0, field="deep")
+        return run_field(draw, (200, 2000), speed_m_s=20.0, end_s=30.0, **kw)
+
+    assert run(mac_seed=0) == run(mac_seed=0)
+    assert run(mac_seed=0) == run()  # the field's own seed is the default
+    assert run(mac_seed=0) != run(mac_seed=1000)
 
 
 def _mobile(speed: float, working: int, dead: int, seed: int = 0) -> Mobile:
@@ -315,7 +360,7 @@ STILL_LOOP_SEEDS = range(6)
 """Seeds the still-field loop ceiling is checked over: the first six, which
 take 12-35 s for both populations together, depending on the machine."""
 
-STILL_LOOP_CEILING = {"default": 0.0007, "deep": 0.0010}
+STILL_LOOP_CEILING = {"default": 0.0015, "deep": 0.0029}
 """Most of the reachable pair-samples a still field may spend in a loop,
 pooled over `STILL_LOOP_SEEDS`, per population.
 
@@ -335,9 +380,28 @@ Measured at `1a31ad26` (default schedule, judged every `SAMPLE_MS` from
 | default    | 0-29  | 0.013%    | 0.21%                    |
 | deep       | 0-29  | 0.100%    | 0.87%                    |
 
-Each ceiling is about 1.5-2 times its population's value with #289, so a
-change that only reshuffles which seeds loop for a few samples does not
-trip it, and well under the value before #289 (7 and 3.8 times lower)."""
+Design 41 (wf-227) raised these loops to 0.078% (default) and 0.244% (deep) on
+seeds 0-5, because its ranking steps with every OGM and nodes moved after they
+had advertised the old next hop. Since a node holds to the route it advertised
+(wf-l00p, design 47 section 11) it is 0.021% and 0.098% there, and 0.020% and
+0.218% on seeds 0-39.
+
+Design 62 (wf-q7ne) moved the default value to 0.045% on seeds 0-5, while on
+seeds 0-39 it stayed level: 0.022% against 0.020%, a change per field of +0.013
++-0.029 points. Six fields say little about a change this size, so judge a
+router change on forty or more.
+
+Design 43 (wf-230) keeps a record's best four paths instead of its first four.
+On the fixed schedule this test runs, seeds 0-5 now give 0.097% (default) and
+0.192% (deep), and each ceiling is about 1.5 times that. Both still catch a
+return of the loops #289 fixed (0.49% and 0.38%). Neither catches design 41's
+(0.078% and 0.244%) any more.
+
+On drawn schedules, seeds 0-39, the default rise is not resolved (0.020% to
+0.038%) and the deep one is 0.130% to 0.406%, while working routes there went
+from 72.0% to 77.8%. The new loops are two radios naming each other for up to
+2 s. They cost under 0.1 points of delivery, and no rule tried won it back, so
+the ceilings stay (wf-cims, closed without a fix)."""
 
 
 @pytest.mark.parametrize("field", sorted(STILL_LOOP_CEILING))
@@ -348,6 +412,7 @@ def test_a_still_field_loops_no_more_than_it_did_with_289(field):
             (200, 2000),
             speed_m_s=0.0,
             field=field,
+            mac_seed=FIXED_MACS,  # what the ceilings were measured on
         )
         for seed in STILL_LOOP_SEEDS
     ]
@@ -364,7 +429,7 @@ MOVING_LOOP_SPEED_M_S = 20.0
 """The speed the moving-field loop ceiling is checked at: the sweep's fastest,
 where tables disagree most while a change propagates."""
 
-MOVING_LOOP_CEILING = {"default": 0.0003, "deep": 0.0010}
+MOVING_LOOP_CEILING = {"default": 0.0006, "deep": 0.0035}
 """Most of the reachable pair-samples a field whose movers drive at
 `MOVING_LOOP_SPEED_M_S` may spend in a loop, pooled over `STILL_LOOP_SEEDS`,
 default schedule, per population.
@@ -382,9 +447,16 @@ Measured at `8154e188` (seeds 0-5) and before #289 (`libs/` at `95f43df5`):
 | deep       | 0.068% (119/174886) | 1.324% (2316/174886) |
 
 Seeds 0-39 with #289: 0.016% on default fields and 0.090% on deep ones.
-Each ceiling is 1.5-2.7 times the value with #289, in line with
-`STILL_LOOP_CEILING`'s margins, and over ten times under the value before
-it."""
+
+Designs 34 and 41 raised that to 0.126% and 0.214% on seeds 0-5, and 0.069% and
+0.344% on seeds 0-39. Since wf-l00p (design 47 section 11) it is 0.038% and
+0.253% on seeds 0-5, and 0.027% and 0.229% on seeds 0-39.
+
+The deep value rose on these six seeds while it fell by a third on forty, and by
+a quarter on seeds 40-79, so six deep moving fields say little about a change
+this size. Their ceiling only catches a return of what #289 fixed; judge a
+router change on the forty seeds. Each ceiling is 1.4-1.6 times its seeds 0-5
+value."""
 
 
 @pytest.mark.parametrize("field", sorted(MOVING_LOOP_CEILING))
@@ -395,6 +467,7 @@ def test_a_moving_field_loops_no_more_than_it_did_with_289(field):
             (200, 2000),
             speed_m_s=MOVING_LOOP_SPEED_M_S,
             field=field,
+            mac_seed=FIXED_MACS,  # what the ceilings were measured on
         )
         for seed in STILL_LOOP_SEEDS
     ]

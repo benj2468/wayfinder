@@ -61,15 +61,53 @@ pub enum BoardKind {
     /// (design 25 §4.8).
     #[serde(rename = "stm32wl55-nucleo")]
     Stm32wl55Nucleo,
+    /// An ESP32-S3 cabled by its **native USB port** (`303a:1001`), whose
+    /// on-die USB-Serial-JTAG is both the probe `probe-rs` drives and the
+    /// management port. Like the WL55's STLINK, one USB device carries both,
+    /// so `probe` and `usb` are the same serial: the chip's MAC, colons and
+    /// all (`C4:9E:7E:12:B8:08`).
+    ///
+    /// Not the dev board's other USB socket, which is a USB-UART bridge to
+    /// UART0 and carries only `esp-backtrace`: the management API is not
+    /// there.
+    ///
+    /// The harness resets it through the probe, but does not write it yet:
+    /// see [`flash::unwritable`](crate::flash::unwritable) and wf-360.
+    #[serde(rename = "esp32s3")]
+    Esp32s3,
+    /// An ESP32-C6 cabled by its native USB port: the S3's shape on a RISC-V
+    /// core. The same on-die USB-Serial-JTAG under the same `303a:1001`, so
+    /// `probe` and `usb` are again one serial, the chip's MAC
+    /// (`AC:EB:E6:0B:AA:2C` on the rig).
+    ///
+    /// Its own kind rather than the S3's because [`chip`](Self::chip) is what
+    /// `probe-rs` picks a core and a flash algorithm by. Not written yet, for
+    /// the S3's reason ([`flash::unwritable`](crate::flash::unwritable)).
+    #[serde(rename = "esp32c6")]
+    Esp32c6,
+    /// The original ESP32 (Xtensa LX6), which has **no USB peripheral and no
+    /// probe**: a dev board's USB socket is a CP2102/CH340 bridge to UART0,
+    /// and the management API rides that UART. So it is the dongle's shape: a
+    /// management port and no `probe`, its `usb` the bridge's serial.
+    ///
+    /// Mind that serial: a CP2102 ships as `0001`, shared by every such
+    /// bridge (the rig's RYLR998 is one), so an ESP32 behind one is told
+    /// apart only while it is the only one attached. Not written yet
+    /// ([`flash::unwritable`](crate::flash::unwritable)).
+    #[serde(rename = "esp32")]
+    Esp32,
 }
 
 impl BoardKind {
     /// Every kind, so a check over "each board the rig could hold" cannot
     /// miss one. `every_kind_is_in_all` keeps it in step with the enum.
-    pub const ALL: [BoardKind; 3] = [
+    pub const ALL: [BoardKind; 6] = [
         BoardKind::Nrf52840Dk,
         BoardKind::Nrf52840Dongle,
         BoardKind::Stm32wl55Nucleo,
+        BoardKind::Esp32s3,
+        BoardKind::Esp32c6,
+        BoardKind::Esp32,
     ];
 
     /// The name `hil.toml` spells this kind with (its `kind = "…"` value).
@@ -81,6 +119,9 @@ impl BoardKind {
             BoardKind::Nrf52840Dk => "nrf52840-dk",
             BoardKind::Nrf52840Dongle => "nrf52840-dongle",
             BoardKind::Stm32wl55Nucleo => "stm32wl55-nucleo",
+            BoardKind::Esp32s3 => "esp32s3",
+            BoardKind::Esp32c6 => "esp32c6",
+            BoardKind::Esp32 => "esp32",
         }
     }
 
@@ -89,8 +130,18 @@ impl BoardKind {
     /// Governs both halves of what a harness can do with it: only a probed
     /// board can be flashed by `probe-rs`, reset on demand, or run the
     /// on-target tests of design 21's Tier A.
+    ///
+    /// Having a probe is not the same as the rig being able to write the
+    /// part: the ESP32-S3 and C6 have one and are not written yet
+    /// ([`flash::unwritable`](crate::flash::unwritable)).
     pub fn has_probe(self) -> bool {
-        matches!(self, BoardKind::Nrf52840Dk | BoardKind::Stm32wl55Nucleo)
+        match self {
+            BoardKind::Nrf52840Dk
+            | BoardKind::Stm32wl55Nucleo
+            | BoardKind::Esp32s3
+            | BoardKind::Esp32c6 => true,
+            BoardKind::Nrf52840Dongle | BoardKind::Esp32 => false,
+        }
     }
 
     /// Whether the firmware this harness runs on a part of this kind serves
@@ -107,7 +158,11 @@ impl BoardKind {
     /// binary, not its wiring. When the WL55's port fits, this flips with it.
     pub fn has_management_port(self) -> bool {
         match self {
-            BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle => true,
+            BoardKind::Nrf52840Dk
+            | BoardKind::Nrf52840Dongle
+            | BoardKind::Esp32s3
+            | BoardKind::Esp32c6
+            | BoardKind::Esp32 => true,
             BoardKind::Stm32wl55Nucleo => false,
         }
     }
@@ -124,6 +179,9 @@ impl BoardKind {
             // this way; the `Ix` suffix is the package, which the flash
             // algorithm needs.
             BoardKind::Stm32wl55Nucleo => "STM32WL55JCIx",
+            BoardKind::Esp32s3 => "esp32s3",
+            BoardKind::Esp32c6 => "esp32c6",
+            BoardKind::Esp32 => "esp32",
         }
     }
 
@@ -138,7 +196,11 @@ impl BoardKind {
     /// after reset, where `VTOR` is written by the bootloader some time later.
     pub fn boot_remap_register(self) -> Option<u32> {
         match self {
-            BoardKind::Nrf52840Dk | BoardKind::Nrf52840Dongle => None,
+            BoardKind::Nrf52840Dk
+            | BoardKind::Nrf52840Dongle
+            | BoardKind::Esp32s3
+            | BoardKind::Esp32c6
+            | BoardKind::Esp32 => None,
             BoardKind::Stm32wl55Nucleo => Some(0x4001_0000),
         }
     }
@@ -1123,14 +1185,15 @@ frequency_hz = 915000000
     }
 
     /// An unknown `kind` is a parse error, not a board the harness cannot
-    /// flash: the set of parts a rig knows how to drive is closed.
+    /// flash: the set of parts a rig knows how to drive is closed. (`esp32h2`
+    /// is a real Espressif part, with no board here.)
     #[test]
     fn an_unknown_board_kind_is_a_parse_error() {
         let err = parse(
             r#"
 [[board]]
 role = "alpha"
-kind = "esp32"
+kind = "esp32h2"
 usb  = "ABC"
 "#,
         )
@@ -1223,13 +1286,129 @@ usb   = "003900314142500E20353451"
         assert_eq!(board.kind.chip(), "STM32WL55JCIx");
     }
 
+    /// The ESP32-S3 is a probed board: its on-die USB-Serial-JTAG is both the
+    /// probe `probe-rs` drives and the management port, one USB device under
+    /// one serial (its MAC), as the WL55's STLINK is (wf-360).
+    #[test]
+    fn an_esp32s3_resolves_with_its_chip() {
+        let inv = parse(
+            r#"
+[[board]]
+role  = "esp32s3"
+kind  = "esp32s3"
+probe = "C4:9E:7E:12:B8:08"
+usb   = "C4:9E:7E:12:B8:08"
+"#,
+        )
+        .unwrap();
+
+        let board = inv.board("esp32s3").unwrap();
+        assert_eq!(board.kind, BoardKind::Esp32s3);
+        assert_eq!(board.kind.name(), "esp32s3");
+        assert!(board.kind.has_probe());
+        assert_eq!(board.kind.chip(), "esp32s3");
+        assert_eq!(board.kind.boot_remap_register(), None);
+    }
+
+    /// An ESP32-S3 entry is a probed one, so it must name its probe.
+    #[test]
+    fn an_esp32s3_without_a_probe_is_refused() {
+        let err = parse(
+            r#"
+[[board]]
+role = "esp32s3"
+kind = "esp32s3"
+usb  = "C4:9E:7E:12:B8:08"
+"#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, InventoryError::ProbeRequired { .. }),
+            "{err:?}"
+        );
+    }
+
+    /// The ESP32-C6 is the S3's shape on a RISC-V core: the same on-die
+    /// USB-Serial-JTAG, so one serial (its MAC) names both the probe and the
+    /// management port. Its chip is its own, never the S3's: `probe-rs` picks
+    /// a flash algorithm and a core by it.
+    #[test]
+    fn an_esp32c6_resolves_with_its_chip() {
+        let inv = parse(
+            r#"
+[[board]]
+role  = "esp32c6"
+kind  = "esp32c6"
+probe = "AC:EB:E6:0B:AA:2C"
+usb   = "AC:EB:E6:0B:AA:2C"
+"#,
+        )
+        .unwrap();
+
+        let board = inv.board("esp32c6").unwrap();
+        assert_eq!(board.kind, BoardKind::Esp32c6);
+        assert_eq!(board.kind.name(), "esp32c6");
+        assert!(board.kind.has_probe());
+        assert_eq!(board.kind.chip(), "esp32c6");
+        assert_eq!(board.kind.boot_remap_register(), None);
+    }
+
+    /// A C6 entry is a probed one, so it must name its probe, as the S3's must.
+    #[test]
+    fn an_esp32c6_without_a_probe_is_refused() {
+        let err = parse(
+            r#"
+[[board]]
+role = "esp32c6"
+kind = "esp32c6"
+usb  = "AC:EB:E6:0B:AA:2C"
+"#,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, InventoryError::ProbeRequired { .. }),
+            "{err:?}"
+        );
+    }
+
+    /// The original ESP32 has no USB of its own: a dev board's socket is a
+    /// CP2102/CH340 bridge to UART0, which carries the management API, and
+    /// there is no on-die JTAG behind it. So it is the dongle's shape, a board
+    /// with a management port and no probe, whose `usb` is the bridge's
+    /// serial.
+    #[test]
+    fn an_original_esp32_resolves_without_a_probe() {
+        let inv = parse(
+            r#"
+[[board]]
+role = "esp32"
+kind = "esp32"
+usb  = "02A5F1E3"
+"#,
+        )
+        .unwrap();
+
+        let board = inv.board("esp32").unwrap();
+        assert_eq!(board.kind, BoardKind::Esp32);
+        assert_eq!(board.kind.name(), "esp32");
+        assert!(!board.kind.has_probe());
+        assert!(board.kind.has_management_port());
+        assert_eq!(board.kind.chip(), "esp32");
+        assert_eq!(board.kind.boot_remap_register(), None);
+    }
+
     /// The WL55 relay links no management port (design 25 §9, #75), so the
-    /// harness must not try to attach one; every nRF kind serves it.
+    /// harness must not try to attach one; every nRF kind serves it, and so
+    /// does every ESP: over USB-Serial-JTAG on the S3 and C6, over UART0 on
+    /// the original ESP32.
     #[test]
     fn only_the_wl55_relay_has_no_management_port() {
         assert!(BoardKind::Nrf52840Dk.has_management_port());
         assert!(BoardKind::Nrf52840Dongle.has_management_port());
         assert!(!BoardKind::Stm32wl55Nucleo.has_management_port());
+        assert!(BoardKind::Esp32s3.has_management_port());
+        assert!(BoardKind::Esp32c6.has_management_port());
+        assert!(BoardKind::Esp32.has_management_port());
     }
 
     /// **This board's probe and management port are the same USB device**, so
@@ -1540,6 +1719,9 @@ usb  = "CD1F4A0099EE"
             BoardKind::Nrf52840Dk => 0,
             BoardKind::Nrf52840Dongle => 1,
             BoardKind::Stm32wl55Nucleo => 2,
+            BoardKind::Esp32s3 => 3,
+            BoardKind::Esp32c6 => 4,
+            BoardKind::Esp32 => 5,
         };
         let mut seen = [false; BoardKind::ALL.len()];
         for kind in BoardKind::ALL {

@@ -11,7 +11,7 @@ publish = false
 # see `.cargo/config.toml` for why upstream rustc does not do yet, despite
 # listing the target.
 # `libs/wayfinder-esp` is consumed by path, not as a member: it belongs to the
-# ESP32-C6's workspace, the one ESP board CI can build, so CI lints it there.
+# ESP32-C6's workspace, the one ESP board on an upstream target, which lints it.
 [workspace]
 
 # The ESP32's profiles, and for its reasons: `panic = "abort"` because a

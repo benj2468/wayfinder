@@ -21,14 +21,14 @@ import math
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from random import Random
-from typing import Any
+from typing import Any, Final, Literal
 
 import simpy
 import wayfinder_py as wf
 
-from . import NoLinkError
+from . import NoLinkError, forge
 from .adversary import Adversary, CapturedFrame, Wiretap
-from .channel import Channel, ChannelSample, PerfectWire, with_gain
+from .channel import Channel, ChannelSample, PerfectWire, averaging, with_gain
 from .insider import Insider
 from .interference import (
     DEFAULT_CAPTURE_DB,
@@ -40,7 +40,7 @@ from .interference import (
     validate_band,
 )
 from .link import Link
-from .medium import EnergyModel, LoRaPhy, RadioStats, off_time_s
+from .medium import Csma, EnergyModel, LoRaPhy, RadioStats, off_time_s
 from .mobility import Mobility, Static, Vec3
 from .node import Node
 from .recorder import Recorder
@@ -55,6 +55,55 @@ typically a closure over `Simulation.distance`/`route_via`/`sample_channel`."""
 # Locally-administered OUI (the U/L bit set, per IEEE 802) used for
 # auto-derived MACs, so they can never collide with a real vendor OUI.
 _AUTO_MAC_OUI = (0x02, 0x00, 0x00, 0x00, 0x00)
+
+# Separates the MAC-prefix draw from the sandbox's other streams of the same
+# seed (`libs/wayfinder-sandbox/src/engine.rs`'s `MAC_STREAM`, which must
+# match it).
+_MAC_STREAM = 0xE703_7ED1_A0B4_28DB
+_U64 = (1 << 64) - 1
+
+
+def _splitmix64(state: int) -> int:
+    """The first output of a SplitMix64 stream started at `state`: the
+    sandbox's `Rng::next_u64`, so both engines draw the same prefix."""
+    z = (state + 0x9E37_79B9_7F4A_7C15) & _U64
+    z = ((z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9) & _U64
+    z = ((z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB) & _U64
+    return z ^ (z >> 31)
+
+
+FIXED_MACS: Final = "fixed"
+"""`Simulation(mac_seed=FIXED_MACS)`: number the automatic MACs
+`02:00:00:00:00:<n>` whatever the seed, so every seed runs the same OGM
+schedule. For a sandbox file with no `mac_seed`, whose engine does the same, or
+for a run compared with one measured before seeds drew their own schedule."""
+
+MacSeed = int | Literal["fixed"] | None
+"""What `Simulation(mac_seed=...)` takes: `None` follows the run's seed."""
+
+
+def _auto_mac_prefix(mac_seed: int | Literal["fixed"]) -> tuple[int, ...]:
+    """The first five bytes of every automatic MAC in a run.
+
+    For `FIXED_MACS` it is `_AUTO_MAC_OUI`, as every result before
+    wf-k9ff was measured. For a seed, the first byte stays `0x02` (locally
+    administered, unicast) and the next four are drawn from it. A router
+    seeds its Trickle jitter from bytes 2-5 of its MAC
+    (`batman::engine::jitter_seed`): the last three drawn bytes and the
+    node's number, so the first drawn byte is never read and a seed chooses
+    among 2^24 OGM schedules. Every node of a run shares the prefix and keeps its number
+    in the last byte, so the MACs stay distinct."""
+    if mac_seed == FIXED_MACS:
+        return _AUTO_MAC_OUI
+    if (
+        isinstance(mac_seed, bool)
+        or not isinstance(mac_seed, int)
+        or not 0 <= mac_seed <= _U64
+    ):
+        raise ValueError(f"mac_seed={mac_seed!r} must be an integer in [0, 2**64)")
+    drawn = (_splitmix64(mac_seed ^ _MAC_STREAM) & 0xFFFF_FFFF).to_bytes(4, "little")
+    return (0x02, *drawn)
+
 
 # Floor and divisor for deriving a node's tick cadence from its fastest
 # Trickle i_min when `Node.tick_interval_ms` isn't set explicitly: fine
@@ -71,13 +120,26 @@ matters on slow schedules: a node's timers only fire on its ticks, so an
 grid — and with every node on the same grid, onto the same instants."""
 
 
+@dataclasses.dataclass(eq=False)
+class _Exchange:
+    """One frame's life on a radio that resends (`Medium.csma`), across all of
+    its attempts."""
+
+    src: str
+    acked: simpy.Event
+    """Fired when an ACK for the frame reaches `src`."""
+    handed_up: set[str] = dataclasses.field(default_factory=set)
+    """Nodes whose radio has passed the frame to its router. A later attempt
+    reaching one of them is a duplicate."""
+
+
 @dataclasses.dataclass
 class _Reception:
     """One frame arriving at one receiver's radio over a contended medium."""
 
     cut_off: Callable[[], bool]
-    """Asked when the frame ends: whether the transmitter powered off during
-    it."""
+    """Asked when the frame ends here: whether the transmitter powered off
+    while sending it."""
     rng: Random
     """The stream the delivery draw comes from."""
     start_ms: float
@@ -92,10 +154,13 @@ class _Reception:
     delivery_probability: float
     iface: int
     boot: int
-    latency_ms: float
     tuning: _Tuning | None
     """What the receiver was tuned to when the frame started. A `tune` since
     replaced the object, so a reception that ends under another one is lost."""
+    exchange: _Exchange | None = None
+    """The exchange this frame, or this ACK, belongs to. `None` on a link
+    without `Medium.csma`, and for an adversary's frames."""
+    is_ack: bool = False
 
 
 @dataclasses.dataclass
@@ -137,6 +202,16 @@ class _Radio:
     longest_ms: float = 0.0
     """The longest frame it has sent or received, which bounds how far back
     anything still on the air can have started (`_prune`)."""
+    busy: list[tuple[float, float]] = dataclasses.field(default_factory=list)
+    """`(start_ms, end_ms)` of what this radio sensed on the channel, and of
+    the time frames it decoded reserved for their ACKs. Kept only with
+    `Medium.csma`, and only as far back as its countdown looks."""
+
+    def sensed(self, start_ms: float, end_ms: float) -> None:
+        """The channel is busy over the window, as far as this radio knows."""
+        if not self.sending:  # no countdown to look back
+            self.busy = [b for b in self.busy if b[1] > start_ms]
+        self.busy.append((start_ms, end_ms))
 
     def transmitted_during(self, start_ms: float, end_ms: float) -> bool:
         """Whether it was transmitting at any point in the window."""
@@ -157,10 +232,19 @@ FrameHook = Callable[[str, bytes], bool]
 """Called with `(link name, frame)` for each frame that reaches a node, before
 its router sees it. `True` consumes the frame. See `Simulation.on_frame`."""
 
+LocalHook = Callable[[bytes], bool]
+"""Called with each payload a router delivers to its own host. `True` consumes
+it. See `Simulation.on_local`."""
+
 _HISTORY_MS = 60_000.0
 """How long an adversary's wiretap and radio remember past signals, for
 judging overlap with ones still in progress. Far longer than any single
 airtime. A member's radio keeps less (`_prune`)."""
+
+_NOISE_POLL_MS = 1.0
+"""How often a radio held silent by a jammer listens again. A real one notices
+at once, so one waiting out a jammer here resumes up to this much late; much
+less would make simulating a jammer that never stops slow."""
 
 
 @dataclasses.dataclass
@@ -179,11 +263,18 @@ class _NodeState:
     # Bumped on every reboot, so a frame already in flight to the old router
     # is not delivered into the new one's queue as if it had just arrived.
     boot: int = 0
+    # When this node next ticks for a waiting re-flood, if one waits.
+    wake_ms: float | None = None
     # Payloads the router delivered locally that are not stream packets,
     # waiting for `Simulation.poll_local`.
     inbox: deque[bytes] = dataclasses.field(default_factory=deque)
     tx_frames: int = 0
     tx_bytes: int = 0
+    hop_counter: int = 0
+    """The highest replay counter this boot's router has given a frame it sent."""
+    replayed: int = 0
+    """Frames this boot has replayed under counters of its own (`replay`). What
+    the router sends after them is numbered that much higher."""
 
 
 class Simulation:
@@ -198,6 +289,7 @@ class Simulation:
         mesh: Mesh | None = None,
         timing: str = "tick",
         delivery_seed: int | str | None = None,
+        mac_seed: MacSeed = None,
     ) -> None:
         """`mesh`, when given, makes this an *authenticated* mesh: every node
         carrying a `Credential` is enrolled against that root before the run
@@ -224,7 +316,19 @@ class Simulation:
         else: the tick phases, insiders and adversaries keep `seed`'s
         streams. Re-running a field on other dice this way is a placebo for
         a paired comparison: it shows how far two runs drift apart on noise
-        alone."""
+        alone.
+
+        `mac_seed` numbers the nodes' automatic MACs under a prefix drawn from
+        it. A router seeds its Trickle jitter from its MAC, so this is what
+        picks the run's OGM schedule. Left unset it follows `seed`, so runs
+        averaged over seeds sample the schedule as well as the channel
+        (wf-k9ff). Give another value to draw another schedule for the same
+        field, or `FIXED_MACS` for the one schedule every seed used to share.
+        It must be in `[0, 2**64)`, the sandbox's range, and both engines
+        draw the same MACs from it. Explicit and credential-derived MACs are
+        kept: a signed node's schedule follows its `Mesh`'s `root_seed`, so
+        draw that from the seed too in a run averaged over seeds."""
+        prefix = _auto_mac_prefix(seed & _U64 if mac_seed is None else mac_seed)
         if timing not in TIMINGS:
             raise ValueError(f"timing={timing!r} is not one of {TIMINGS!r}")
         self._timing = timing
@@ -340,12 +444,13 @@ class Simulation:
             elif node.mac is not None:
                 mac = node.mac
             else:
-                mac = wf.PyMac(bytes((*_AUTO_MAC_OUI, idx)))
+                mac = wf.PyMac(bytes((*prefix, idx)))
             driver = self._build_driver(
                 node,
                 mac,
                 node_trickle[node.name],
                 node_keepalive[node.name],
+                node_interfaces[node.name],
                 keypair,
                 boot=0,
             )
@@ -393,6 +498,7 @@ class Simulation:
         # Radios moved off their link's own channel, keyed as `_radios` is.
         self._tunings: dict[tuple[str, str], _Tuning] = {}
         self._frame_hooks: dict[str, list[FrameHook]] = {}
+        self._local_hooks: dict[str, list[LocalHook]] = {}
         self._compromised: set[str] = set()
         self._compromise_discards: dict[str, int] = {}
         # Wire bytes of every revocation issued, keyed by the revoked node's
@@ -410,6 +516,8 @@ class Simulation:
         self._insiders: dict[str, tuple[Insider, Random]] = {}
         self._insider_drops: dict[str, int] = {}
         self._insider_delays: dict[str, int] = {}
+        self._insider_junked: dict[str, int] = {}
+        self._insider_replayed: dict[str, int] = {}
         # Under arrival timing, when the last frame staged on a link with no
         # medium leaves, per `(node, link name)`, with the boot it was staged
         # in: the next one waits for it (design 50 §3.2).
@@ -424,6 +532,7 @@ class Simulation:
         mac: wf.PyMac,
         trickle: list[tuple[int, int]],
         keepalive: list[int | None],
+        interfaces: dict[int, Link],
         keypair: wf.PyKeypair | None,
         boot: int,
     ) -> wf.PyDriver:
@@ -436,9 +545,19 @@ class Simulation:
         so a run stays reproducible, and from the boot count, so a rebooted
         node's challenge nonces differ from its last boot's, as on hardware.
         """
-        features = [wf.PyLinkFeatures(tx_keepalive_interval_ms=ka) for ka in keepalive]
-        driver = wf.PyDriver(mac, trickle, features)
+        features = [
+            wf.PyLinkFeatures(tx_keepalive_interval_ms=ka, track_data=node.track_data)
+            for ka in keepalive
+        ]
+        # So that a node read over the management API names its links as the
+        # scenario does. The router keeps the first 16 bytes.
+        names = [interfaces[i].name or "" for i in range(len(trickle))]
+        driver = wf.PyDriver(mac, trickle, features, names)
         driver.seed_session(self._session_entropy(node.name, boot))
+        if node.track_data:
+            driver.set_boot_epoch(boot + 1)
+        if self._timing == "arrival":
+            driver.pace_refloods([interfaces[i].speed for i in range(len(trickle))])
         self._install_credential(node, driver, keypair)
         return driver
 
@@ -563,9 +682,9 @@ class Simulation:
         return self._compromise_discards.get(node, 0)
 
     def misbehave(self, node: str, insider: Insider, *, at_s: float = 0.0) -> None:
-        """From `at_s`, have `node` withhold the frames `insider` drops and
-        send late the ones it holds (see `insider.py`). Its router runs
-        unchanged and never learns of either. A held frame is lost if the node
+        """From `at_s`, have `node` withhold the frames `insider` drops, send
+        late the ones it holds and junk the payloads it swaps (see
+        `insider.py`). Its router runs unchanged and never learns of any of it. A held frame is lost if the node
         goes down before sending it. The behaviour is the firmware, so it survives a
         reboot. Of several calls for a node, the one with the latest `at_s`
         wins, whatever order they were made in (a tie goes to the later call).
@@ -594,6 +713,43 @@ class Simulation:
         """How many frames `node`'s misbehaviour has held back, whether or not
         they were later sent."""
         return self._insider_delays.get(node, 0)
+
+    def insider_junked(self, node: str) -> int:
+        """How many data frames `node`'s misbehaviour has sent on with their
+        payload swapped or stripped."""
+        return self._insider_junked.get(node, 0)
+
+    def insider_replayed(self, node: str) -> int:
+        """How many recorded frames `replay` has had `node` send again."""
+        return self._insider_replayed.get(node, 0)
+
+    def replay(self, node: str, frame: bytes, *, at_s: float = 0.0) -> None:
+        """At `at_s`, have the captured radio `node` send `frame`, one it
+        recorded, to the same neighbour again.
+
+        Unlike `inject`, the neighbour takes it: it leaves under `node`'s own
+        address and, on an authenticated mesh, with a fresh replay counter
+        proved with `node`'s own key. Everything inside, the end-to-end tag of
+        a tracked frame included, is as it was recorded. The firmware numbers
+        what the router sends afterwards past its replays, so they cost the
+        node none of its own traffic. An `Insider` does not filter a replay.
+
+        Only a directed mesh frame can be replayed, to a node `node` shares a
+        link with (`ValueError`). It is not sent, nor counted in
+        `insider_replayed`, while `node` is down or holds no key for that
+        neighbour. A signed `node` that also sends one multicast to several
+        next hops at once raises `NotImplementedError` when it next does."""
+        state = self._states[node]
+        kind = frame[forge.LINK_HEADER_LEN : forge.LINK_HEADER_LEN + 1]
+        dst = self._mac_names.get(bytes(frame[:6]))
+        if frame[12:14] != forge.BATMAN_ETHERTYPE.to_bytes(2, "big") or not kind:
+            raise ValueError("not a mesh frame")
+        for iface, link in state.interfaces.items():
+            if dst is not None and dst != node and dst in link.endpoints:
+                break
+        else:
+            raise ValueError(f"{node!r} shares no link with whom the frame is for")
+        self.env.process(self._replay_proc(node, iface, link, frame, at_s))
 
     def knows_revoked(self, node: str, target: str) -> bool:
         """Whether `node` holds a revocation naming `target` right now."""
@@ -965,7 +1121,9 @@ class Simulation:
         self._tunings[(node, link)] = _Tuning(band, self.env.now + settle_s * 1000.0)
         # What was on the old channel does not interfere on the new one. Each
         # reception cut short still ends, and is counted, in its own process.
-        self._radio(node, target).receptions.clear()
+        radio = self._radio(node, target)
+        radio.receptions.clear()
+        radio.busy.clear()
 
     def band_of(self, node: str, link: str) -> Band | None:
         """The channel `node`'s radio on `link` is on now: where `tune` put
@@ -983,6 +1141,16 @@ class Simulation:
         if node not in self._states:
             raise KeyError(node)
         self._frame_hooks.setdefault(node, []).append(hook)
+
+    def on_local(self, node: str, hook: LocalHook) -> None:
+        """Show `hook` every payload `node`'s router delivers to its host, as
+        it arrives. It returns whether it consumed the payload, which then
+        never surfaces through `poll_local`: how a scenario runs something on
+        the host, such as `gateway.JoinedMeshes`. A `stream`'s own packets go
+        to their flow and are not shown."""
+        if node not in self._states:
+            raise KeyError(node)
+        self._local_hooks.setdefault(node, []).append(hook)
 
     def add_jammer(self, jammer: Jammer | ReactiveJammer) -> None:
         """Switch on `jammer` (see `interference.py`): from now on every
@@ -1358,9 +1526,17 @@ class Simulation:
                 raise KeyError(name)
         if rate_hz <= 0:
             raise ValueError("rate_hz must be positive")
+        flow = self.open_flow(src, dest)
+        self.env.process(self._stream_proc(flow, rate_hz, start_s, duration_s))
+        return flow
+
+    def open_flow(self, src: str, dest: str) -> Flow:
+        """A `Flow` for packets the caller sends itself, for a protocol of its
+        own over the mesh. It records each one sent and received, and carries
+        `traffic.encode_payload`'s mark in it, by which the simulation traces
+        the packet's hops as it does a `stream`'s."""
         flow = Flow(src=src, dest=dest, flow_id=len(self._flows))
         self._flows.append(flow)
-        self.env.process(self._stream_proc(flow, rate_hz, start_s, duration_s))
         return flow
 
     @property
@@ -1555,6 +1731,24 @@ class Simulation:
             self.position(a), self.position(b), t_s, self._probe_rng
         )
 
+    def average_delivery(self, a: str, b: str) -> float:
+        """The share of frames the link joining `a` and `b` delivers in the
+        long run, with the two where they stand now: what lasts (distance,
+        terrain, shadowing) kept, multipath and per-frame noise averaged away
+        (`channel.Averaging`). The same both ways, and drawn from no random
+        stream at all. Where `sample_channel` answers for one frame, this is
+        what a label or a plan should be read from (wf-lb7e).
+
+        Raises `NoLinkError` for a pair with no link, and `TypeError` for a
+        link whose channel cannot average, rather than answer from one
+        sample."""
+        link = self._link_for_pair.get(frozenset((a, b)))
+        if link is None:
+            raise NoLinkError(f"no link between {a!r} and {b!r}")
+        return averaging(link.channel).average_delivery(
+            self.position(a), self.position(b)
+        )
+
     def poll_local(self, node: str) -> bytes | None:
         """Pop the next payload delivered to `node`'s local host, if any —
         see `wf.PyDriver.poll_local`. Packets belonging to a `stream` are
@@ -1609,11 +1803,17 @@ class Simulation:
         state = self._states[name]
         if not state.up:
             return
-        state.driver.tick(int(self.env.now))
+        # Tick timing keeps the whole milliseconds its results were measured on.
+        # A wait before a re-flood is finer than that.
+        paced = self._timing == "arrival"
+        state.driver.tick(self.env.now if paced else int(self.env.now))
+        if paced:
+            self._wake_for_reflood(state, name)
         for iface, link in state.interfaces.items():
             frame = state.driver.poll_egress(iface)
             while frame is not None:
                 if not self._withheld(name, frame):
+                    frame = self._numbered(state, self._junked(name, frame))
                     hold_ms = self._held_ms(name, frame)
                     if hold_ms:
                         self.env.process(
@@ -1624,12 +1824,96 @@ class Simulation:
                 frame = state.driver.poll_egress(iface)
         self._drain_local(state, name)
 
+    def _wake_for_reflood(self, state: _NodeState, name: str) -> None:
+        """Tick `name` when its next waiting re-flood is due (design 61)."""
+        after_ms = state.driver.next_reflood_ms()
+        if after_ms is None:
+            return
+        at_ms = self.env.now + after_ms
+        if state.wake_ms is None or at_ms < state.wake_ms:
+            state.wake_ms = at_ms
+            self.env.process(self._wake_proc(state, name, at_ms))
+
+    def _wake_proc(self, state: _NodeState, name: str, at_ms: float):
+        yield self.env.timeout(at_ms - self.env.now)
+        # An earlier wake, or a reboot, may have replaced this one.
+        if state.wake_ms == at_ms:
+            state.wake_ms = None
+            self._tick_node(name)
+
     def _withheld(self, name: str, frame: bytes) -> bool:
         entry = self._insiders.get(name)
         if entry is None or not entry[0].drops(frame, entry[1]):
             return False
         self._insider_drops[name] = self._insider_drops.get(name, 0) + 1
+        # Its firmware knows what it dropped. Left counted, the frame would
+        # have the captured node's own router refuse the innocent next hop, and
+        # so give the route up.
+        self._states[name].driver.void_sent(frame)
         return True
+
+    def _junked(self, name: str, frame: bytes) -> bytes:
+        """`frame` as `name`'s firmware puts it on the air: with the payload it
+        swaps or strips, and a proof the next hop will accept."""
+        entry = self._insiders.get(name)
+        if entry is None or entry[0].junk is None:
+            return frame
+        state = self._states[name]
+        signed = state.driver.auth_enabled
+        trailer_len = forge.DIRECTED_TRAILER_LEN if signed else 0
+        body = entry[0].junk_body(frame, trailer_len)
+        if body is None:
+            return frame
+        trailer = b""
+        if signed:
+            key = self._hop_key(state, frame)
+            # The router signed this frame for that neighbour just now.
+            assert key is not None
+            counter = int.from_bytes(frame[-trailer_len:][:8], "big")
+            trailer = forge.directed_trailer(key, counter, state.mac, body)
+        self._insider_junked[name] = self._insider_junked.get(name, 0) + 1
+        return frame[: forge.LINK_HEADER_LEN] + body + trailer
+
+    def _hop_key(self, state: _NodeState, frame: bytes) -> bytes | None:
+        """The key a captured node shares with the neighbour `frame` is for, or
+        `None` if it holds no certificate of that neighbour's."""
+        peer = state.driver.neighbor_cert(wf.PyMac(frame[:6]))
+        if peer is None or state.keypair is None:
+            return None
+        return forge.pairwise_key(state.keypair, peer.x_pubkey)
+
+    def _numbered(self, state: _NodeState, frame: bytes) -> bytes:
+        """`frame` from `state`'s router, numbered past what its firmware has
+        replayed."""
+        if state.keypair is None or not state.driver.auth_enabled:
+            return frame
+        counter = forge.hop_counter(frame)
+        if counter is None:
+            return frame
+        # A node's links are emptied in turn, so counters do not leave in order.
+        state.hop_counter = max(state.hop_counter, counter)
+        if not state.replayed:
+            return frame
+        key = self._hop_key(state, frame)
+        return forge.renumber(frame, counter + state.replayed, state.keypair, key)
+
+    def _replay_proc(
+        self, name: str, iface: int, link: Link, frame: bytes, at_s: float
+    ):
+        yield from self._wait_until(at_s)
+        state = self._states[name]
+        if not state.up:
+            return
+        frame = frame[:6] + bytes(state.mac.bytes) + frame[12:]
+        if state.driver.auth_enabled and forge.hop_counter(frame) is not None:
+            key = self._hop_key(state, frame)
+            if key is None or state.keypair is None:
+                return
+            state.replayed += 1
+            counter = state.hop_counter + state.replayed
+            frame = forge.renumber(frame, counter, state.keypair, key)
+        self._insider_replayed[name] = self._insider_replayed.get(name, 0) + 1
+        self._schedule_delivery(link, name, iface, frame)
 
     def _held_ms(self, name: str, frame: bytes) -> float:
         entry = self._insiders.get(name)
@@ -1673,6 +1957,8 @@ class Simulation:
 
     def _misbehave_proc(self, node: str, insider: Insider, at_s: float):
         yield from self._wait_until(at_s)
+        # A copy, so two radios given one `ReportDropper` keep separate counts.
+        insider = dataclasses.replace(insider)
         # Its own stream, so a grayhole never shifts the channel's draws.
         self._insiders[node] = (insider, Random(f"{self._seed}:insider:{node}"))
 
@@ -1689,7 +1975,7 @@ class Simulation:
                 and self._flows[decoded[0]].dest == name
             ):
                 self._flows[decoded[0]].record_received(decoded[1], t_s)
-            else:
+            elif not any(hook(payload) for hook in self._local_hooks.get(name, ())):
                 state.inbox.append(payload)
             payload = state.driver.poll_local()
 
@@ -2000,11 +2286,11 @@ class Simulation:
         if cached is not None:
             return cached
         others = [n for n in link.endpoints if n != src]
-        max_range = getattr(link.channel, "max_range_m", None)
-        if max_range is None:
-            max_range = getattr(
-                getattr(link.channel, "base", None), "max_range_m", None
-            )
+        channel: object = link.channel
+        max_range = None
+        while channel is not None and max_range is None:
+            max_range = getattr(channel, "max_range_m", None)
+            channel = getattr(channel, "base", None)
         src_mob = self._states[src].node.mobility
         if max_range is not None and isinstance(src_mob, Static):
             src_pos = src_mob.position(0.0)
@@ -2057,7 +2343,11 @@ class Simulation:
         medium = link.medium
         stats = self._stats(src, link.name or "")
         state = self._states[src]
+        csma = medium.csma
         pending = first
+        # With `csma`, the frame being resent and how many times it has gone.
+        exchange: _Exchange | None = None
+        attempts = 0
         while True:
             if pending is None:
                 if not radio.queue:
@@ -2069,19 +2359,16 @@ class Simulation:
                 if not radio.queue:
                     break
                 pending = radio.queue.popleft()
-            boot, _, frame = pending
+            boot, iface, frame = pending
             pending = None
             # At the head of the queue, the radio's transmit delay: it stays
             # busy meanwhile, so nothing overtakes the frame (design 50 §3.2).
-            delay_ms = self._tx_delay_ms(src, link)
+            delay_ms = self._tx_delay_ms(src, link) if attempts == 0 else 0.0
             if delay_ms > 0.0:
                 yield self.env.timeout(delay_ms)
-            # A radio still settling on a new channel holds the frame. Asked
-            # again after the wait, since it may have been retuned meanwhile.
-            while (
-                tuning := self._tunings.get((src, link.name or ""))
-            ) is not None and tuning.ready_ms > self.env.now:
-                yield self.env.timeout(tuning.ready_ms - self.env.now)
+            yield from self._settle(link, src)
+            if csma is not None:
+                yield from self._await_channel(link, csma, src, radio, boot, attempts)
             if not state.up or link.name in self._down_links:
                 # Powered off or cut with frames still queued: they die with it.
                 stats.outage_losses += 1 + len(radio.queue)
@@ -2090,21 +2377,151 @@ class Simulation:
             if boot != state.boot:
                 # Queued by the router this node had before it rebooted.
                 stats.outage_losses += 1
+                exchange, attempts = None, 0
                 continue
             airtime_ms = medium.phy.airtime_s(len(frame)) * 1000.0
-            self._transmit(link, src, frame, airtime_ms)
+            if csma is not None and exchange is None:
+                exchange = _Exchange(src, self.env.event())
+            self._transmit(link, src, frame, airtime_ms, exchange)
             stats.tx_frames += 1
             stats.tx_airtime_s += airtime_ms / 1000.0
             yield self.env.timeout(airtime_ms)
             radio.off_until_ms = (
                 self.env.now + medium.off_time_s(airtime_ms / 1000.0) * 1000.0
             )
+            if csma is None or exchange is None:
+                continue
+            stats.retries += attempts > 0
+            attempts += 1
+            if _wants_ack(frame):
+                yield exchange.acked | self.env.timeout(csma.ack_timeout_s * 1000.0)
+                if not exchange.acked.triggered:
+                    if attempts < csma.attempts:
+                        pending = (boot, iface, frame)
+                        continue
+                    stats.gave_up += 1
+            exchange, attempts = None, 0
         radio.sending = False
 
-    def _transmit(self, link: Link, src: str, frame: bytes, airtime_ms: float) -> None:
+    def _settle(self, link: Link, src: str):
+        """Wait while `src`'s radio settles on a new channel (`tune`), holding
+        its frame. Asked again after the wait, since it may have been retuned
+        meanwhile."""
+        while (
+            tuning := self._tunings.get((src, link.name or ""))
+        ) is not None and tuning.ready_ms > self.env.now:
+            yield self.env.timeout(tuning.ready_ms - self.env.now)
+
+    def _await_channel(
+        self,
+        link: Link,
+        csma: Csma,
+        src: str,
+        radio: _Radio,
+        boot: int,
+        failed: int,
+    ):
+        """Listen before talk (design 56 §3.2): return once `src`'s radio may
+        send a frame that has failed `failed` times, or at once if the node or
+        the link goes down first.
+
+        The countdown is judged when it would end rather than slot by slot:
+        whatever the radio sensed meanwhile (`_Radio.busy`) is looked up then,
+        the slots counted before it are kept, and the rest resume one DIFS
+        after it. A signal that starts less than half a slot before the end is
+        too late to notice, which is how two radios that draw the same slot
+        still collide."""
+        state = self._states[src]
+        difs_ms, slot_ms = csma.difs_s * 1000.0, csma.slot_s * 1000.0
+        window = min(csma.cw_max, (csma.cw_min + 1) * 2**failed - 1)
+        left = self._delivery_rng.randint(0, window)
+        quiet_ms = self.env.now  # since when the channel has been quiet
+        while state.up and state.boot == boot and link.name not in self._down_links:
+            radio.busy = [b for b in radio.busy if b[1] > quiet_ms]
+            # Past everything on the air at `quiet_ms`.
+            while ends := [e for s, e in radio.busy if s <= quiet_ms < e]:
+                quiet_ms = max(ends)
+            send_ms = quiet_ms + difs_ms + left * slot_ms
+            if send_ms > self.env.now:
+                yield self.env.timeout(send_ms - self.env.now)
+            cut_ms = min(
+                (
+                    s
+                    for s, e in radio.busy
+                    if e > quiet_ms and s < send_ms - slot_ms / 2
+                ),
+                default=None,
+            )
+            if cut_ms is not None:
+                left -= _slots_counted(cut_ms - quiet_ms - difs_ms, slot_ms, left)
+                quiet_ms = cut_ms
+                continue
+            noisy_ms = self._noisy_ms(link, csma, src, quiet_ms, send_ms)
+            if noisy_ms > 0.0:
+                idle_ms = send_ms - quiet_ms - noisy_ms
+                left -= _slots_counted(idle_ms - difs_ms, slot_ms, left)
+                yield self.env.timeout(_NOISE_POLL_MS)
+                quiet_ms = self.env.now
+                continue
+            settled_ms = self.env.now
+            yield from self._settle(link, src)
+            if self.env.now == settled_ms:
+                return
+            quiet_ms = self.env.now  # retuned: listen afresh on the new channel
+
+    def _noisy_ms(
+        self, link: Link, csma: Csma, src: str, start_ms: float, end_ms: float
+    ) -> float:
+        """How much of the window jammers `src` hears above `csma.energy_dbm`
+        were on for: the longest-lasting one's share, since they overlap."""
+        if not self._jammers or end_ms <= start_ms:
+            return 0.0
+        start_s, end_s = start_ms / 1000.0, end_ms / 1000.0
+        noise_mw = self._jamming_mw(
+            link,
+            self._states[src].node.mobility.position(end_s),
+            start_s,
+            end_s,
+            self._tunings.get((src, link.name or "")),
+        )
+        if noise_mw < 10.0 ** (csma.energy_dbm / 10.0):
+            return 0.0
+        return 1000.0 * max(
+            j.on_time_s(start_s, end_s)
+            for j in self._jammers
+            if j.reaches(link.name or "")
+        )
+
+    def _acknowledge(
+        self, link: Link, csma: Csma, dst: str, radio: _Radio, rec: _Reception
+    ):
+        """`dst`'s radio answers `rec`, a unicast frame it has just decoded,
+        with an ACK one SIFS later. Wiretaps do not record ACKs, which carry
+        no mesh traffic."""
+        yield self.env.timeout(csma.sifs_s * 1000.0)
+        state = self._states[dst]
+        if not state.up or state.boot != rec.boot or link.name in self._down_links:
+            return
+        if self._tunings.get((dst, link.name or "")) is not rec.tuning:
+            return
+        ack_ms = csma.ack_s * 1000.0
+        self._stats(dst, link.name or "").tx_airtime_s += csma.ack_s
+        self._transmit(link, dst, b"", ack_ms, rec.exchange, is_ack=True)
+
+    def _transmit(
+        self,
+        link: Link,
+        src: str,
+        frame: bytes,
+        airtime_ms: float,
+        exchange: _Exchange | None = None,
+        *,
+        is_ack: bool = False,
+    ) -> None:
         """Start `frame` on the air from `src`: record the transmission (for
         half-duplex), let wiretaps hear it, and open a reception at every
-        receiver the signal reaches."""
+        receiver the signal reaches. `exchange` and `is_ack` are as for
+        `_Reception`."""
         now = self.env.now
         tx_radio = self._radio(src, link)
         _prune(tx_radio, now, tx_radio.longest_ms)
@@ -2121,6 +2538,8 @@ class Simulation:
             airtime_ms,
             lambda: state.boot != boot,
             band=self._band_on(src, link, now / 1000.0),
+            exchange=exchange,
+            is_ack=is_ack,
         )
 
     def _air_contended(
@@ -2135,16 +2554,27 @@ class Simulation:
         sender: Adversary | None = None,
         *,
         band: Band | None,
+        exchange: _Exchange | None = None,
+        is_ack: bool = False,
     ) -> None:
         """Put `frame` on the air of a contended `link` from `tx_pos`, on
-        `band`; the other arguments are as for `_air`."""
-        now = self.env.now
-        end = now + airtime_ms
-        t_s = now / 1000.0
+        `band`; `exchange` and `is_ack` are as for `_Reception`, and the other
+        arguments as for `_air`.
+
+        A receiver the signal takes time to reach (`ChannelSample.latency_ms`)
+        hears it that much later, and collisions and half-duplex are judged
+        then. Its radio must be on, and on `band`, both now and then: one that
+        boots or tunes in while the signal travels misses it, because drawing
+        a sample for a radio that is off would shift every later random draw.
+        Wiretaps, adversaries and reactive jammers do not wait: they take a
+        frame as heard when it is sent. Nor does an ACK timeout allow for the
+        travel, so `Medium.csma` suits radio distances only."""
+        assert link.medium is not None
+        t_s = self.env.now / 1000.0
         self._react(link, tx_pos, t_s, sender, band)
-        for tap in self._taps.get(link.name or "", ()):
+        for tap in () if is_ack else self._taps.get(link.name or "", ()):
             tap.capture(t_s, frame)
-        for listener in self._listeners.get(link.name or "", ()):
+        for listener in () if is_ack else self._listeners.get(link.name or "", ()):
             if sender is not None and listener.tap.at == sender:
                 continue
             gain_db = listener.antenna_gain_db
@@ -2168,13 +2598,12 @@ class Simulation:
             rssi = sample.metrics.rssi_dbm
             if sample.delivery_probability == 0.0 and rssi is None:
                 continue  # beyond any reach: no signal, no interference
-            rx_radio = self._radio(dst, link)
-            _prune(rx_radio, now, rx_radio.longest_ms)
+            arrives_ms = self.env.now + sample.latency_ms
             reception = _Reception(
                 cut_off=cut_off,
                 rng=rng,
-                start_ms=now,
-                end_ms=end,
+                start_ms=arrives_ms,
+                end_ms=arrives_ms + airtime_ms,
                 rssi_dbm=0.0 if rssi is None else float(rssi),
                 has_rssi=rssi is not None,
                 frame=frame,
@@ -2182,38 +2611,125 @@ class Simulation:
                 delivery_probability=sample.delivery_probability,
                 iface=self._link_iface[id(link)][dst],
                 boot=dst_state.boot,
-                latency_ms=sample.latency_ms,
                 tuning=tuning,
+                exchange=exchange,
+                is_ack=is_ack,
             )
-            rx_radio.receptions.append(reception)
-            rx_radio.longest_ms = max(rx_radio.longest_ms, airtime_ms)
-            busy_from = max(now, rx_radio.rx_busy_until_ms)
-            if end > busy_from:
-                self._stats(dst, link.name or "").rx_airtime_s += (
-                    end - busy_from
-                ) / 1000.0
-                rx_radio.rx_busy_until_ms = end
-            self.env.process(self._reception_proc(link, dst, rx_radio, reception))
+            if sample.latency_ms > 0.0:
+                self.env.process(self._sent_proc(reception, airtime_ms))
+                self.env.process(self._travel_proc(link, dst, reception))
+            else:
+                self._receive(link, dst, reception)
+
+    def _travel_proc(self, link: Link, dst: str, rec: _Reception):
+        """Carry `rec`'s signal to `dst`, whose radio starts hearing it only at
+        `rec.start_ms`."""
+        yield self.env.timeout(rec.start_ms - self.env.now)
+        self._receive_if_up(link, dst, rec)
+
+    def _sent_proc(self, rec: _Reception, airtime_ms: float):
+        """Settle whether the transmitter lasted `rec`'s frame as it finishes
+        sending: what is already on its way arrives, whatever becomes of the
+        sender after."""
+        yield self.env.timeout(airtime_ms)
+        lost = rec.cut_off()
+        rec.cut_off = lambda: lost
+
+    def _receive_if_up(self, link: Link, dst: str, rec: _Reception) -> None:
+        """`_receive`, for a signal that has travelled, as `_air_contended`
+        asks it of one that has not: a node that is off now hears nothing, and
+        one tuned elsewhere since does not either. One that was off or
+        elsewhere when it was sent never gets this far."""
+        state = self._states[dst]
+        if not state.up:
+            return
+        rec.boot = state.boot
+        tuning = self._tunings.get((dst, link.name or ""))
+        if tuning is not rec.tuning:
+            return
+        self._receive(link, dst, rec)
+
+    def _receive(self, link: Link, dst: str, rec: _Reception) -> None:
+        """`rec`'s signal reaches `dst` now: its radio is busy with it from
+        here to the end of the frame, when `_reception_proc` judges it."""
+        assert link.medium is not None
+        csma = link.medium.csma
+        now, end = self.env.now, rec.end_ms
+        radio = self._radio(dst, link)
+        _prune(radio, now, radio.longest_ms)
+        radio.receptions.append(rec)
+        if csma is not None and rec.rssi_dbm >= csma.sense_dbm:
+            radio.sensed(now, end)
+        radio.longest_ms = max(radio.longest_ms, end - rec.start_ms)
+        busy_from = max(now, radio.rx_busy_until_ms)
+        if end > busy_from:
+            self._stats(dst, link.name or "").rx_airtime_s += (end - busy_from) / 1000.0
+            radio.rx_busy_until_ms = end
+        self.env.process(self._reception_proc(link, dst, radio, rec))
 
     def _reception_proc(self, link: Link, dst: str, radio: _Radio, rec: _Reception):
         assert link.medium is not None
         yield self.env.timeout(rec.end_ms - self.env.now)
         dst_state = self._states[dst]
         stats = self._stats(dst, link.name or "")
+        loss = self._reception_loss(link, dst, radio, rec)
+        if rec.is_ack:
+            # Not a frame: what happens to one shows up as a retry, or none.
+            exchange = rec.exchange
+            if (
+                exchange is not None
+                and loss is None
+                and dst == exchange.src
+                and not exchange.acked.triggered
+            ):
+                exchange.acked.succeed()
+            return
+        csma = link.medium.csma
+        if loss is not None:
+            setattr(stats, loss, getattr(stats, loss) + 1)
+            if (
+                csma is not None
+                and loss in ("collisions", "jammed", "noise_losses")
+                and rec.rssi_dbm >= csma.sense_dbm
+            ):
+                # It cannot tell whose the frame was, so it leaves room for an
+                # ACK in case somebody else owes one (802.11's EIFS).
+                now = self.env.now
+                radio.sensed(now, now + (csma.sifs_s + csma.ack_s) * 1000.0)
+            return
+        if csma is not None and _wants_ack(rec.frame):
+            # Whoever decodes a unicast frame leaves room for its ACK, the
+            # node that sends that ACK included.
+            now = self.env.now
+            radio.sensed(now, now + (csma.sifs_s + csma.ack_s) * 1000.0)
+            if rec.frame[:6] == bytes(dst_state.mac.bytes):
+                self.env.process(self._acknowledge(link, csma, dst, radio, rec))
+            if rec.exchange is not None:
+                if dst in rec.exchange.handed_up:
+                    stats.duplicates += 1
+                    return
+                rec.exchange.handed_up.add(dst)
+        # Counted only once the router actually has it.
+        stats.rx_frames += 1
+        self._push_rx(dst_state, rec.iface, rec.frame, rec.metrics)
+
+    def _reception_loss(
+        self, link: Link, dst: str, radio: _Radio, rec: _Reception
+    ) -> str | None:
+        """Judge `rec` as it ends: `None` if `dst`'s radio decoded it, else the
+        `RadioStats` field that counts what it was lost to."""
+        assert link.medium is not None
+        dst_state = self._states[dst]
         if not dst_state.up or dst_state.boot != rec.boot:
-            stats.outage_losses += 1  # the receiver powered off mid-frame
-            return
+            return "outage_losses"  # the receiver powered off mid-frame
         if rec.cut_off():
-            stats.outage_losses += 1  # the transmitter powered off mid-frame
-            return
+            return "outage_losses"  # the transmitter powered off mid-frame
         if self._tunings.get((dst, link.name or "")) is not rec.tuning or (
             rec.tuning is not None and rec.start_ms < rec.tuning.ready_ms
         ):
-            stats.retune_losses += 1  # it changed channel under the frame
-            return
+            return "retune_losses"  # it changed channel under the frame
         if radio.transmitted_during(rec.start_ms, rec.end_ms):
-            stats.half_duplex_losses += 1
-            return
+            return "half_duplex_losses"
         overlap_mw = sum(
             10.0 ** (other.rssi_dbm / 10.0)
             for other in radio.receptions
@@ -2228,11 +2744,7 @@ class Simulation:
                 link, phy, rec, dst_state.node.mobility, overlap_mw
             )
             if lost is not None:
-                if lost:
-                    stats.jammed += 1
-                else:
-                    stats.collisions += 1
-                return
+                return "jammed" if lost else "collisions"
             overlap_mw = 0.0  # judged symbol by symbol, and survived
         elif self._jammers and rec.has_rssi:
             jam_mw = self._jamming_mw(
@@ -2247,22 +2759,10 @@ class Simulation:
             sir_db = rec.rssi_dbm - 10.0 * math.log10(interference_mw)
             if sir_db < link.medium.capture_db:
                 # Blame whichever contributed more of the interference.
-                if jam_mw >= overlap_mw:
-                    stats.jammed += 1
-                else:
-                    stats.collisions += 1
-                return
+                return "jammed" if jam_mw >= overlap_mw else "collisions"
         if rec.rng.random() >= rec.delivery_probability:
-            stats.noise_losses += 1
-            return
-        if rec.latency_ms > 0:
-            yield self.env.timeout(rec.latency_ms)
-            if not dst_state.up or dst_state.boot != rec.boot:
-                stats.outage_losses += 1
-                return
-        # Counted only once the router actually has it.
-        stats.rx_frames += 1
-        self._push_rx(dst_state, rec.iface, rec.frame, rec.metrics)
+            return "noise_losses"
+        return None
 
     def _lora_symbols_lost(
         self,
@@ -2443,6 +2943,7 @@ class Simulation:
         # A new epoch from the moment power goes: anything in flight to or from
         # the dead router, or still queued on its radios, belongs to the old one.
         state.boot += 1
+        state.hop_counter = state.replayed = 0
         state.inbox.clear()
         for (owner, link_name), radio in self._radios.items():
             if owner == node:
@@ -2456,6 +2957,7 @@ class Simulation:
             state.mac,
             state.trickle,
             state.keepalive,
+            state.interfaces,
             state.keypair,
             boot=state.boot,
         )
@@ -2495,6 +2997,16 @@ class Simulation:
             values = {name: probe(self) for name, probe in self._probes.items()}
             recorder.append(t_s, values)
             yield self.env.timeout(interval_ms)
+
+
+def _wants_ack(frame: bytes) -> bool:
+    """Whether `frame` is addressed to one radio, not to a group."""
+    return len(frame) >= 6 and not frame[0] & 1
+
+
+def _slots_counted(idle_ms: float, slot_ms: float, left: int) -> int:
+    """Whole backoff slots, at most `left`, that `idle_ms` of quiet covers."""
+    return min(left, max(0, math.floor(idle_ms / slot_ms + 1e-6)))
 
 
 def _prune(radio: _Radio, now_ms: float, keep_ms: float) -> None:

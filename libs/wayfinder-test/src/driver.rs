@@ -253,7 +253,7 @@ impl TestHarness {
     /// result to quiescence through the real [`Switch`].  The building block of
     /// [`advance_trickle`](Self::advance_trickle) and
     /// [`run_trickle`](Self::run_trickle).
-    fn trickle_step(&mut self) {
+    pub(crate) fn trickle_step(&mut self) {
         let now = self.clock;
         // The soonest thing any node has to do — an OGM, or a probe in a
         // running ping session. Folding the probe deadline in mirrors what
@@ -266,6 +266,13 @@ impl TestHarness {
             .map(|m| {
                 m.next_broadcast_after(now)
                     .min(m.next_ping_after(now).unwrap_or(Duration::MAX))
+                    .min(m.next_delivery_after(now).unwrap_or(Duration::MAX))
+                    // At least 1 ms: the engine counts in those, and calls a
+                    // renewal due up to one before it sends it.
+                    .min(
+                        m.next_challenge_after(now)
+                            .map_or(Duration::MAX, |d| d.max(Duration::from_millis(1))),
+                    )
             })
             .min()
             .unwrap_or(Duration::from_secs(1))

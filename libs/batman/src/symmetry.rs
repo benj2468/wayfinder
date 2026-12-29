@@ -1,5 +1,6 @@
 //! Which neighbours have shown they hear this node, on which interface (design
-//! 30, `docs/design/implemented/30-open-mesh-link-symmetry.md`).
+//! 30, `docs/design/implemented/30-open-mesh-link-symmetry.md`), and how often
+//! (design 41, `docs/design/implemented/41-path-reception-ratio.md`).
 //!
 //! Only an open mesh reads this: an authenticated one already has a round trip
 //! per neighbour in its next-hop proof.
@@ -13,12 +14,20 @@ use crate::MAX_MISSED_ECHOES;
 /// What one neighbour has shown, per interface of ours.
 #[derive(Debug, Clone, Copy)]
 struct Evidence<const IFS: usize> {
-    /// The latest of our sequence numbers it echoed, per interface.
-    seqno: [u32; IFS],
-    /// Interfaces whose `seqno` slot has been written.
+    /// Which of our last 16 emissions it echoed, per interface: bit `k` is the
+    /// emission `k` before the one [`at`](Self::at) counts.
+    bits: [u16; IFS],
+    /// The value of [`LinkSymmetry::count`] that `bits` is aligned to.
+    at: [u16; IFS],
+    /// Interfaces it has echoed an emission on, at any time.
     held: u16,
     /// Interfaces where we send no OGMs, so it has nothing to echo there.
     exempt: u16,
+}
+
+/// `bits` aligned to `at`, re-aligned to the emission `count`.
+fn shifted(bits: u16, count: u16, at: u16) -> u16 {
+    bits.checked_shl(count.wrapping_sub(at).into()).unwrap_or(0)
 }
 
 /// The sequence numbers recently sent on each interface, and the neighbours
@@ -32,18 +41,25 @@ pub(crate) struct LinkSymmetry<const N: usize, const IFS: usize> {
     /// The last sequence number pushed on any ring, so that an interface whose
     /// emission was suppressed does not take another interface's number.
     noted: u32,
+    /// Emissions so far on each interface, wrapping. Evidence is aligned to it
+    /// lazily, so that an emission costs nothing per neighbour.
+    count: [u16; IFS],
     table: FnvIndexMap<Mac, Evidence<IFS>, N>,
 }
 
 impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
     /// One bit per interface has to fit the masks.
     const FITS: () = assert!(IFS <= u16::BITS as usize);
+    /// One bit per emission in the window has to fit [`Evidence::bits`].
+    const WINDOW_FITS: () = assert!(MAX_MISSED_ECHOES <= u16::BITS as usize);
 
     pub(crate) fn new() -> Self {
         let () = Self::FITS;
+        let () = Self::WINDOW_FITS;
         Self {
             ring: core::array::from_fn(|_| Deque::new()),
             noted: 0,
+            count: [0; IFS],
             table: FnvIndexMap::new(),
         }
     }
@@ -58,6 +74,7 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
             return false;
         };
         self.noted = seqno;
+        self.count[iface] = self.count[iface].wrapping_add(1);
         let dropped = ring.is_full() && ring.pop_front().is_some();
         // Cannot fail: a full ring was just popped.
         let _ = ring.push_back(seqno);
@@ -71,37 +88,94 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
             .map_or(0, |e| e.exempt | self.echoed_mask(e))
     }
 
-    /// The interfaces whose echoed number is still inside the window.
+    /// The interfaces it echoed an emission on that is still inside the window.
+    /// It lapses when the last echo leaves the window.
     fn echoed_mask(&self, e: &Evidence<IFS>) -> u16 {
         let mut mask = 0;
-        for (k, (ring, seqno)) in self.ring.iter().zip(e.seqno).enumerate() {
-            if e.held & (1 << k) != 0 && ring.iter().any(|s| *s == seqno) {
-                mask |= 1 << k;
+        for iface in 0..IFS {
+            if e.held & (1 << iface) != 0 && self.window(e, iface) != 0 {
+                mask |= 1 << iface;
             }
         }
         mask
     }
 
+    /// `e`'s bits on `iface`, aligned to the newest emission and cut to those
+    /// still in the window.
+    fn window(&self, e: &Evidence<IFS>, iface: usize) -> u16 {
+        let len = self.ring[iface].len() as u32;
+        let sent = u16::MAX.checked_shr(u16::BITS - len).unwrap_or(0);
+        shifted(e.bits[iface], self.count[iface], e.at[iface]) & sent
+    }
+
     /// `neighbor` echoed our `seqno`. Ignored unless that number is still in a
     /// window, which also names the interface it proves.
+    ///
+    /// Only that number counts as heard, on a first echo too. Taking the older
+    /// ones as heard as well ranks a weak link, heard once by luck, as a clean
+    /// one for a whole window (wf-w1f1).
     pub(crate) fn echo(&mut self, neighbor: Mac, seqno: u32, has_path: impl Fn(Mac) -> bool) {
-        let Some(iface) = self
+        let Some((iface, back)) = self
             .ring
             .iter()
-            .position(|ring| ring.iter().any(|s| *s == seqno))
+            .enumerate()
+            .find_map(|(i, ring)| Some((i, ring.iter().rev().position(|s| *s == seqno)?)))
         else {
             return;
         };
-        let live = self.table.get(&neighbor).map_or(0, |e| self.echoed_mask(e));
+        let count = self.count[iface];
         let Some(e) = self.entry(neighbor, has_path) else {
             return;
         };
-        let bit = 1 << iface;
-        // A late echo of an older number must not shorten the window.
-        let older = live & bit != 0 && (seqno.wrapping_sub(e.seqno[iface]) as i32) < 0;
-        if !older {
-            e.seqno[iface] = seqno;
-            e.held |= bit;
+        e.bits[iface] = shifted(e.bits[iface], count, e.at[iface]) | 1 << back;
+        e.at[iface] = count;
+        e.held |= 1 << iface;
+    }
+
+    /// How many of our recent emissions `neighbor` echoed, out of how many, on
+    /// the interface where that share is highest.
+    ///
+    /// The newest emission counts only once echoed, so that a reply still in
+    /// flight does not read as a loss. `None` means unknown, not bad: it has
+    /// echoed nothing yet, or only shares interfaces where we send no OGMs.
+    pub(crate) fn echo_ratio(&self, neighbor: Mac) -> Option<(u8, u8)> {
+        let e = self.table.get(&neighbor)?;
+        let mut best: Option<(u8, u8)> = None;
+        for iface in 0..IFS {
+            if e.held & !e.exempt & (1 << iface) == 0 {
+                continue;
+            }
+            let bits = self.window(e, iface);
+            let in_flight = u8::from(bits & 1 == 0);
+            let window = (self.ring[iface].len() as u8).saturating_sub(in_flight);
+            if window == 0 {
+                continue;
+            }
+            let echoed = bits.count_ones() as u8;
+            let better = |(e, w): (u8, u8)| {
+                u16::from(echoed) * u16::from(w) > u16::from(e) * u16::from(window)
+            };
+            if best.is_none_or(better) {
+                best = Some((echoed, window));
+            }
+        }
+        best
+    }
+
+    /// Bring entries whose bits have all left the window up to date.
+    ///
+    /// The distance to the emission counter wraps: left alone, a neighbour
+    /// silent for 65,536 emissions would read as having just echoed them, and
+    /// be verified again with no echo. Must run more often than that, which
+    /// [`BatmanEngine::purge_stale`](crate::BatmanEngine::purge_stale) does.
+    pub(crate) fn realign(&mut self) {
+        for e in self.table.values_mut() {
+            for ((bits, at), count) in e.bits.iter_mut().zip(&mut e.at).zip(self.count) {
+                if u32::from(count.wrapping_sub(*at)) >= u16::BITS {
+                    *bits = 0;
+                    *at = count;
+                }
+            }
         }
     }
 
@@ -132,7 +206,8 @@ impl<const N: usize, const IFS: usize> LinkSymmetry<N, IFS> {
                 self.table.remove(&lapsed);
             }
             let blank = Evidence {
-                seqno: [0; IFS],
+                bits: [0; IFS],
+                at: self.count,
                 held: 0,
                 exempt: 0,
             };

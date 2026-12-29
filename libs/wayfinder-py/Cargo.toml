@@ -26,6 +26,12 @@ wayfinder = { path = "../wayfinder" }
 # `std` for `Authority` — a simulation runs the certificate authority
 # in-process, the role a real deployment gives the enrollment portal.
 wayfinder-auth = { path = "../wayfinder-auth", features = ["std"] }
+# The management API a live simulated node answers (`management.rs`): the host
+# listener a real node serves. It brings the certificate authority's
+# dependencies with it, which nothing here uses.
+wayfinder-server = { path = "../wayfinder-server" }
+# Each simulated node's own alarm board, where a real node has its process's.
+wayfinder-alarm = { path = "../wayfinder-alarm", default-features = false }
 # The auth wire types (`MembershipCert`, `RevocationRecord`) are zerocopy
 # structs; parsing/serializing them for Python goes through its traits.
 zerocopy = { version = "0.8", features = ["derive"] }

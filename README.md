@@ -129,7 +129,7 @@ Each board binary is its **own** Cargo workspace (`bins/wayfinder-nrf52840/`,
 can't share a resolver with the host workspace, so they build independently:
 
 ```bash
-cd bins/wayfinder-nrf52840 && cargo build --release   # target thumbv7em-none-eabihf
+just build-nrf52840-release   # target thumbv7em-none-eabihf; `just flash-nrf52840` also flashes it
 ```
 
 ---
@@ -153,8 +153,9 @@ cargo run -p wayfinder-tui -- <node-addr>
 cargo run -p wayfinder-ctl -- routes
 ```
 
-Want to see a multi-node mesh converge without any hardware? Spin up the
-docker-compose simulation — see [`sim/README.sim.md`](./sim/README.sim.md).
+Want to see a multi-node mesh converge without any hardware? Run the simulator,
+which can also carry real programs and answer the dashboards above: see
+[`sim/README.sim.md`](./sim/README.sim.md).
 
 ### Monitoring with Prometheus
 
@@ -228,9 +229,9 @@ architecture, conventions, and contributor guide.
 
 - [`CLAUDE.md`](./CLAUDE.md) — full architecture map, always-on conventions
   (logging, metrics, docs, TDD), and per-crate deep-dive pointers.
-- [`sim/README.sim.md`](./sim/README.sim.md) — a docker-compose mesh
-  simulation for watching BATMAN routing converge and testing failover, with
-  no hardware.
+- [`sim/README.sim.md`](./sim/README.sim.md) — the mesh simulator:
+  the real routing code over modelled radios, terrain and movement, with no
+  hardware.
 - [`docs/design/README.md`](./docs/design/README.md) — how to write a design
   doc for a non-trivial feature, and the `docs/design/` → `docs/design/implemented/`
   lifecycle those docs follow.

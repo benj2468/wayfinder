@@ -129,11 +129,15 @@ impl<T: Clone, S: DurableStore, C: Codec<T>> Persisted<T, S, C> {
     /// result, returning both `f`'s result and the persist outcome so the
     /// caller can decide how to react to a durability failure.
     ///
-    /// A failed persist **rolls the value back**, so the in-memory value never
-    /// diverges from what is durably stored: a mutation that couldn't be
-    /// persisted did not, as far as any later call can tell, happen at all.
-    /// `f`'s return value comes back regardless, but an `Err` persist outcome
-    /// means "this did not take effect", not "this isn't durable yet".
+    /// A failed persist **rolls the value back**: a mutation that couldn't be
+    /// persisted did not, as far as any later call on this value can tell,
+    /// happen at all. `f`'s return value comes back regardless, but an `Err`
+    /// persist outcome means "this did not take effect", not "this isn't
+    /// durable yet".
+    ///
+    /// The store can still hold the new value after an `Err`
+    /// ([`DurableStore::save`]), and a restart then loads it: a revocation
+    /// reported as failed is not in force now but may be after the restart.
     ///
     /// `T: Clone` is for the pre-mutation snapshot — cheap at the tens-of-KB
     /// scale this is meant for. A value large enough for that to matter needs

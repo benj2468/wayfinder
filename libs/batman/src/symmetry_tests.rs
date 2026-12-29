@@ -18,6 +18,9 @@ type Engine = BatmanEngine<8, 2>;
 /// `OgmEcho`'s wire tag, spelled as a byte so the test pins the wire.
 const ECHO: u8 = 0x0e;
 
+/// Where an OGM's TQ sits on the wire.
+const OGM_TQ: usize = 15;
+
 fn mac(n: u8) -> Mac {
     Mac([0, 0, 0, 0, 0, n])
 }
@@ -305,7 +308,11 @@ fn about_to_lapse(relay: Option<(Mac, u32)>) -> Engine {
     let mut b = Engine::new(mac(2));
     let ogm = emit(&mut b, 0, 0);
     if let Some((via, _)) = relay {
-        rx(&mut a, 5, via, &ogm);
+        // Poor enough that `b`'s own path is preferred until it lapses,
+        // although `via` has echoed more recently (design 41).
+        let mut poor = ogm.clone();
+        poor[OGM_TQ] = 60;
+        rx(&mut a, 5, via, &poor);
     }
     rx(&mut a, 10, mac(2), &ogm);
     for seqno in 1..=MAX_MISSED_ECHOES as u32 {

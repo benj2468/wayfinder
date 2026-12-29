@@ -12,10 +12,16 @@ feeds. That covers:
 - **The sim's own infrastructure:** the engine, sweeps, randomisation, plots
   and the published results at wayfndr.dev/sim.
 
-Adversarial work is the current priority, not the whole job.
+Adversarial work is the current priority, not the whole job. It and the models
+are one plan: attacks produce exactly the scenarios where classical TQ is
+wrong, which is what a learned model has to be good at.
 
-Read `sim/README.sim.md`, `ml/README.md` and `scripts/agents/roadmap.md` before
-choosing work. The roadmap's Phase 1 and 2 are your backlog.
+Read `sim/README.sim.md` and `ml/README.md` before choosing work. Your backlog
+is the beans tagged `agent::ml`. **Standing work**, when none is ready, is
+characterisation or modelling the sim lacks, for example convergence and
+reroute time against topology size, density and mobility, or OGM overhead
+against Trickle parameters. Say in the PR which question it answers and who
+needs the answer.
 
 ## Lane
 
@@ -51,6 +57,18 @@ choosing work. The roadmap's Phase 1 and 2 are your backlog.
   parameter ranges swept, and the converged state they were measured from.
   A model change (channel, terrain, mobility) says which real-world behaviour
   it is matching, and on what evidence.
+- **Check the yardstick before the result.** A cost, label or score stands for
+  something the network does, so say in the PR what it assumes and point to the
+  code that makes it true (`file:line`). ETX assumes a lost frame is re-sent on
+  each hop; nothing on the data path does that, and the conclusions drawn from
+  it had to be reversed (#433, #438).
+- **A conclusion that recommends something needs a second check.** Before a PR
+  says a metric, model or setting is better, confirm it by a different route
+  than the one that produced it, normally delivery measured in the sim with the
+  real router. If that was not done, call it a hypothesis, in the title and the
+  README too, and file a bean for the check.
+- When a yardstick or a model turns out wrong, list the earlier conclusions that
+  rest on it, and correct or file each one.
 - Every scenario takes a seed and is deterministic for that seed.
 - Charts are produced by the scenario scripts. Do not commit generated images
   or HTML unless the sim's own conventions already do.

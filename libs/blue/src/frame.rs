@@ -837,7 +837,7 @@ mod tests {
         const V1: usize = 19;
         let extended = |len| fragment_count(len, BleAdvFormat::Extended);
         let fits = |len: usize| (len <= MAX_REASSEMBLED_LEN).then(|| extended(len).unwrap());
-        let secured: [(&str, usize, [Option<usize>; 3]); 11] = [
+        let secured: [(&str, usize, [Option<usize>; 3]); 12] = [
             (
                 "lazy-auth OGM, originated",
                 112,
@@ -854,11 +854,8 @@ mod tests {
                 161,
                 [Some(1), Some(1), Some(1)],
             ),
-            (
-                "next-hop challenge or response",
-                56,
-                [Some(1), Some(1), Some(1)],
-            ),
+            ("next-hop challenge", 56, [Some(1), Some(1), Some(1)]),
+            ("next-hop response", 64, [Some(1), Some(1), Some(1)]),
             ("RenewReq", 283, [None, None, None]),
             ("RenewReply", 203, [Some(1), Some(1), Some(1)]),
         ];
@@ -900,7 +897,7 @@ mod tests {
         const V1: usize = 19;
         let legacy = |len| fragment_count(len, BleAdvFormat::Legacy);
         let fits = |len: usize| (len <= MAX_REASSEMBLED_LEN).then(|| legacy(len).unwrap());
-        let secured: [(&str, usize, [Option<usize>; 3]); 11] = [
+        let secured: [(&str, usize, [Option<usize>; 3]); 12] = [
             (
                 "lazy-auth OGM, originated",
                 112,
@@ -917,11 +914,8 @@ mod tests {
                 161,
                 [Some(9), Some(11), Some(10)],
             ),
-            (
-                "next-hop challenge or response",
-                56,
-                [Some(4), Some(5), Some(5)],
-            ),
+            ("next-hop challenge", 56, [Some(4), Some(5), Some(5)]),
+            ("next-hop response", 64, [Some(4), Some(6), Some(5)]),
             ("RenewReq", 283, [None, None, None]),
             ("RenewReply", 203, [Some(12), Some(13), Some(13)]),
         ];

@@ -69,6 +69,24 @@ settled on seeds 0-11; the table is seeds 100-139.
 | the same on all sixteen channels | stay put | 0.1% | not possible | 40/40 |
 | | this design | 0.0% | not possible | 40/40, median 11.8 s, worst 54.5 s |
 
+**Re-measured 2026-12-24**, with today's router and each seed drawing its own OGM
+schedule (two draws of the same forty fields; before, every run shared one
+schedule). The order of the responses is the same in every row, and delivery is
+1 to 3 points higher (about 64% undisturbed). One result does not hold: after a
+jammer on all sixteen channels, 40 of 40 fields whole within 55 s was too small a
+sample. On 100 fields and two drawn schedules, the build that measured it gives
+186 of 200, and a later one (05602d02) 190 of 200 (wf-r3gp). Most of the rest
+need a minute or two, but the rule can also leave a radio or two on another
+channel for minutes, in one run for as long as it was followed, 615 s (wf-7bj6).
+The scenario's docstring has the current numbers.
+
+**That is fixed (2026-12-25).** Radios searching together could settle together
+on some channel, take each other for the mesh and stop looking for it. A search
+now ends only on an answer, and beside another searcher only on the last channel
+that worked (§4.4). On 110 runs (seeds 100-139 on two schedules, 300-329 on one)
+11 were still apart when the run ended, 55 s after the jamming. Now none are, and
+the median goes from 18 s to 7.5 s. The other rows do not change.
+
 Before each attack the streams deliver about 61%: there are no link-layer
 retries, and these fields are full of marginal links. In the 45 s of jamming, the
 5 s before the alarm and the 1 s of announcing are most of what is lost.
@@ -175,7 +193,16 @@ neighbour, searches in rounds:
 
 On each it asks twice and listens. Only on the last channel that worked, and
 only if it was jammed off it, does it then also repeat the announcement: it may
-be surrounded by neighbours it cannot hear. It settles wherever it hears anyone.
+be surrounded by neighbours it cannot hear. It settles where somebody answers its
+question.
+
+**Another searcher is not the mesh.** Searchers mark their answers `searching`,
+and one searcher settles beside another only on the last channel that worked.
+Anywhere else the two would be a second mesh: each hears the other, so neither
+goes on looking for the first, and the mesh is not looking for them. They do
+settle on that last channel, or nobody could be the first to come back to it when
+the whole mesh is searching. Hearing a neighbour's other frames ends no search,
+because a searcher sends those too.
 
 Starting every round with the last channel that worked is what regroups a mesh
 after a full-band jammer. Every node thrown off that channel shares it.
@@ -193,8 +220,7 @@ A probe therefore carries a random nonce, and the answer repeats it. A node that
 is not sure, or that has searched and not been answered since, **follows only an
 answer to its own last probe, within a second of it.** Hearing anything else worth following, it probes.
 It also probes where it boots, or it would sit on the right channel and scout for
-ever. Hearing anybody (§4.2) ends a search, but if nobody there answers within
-`settle` the search goes on. A settled node that is sure needs none of this, because it
+ever. A settled node that is sure needs none of this, because it
 only ever goes forward.
 
 **Booting all at once.** Then nobody is sure and nobody can be told, so every node
@@ -222,13 +248,13 @@ mesh and a pair left behind.
 
 ### 4.6 The message
 
-One link-local, single-hop BATMAN packet type, `ChannelState = 0x0f` (the next
-free one; check again when implementing):
+One link-local, single-hop BATMAN packet type, `ChannelState = 0x13` (design 46
+takes `0x0f` to `0x12`; check again when implementing):
 
 | Field | Bytes | |
 |---|---|---|
 | type, version | 2 | |
-| flags | 1 | bit 0 `probe`, bit 1 `sure` |
+| flags | 1 | bit 0 `probe`, bit 1 `sure`, bit 2 `searching` |
 | group | 1 | which radio group this is about (§4.8) |
 | epoch | 4 | big-endian |
 | nonce | 8 | a probe: random and not zero. An answer: the probe's, copied. Otherwise zero |
@@ -245,7 +271,7 @@ one. It is sent when a node moves, searches or scouts, and to
 answer one; never as a beacon.
 
 **Always a link broadcast**, answers included. A build that predates this
-type does not know `0x0f` and routes such a frame by its link destination: a
+type does not know `0x13` and routes such a frame by its link destination: a
 broadcast is dropped, but one addressed to it would be handed up for local
 delivery. So an old node ignores the feature safely, and never moves: it is
 stranded on a jammed channel. With the feature off by default (§9) that is

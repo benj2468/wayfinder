@@ -18,9 +18,21 @@ pub mod trickle;
 pub mod wire;
 
 #[cfg(test)]
+mod advertised_tq_tests;
+#[cfg(test)]
 mod capacity_tests;
 #[cfg(test)]
+mod echo_ratio_tests;
+#[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod late_path_tests;
+#[cfg(test)]
+mod long_path_tests;
+#[cfg(test)]
+mod path_slot_tests;
+#[cfg(test)]
+mod silence_tests;
 #[cfg(test)]
 mod symmetry_tests;
 
@@ -42,6 +54,9 @@ use interfaces::frame::Mac;
 use interfaces::time::Millis;
 
 pub use trickle::TrickleTimer;
+
+/// What each hop takes off a path's advertised TQ.
+pub(crate) const HOP_PENALTY: u8 = 10;
 
 /// Maximum number of multicast groups this node's local host can join at once.
 pub const MAX_LOCAL_MCAST: usize = 16;
@@ -78,7 +93,27 @@ pub const MAX_INTERFACES: usize = 8;
 /// that has quietened into a long Trickle interval is given a correspondingly
 /// long grace, and a chatty one is reclaimed quickly.  Six intervals preserves
 /// the few-consecutive-misses tolerance of the former 60 s/10 s timeout.
+///
+/// That is a floor.  While a sender is still backing off, its next gaps are
+/// longer than any this node has measured, so a young path is kept for as long
+/// as two lost OGMs can take (design 62 §3.1).  Traffic leaves a silent path
+/// much sooner, after [`SINK_AFTER_OGMS`].
 pub const MAX_MISSED_OGMS: u32 = 6;
+
+/// How many expected OGM intervals a path may be silent before it ranks below
+/// any path holding a newer sequence number. It is still used when it is all
+/// there is.
+///
+/// Three is the smallest value that cost nothing in simulation while everything
+/// works: two moved traffic off healthy relays, and larger ones took longer to
+/// leave a dead one (design 62 §6.5).
+pub const SINK_AFTER_OGMS: u32 = 3;
+
+/// How many sequence numbers behind another path an overdue one must be to
+/// rank below it. Two, because a live path on a lossy link misses one OGM all
+/// the time, and demoting it for that flips the route there and back (design
+/// 34 §4). Signed, for the wrapping comparison it is used in.
+pub const LATE_SEQNO_LAG: i32 = 2;
 
 /// Fallback expected OGM interval used to seed a freshly discovered path's purge
 /// budget before its second OGM provides a real gap to measure, and whenever no
@@ -303,19 +338,43 @@ pub struct BroadcastSeqnoEntry {
 /// How many originators evicted *for room* the engine remembers the OGM
 /// sequence-number state of (#104).
 ///
-/// Past the originator table's capacity a node evicts the least-recently-heard
-/// originator to admit another, and hears the evicted one again within a round.
+/// Past the originator table's capacity a node evicts an originator
+/// ([`OriginatorRecord::idle_rounds`]) to admit another, and hears the evicted one again within a round.
 /// Remembering its high-water lets that re-learn continue where the record left
 /// off, so a copy of a sequence number this node already flooded is recognised
 /// as stale rather than flooded again.
 ///
-/// It only has to hold the originators currently pushed *out* of the table, so
-/// it protects a mesh up to its table's capacity plus this many other nodes:
-/// 145 nodes on the default 128-entry profile, 33 on a 16-entry board. A mesh further past
-/// its profile than that degrades to the old behaviour for the excess, never
-/// worse. Fixed rather than a capacity-profile parameter, and kept small
-/// because every board pays it: at 28 bytes an entry it is ~0.45 KiB.
+/// An originator pushed out of this memory too leaves a fingerprint of its last
+/// OGM behind ([`FORGOTTEN_FLOODS`]). Fixed rather than a capacity-profile
+/// parameter, and kept small because every board pays it: at 28 bytes an entry
+/// it is ~0.45 KiB.
 pub const EVICTED_SEQNO_MEMORY: usize = 16;
+
+/// How many OGMs the engine remembers having flooded for originators that left
+/// both the table and the eviction memory (wf-m16s), as a 32-bit
+/// [`flood_fingerprint`] each.
+///
+/// Without it a late copy of such an OGM is flooded again, by every node, and
+/// each re-learn it causes evicts another originator: the advert traffic feeds
+/// itself. It protects a mesh up to the table's capacity, plus
+/// [`EVICTED_SEQNO_MEMORY`], plus this many other nodes: 65 nodes on a 16-entry
+/// board, 81 on a 32-entry one. Past that the storm is possible again. Kept at 32
+/// because the WL55 pays for every entry out of a nearly full stack budget.
+pub const FORGOTTEN_FLOODS: usize = 32;
+
+/// A 32-bit FNV-1a hash of one OGM's originator and sequence number.
+///
+/// Two OGMs that collide cost one of them a single skipped flood through this
+/// node. Both numbers are hashed together, so a pair of originators that
+/// collides in one round does not in the next.
+pub(crate) fn flood_fingerprint(orig: Mac, seqno: u32) -> u32 {
+    orig.0
+        .iter()
+        .chain(&seqno.to_be_bytes())
+        .fold(0x811c_9dc5, |hash, byte| {
+            (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
+        })
+}
 
 /// The OGM sequence-number state of an originator evicted for room, kept so a
 /// re-learn continues it (see [`EVICTED_SEQNO_MEMORY`]).
@@ -684,6 +743,19 @@ pub struct KeepAliveStats {
     pub interval_estimate_ms: u32,
 }
 
+/// A neighbor's answer to its last next-hop challenge that earned a proof.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Proof {
+    /// When the answer was credited.
+    pub(crate) at: Millis,
+    /// The interface the neighbor last answered on. One byte, so that a node's
+    /// table of these stays the size it was; [`MAX_INTERFACES`] is 8.
+    pub(crate) iface: u8,
+    /// The neighbor is being refused for not delivering, so this proof is a
+    /// last resort ([`BatmanEngine::note_refused`]).
+    pub(crate) refused: bool,
+}
+
 /// Track metrics for a specific path to an originator via a specific immediate neighbor
 #[derive(Debug, Clone)]
 pub struct NeighborStats {
@@ -692,13 +764,19 @@ pub struct NeighborStats {
     /// Transmission quality (0..=255) of the most recent OGM accepted on this
     /// path, after per-hop penalty and any local-link clamp.
     pub last_tq: u8,
+    /// Hops the OGM that set [`last_tq`](Self::last_tq) had left when it
+    /// arrived, so the higher it is, the shorter the path. Selection reads it
+    /// only for paths at TQ 0: to rank them (design 66), and to tell one that is
+    /// long from one a node on the way has given up on (design 36). Relays
+    /// rewrite it, so no signature covers it.
+    pub last_ttl: u8,
     /// Sequence number of the most recent OGM accepted on this path, used to
     /// reject stale/duplicate OGMs arriving out of order.
     pub last_seqno: u32,
     /// Monotonic engine clock (the `now` passed to `handle_rx`) at the moment
     /// the most recent OGM refreshed this path.  A path is stale once `now` has
-    /// advanced more than [`MAX_MISSED_OGMS`] × [`interval_estimate_ms`]
-    /// beyond this stamp: its neighbor has gone quiet relative to the cadence
+    /// advanced at least [`MAX_MISSED_OGMS`] × [`interval_estimate_ms`]
+    /// beyond this stamp, longer while its sender is backing off: its neighbor has gone quiet relative to the cadence
     /// we learned for it, so it is skipped when selecting a next hop and
     /// pruned by [`BatmanEngine::purge_stale`].
     ///
@@ -723,8 +801,9 @@ pub struct NeighborStats {
 pub struct OriginatorRecord {
     /// Monotonic engine clock when the most recent OGM for this originator was
     /// accepted via *any* path (the freshest of its
-    /// [`NeighborStats::last_heard`]).  Used to evict the least-recently-heard
-    /// originator when the table is full; per-path ageing
+    /// [`NeighborStats::last_heard`]).  Settles which originator a full table
+    /// evicts among those equally idle ([`idle_rounds`](Self::idle_rounds));
+    /// per-path ageing
     /// ([`BatmanEngine::purge_stale`]) drives the actual staleness decision.
     pub last_heard: Millis,
     /// This originator's own address — the *destination* this record
@@ -761,6 +840,21 @@ pub struct OriginatorRecord {
     /// alongside populated `paths` reads as "being challenged", not "dead
     /// link".
     pub max_tq: u8,
+    /// The highest TQ this node re-flooded [`last_seqno`](Self::last_seqno)
+    /// with, or `None` while it has not re-flooded it. Until the next number
+    /// arrives, neighbours may route through this node on the strength of it,
+    /// so it bounds which paths selection may move to
+    /// ([`BatmanEngine::note_reflooded`]).
+    pub advertised_tq: Option<u8>,
+    /// The highest TTL this node re-flooded [`last_seqno`](Self::last_seqno)
+    /// with, or 0 while it has not. The bound on selection where
+    /// [`advertised_tq`](Self::advertised_tq) is 0 (design 66).
+    pub advertised_ttl: u8,
+    /// How many sequence numbers in a row, up to [`last_seqno`](Self::last_seqno),
+    /// this node has not re-flooded because only a refused neighbor, or one that
+    /// gave its route up, brought them. At most [`SINK_AFTER_OGMS`], and 0 once
+    /// one is re-flooded.
+    pub withheld: u8,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.
@@ -780,13 +874,59 @@ pub struct OriginatorRecord {
     pub resync_watch: Option<SeqnoResyncWatch>,
     // Track stats per neighbor routing path to this originator
     /// Up to four alternate paths to this originator via different neighbors,
-    /// each with its own [`NeighborStats`]; the best-TQ entry backs the fields
+    /// each with its own [`NeighborStats`]; the selected entry backs the fields
     /// above.
-    pub paths: HVec<NeighborStats, 4>,
+    ///
+    /// The four are the best heard, not the first: a full record gives the
+    /// weakest path's slot to a new one that ranks above it, though never the
+    /// slot of [`best_next_hop`](Self::best_next_hop) (design 43).
+    ///
+    /// Its length is one byte, not a `usize`: every node holds a table of these
+    /// records.
+    pub paths: HVec<NeighborStats, 4, u8>,
     /// The last sequence number answered with an `OgmEcho`, so one direct copy
     /// is answered once. Zero before the first, which a counter that starts at
     /// one reaches only by wrapping.
     pub last_echoed: u32,
+    /// How many OGMs this originator has sent since this node last had a packet
+    /// for it, saturating at [`NEVER_USED`], where a new record starts. A full
+    /// table evicts the highest first, so a route that carries traffic outlives
+    /// those that carry none. An originator that has gone silent goes before
+    /// any of them: its count stands still, since it sends no OGMs.
+    ///
+    /// Counted in OGMs rather than time because one byte then holds it.
+    pub idle_rounds: u8,
+}
+
+/// [`OriginatorRecord::idle_rounds`] of an originator this node has not sent
+/// anything toward.
+pub const NEVER_USED: u8 = u8::MAX;
+
+/// A fixed-capacity table of the engine's that ran out of room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FullTable {
+    /// The routing table: the originator that had gone longest without
+    /// carrying traffic was forgotten.
+    Originators,
+    /// The broadcast duplicate table: one source's history was forgotten, so
+    /// at worst one of its broadcasts is flooded twice.
+    BroadcastDedup,
+    /// The groups this node joined: some are not announced to the mesh.
+    LocalMcastGroups,
+    /// The groups other nodes joined: some of their members are not known here.
+    McastMembers,
+}
+
+impl FullTable {
+    /// The table's name, as a stable machine-readable token.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Originators => "originators",
+            Self::BroadcastDedup => "broadcast_dedup",
+            Self::LocalMcastGroups => "local_mcast_groups",
+            Self::McastMembers => "mcast_members",
+        }
+    }
 }
 
 /// A snapshot of one interface's adaptive OGM emission schedule, as paced by
@@ -851,6 +991,10 @@ pub struct BatmanEngine<
     /// [`Self::originator_table`] to make room, oldest first, so re-learning
     /// one continues its high-water (#104, [`EVICTED_SEQNO_MEMORY`]).
     pub evicted_seqnos: heapless::Deque<EvictedSeqno, EVICTED_SEQNO_MEMORY>,
+    /// The last OGM of each originator dropped from
+    /// [`evicted_seqnos`](Self::evicted_seqnos) for room, oldest first, so a
+    /// late copy is not flooded again ([`FORGOTTEN_FLOODS`]).
+    pub(crate) forgotten_floods: heapless::Deque<u32, FORGOTTEN_FLOODS>,
     /// Highest broadcast sequence number seen per originator, used to drop
     /// duplicate flooded broadcasts.  Broadcast and OGM sequence numbers are
     /// independent number spaces, so this is tracked separately from
@@ -901,7 +1045,7 @@ pub struct BatmanEngine<
     /// unforgeable, but the interface is whichever link delivered the answer
     /// first, which a wormhole relaying the genuine answer can be (see
     /// "Residual: wormhole" in `docs/design/implemented/09-mesh-auth-gaps.md`).
-    pub(crate) proven: FnvIndexMap<Mac, (Millis, usize), MAX_ORIGINATORS>,
+    pub(crate) proven: FnvIndexMap<Mac, Proof, MAX_ORIGINATORS>,
     /// When each neighbor was last *challenged*, and how many attempts have
     /// gone unanswered since it last proved itself — so a candidate is
     /// re-probed on a bounded cadence rather than on every driver tick.
@@ -950,6 +1094,9 @@ pub struct BatmanEngine<
     /// common case and carries no information — only for a frame refused while
     /// a resync watch is open.
     pub(crate) ogm_refloods_suppressed: u32,
+    /// How many paths gave up their slot in a full record to a better one:
+    /// see [`BatmanEngine::path_displacements`].
+    pub(crate) path_displacements: u32,
     /// How many OGMs this node dropped because a neighbour echoed back a
     /// re-flood this node had itself forwarded — see
     /// [`BatmanEngine::ogm_echoes_dropped`].
@@ -975,6 +1122,9 @@ pub struct BatmanEngine<
     /// certificates are lapsing without renewal, or the neighbour key cache is
     /// churning under pressure — different remedies, but both start here.
     pub(crate) proofs_swept: u32,
+    /// The table that last forgot or refused an entry for want of room, until
+    /// [`take_table_full`](BatmanEngine::take_table_full) collects it.
+    pub(crate) table_full: Option<FullTable>,
     /// Whether a next hop must have proven itself to be selectable.
     ///
     /// Off by default and set by the router when mesh authentication is
@@ -1001,6 +1151,9 @@ pub struct BatmanEngine<
     topology_changed: bool,
     /// Which neighbors have shown they hear us; read on open meshes only.
     pub(crate) symmetry: symmetry::LinkSymmetry<MAX_ORIGINATORS, MAX_INTERFACES>,
+    /// The interfaces this node sends no data on, one bit each
+    /// ([`set_sends_data`](Self::set_sends_data)).
+    no_data: u16,
     /// Treats every link as two-way, for the tests of everything else that
     /// feed one engine OGMs and expect a route.
     #[cfg(test)]
@@ -1056,6 +1209,7 @@ impl<
             broadcast_sequence_number: 0,
             originator_table: FnvIndexMap::new(),
             evicted_seqnos: heapless::Deque::new(),
+            forgotten_floods: heapless::Deque::new(),
             broadcast_seqno: FnvIndexMap::new(),
             local_mcast: HVec::new(),
             mcast_members: HVec::new(),
@@ -1064,16 +1218,19 @@ impl<
             proven: FnvIndexMap::new(),
             seqno_resyncs: 0,
             ogm_refloods_suppressed: 0,
+            path_displacements: 0,
             broadcast_dedup_evictions: 0,
             broadcast_seqno_refusals: 0,
             ogm_echoes_dropped: 0,
             ogm_tails_malformed: 0,
             proofs_swept: 0,
+            table_full: None,
             challenged: FnvIndexMap::new(),
             require_proof: false,
             keepalive_timers: HVec::new(),
             topology_changed: false,
             symmetry: symmetry::LinkSymmetry::new(),
+            no_data: 0,
             #[cfg(test)]
             assume_two_way: false,
             relay_oversize_drops: 0,

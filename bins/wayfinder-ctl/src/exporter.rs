@@ -207,6 +207,7 @@ async fn collect(client: &mut Client) -> anyhow::Result<Snapshot> {
         metrics: answered(client.node_metrics().await)?,
         throughput: answered(client.throughput().await)?,
         links: answered(client.link_quality_table().await)?,
+        delivery: answered(client.delivery_status().await)?,
         keepalive: answered(client.keepalive_table().await)?,
         routes: answered(client.routing_table().await)?,
         alarms: answered(client.alarms().await)?,

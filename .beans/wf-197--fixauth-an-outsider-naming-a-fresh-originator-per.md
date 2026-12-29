@@ -1,10 +1,11 @@
 ---
 # wf-197
 title: 'fix(auth): an outsider naming a fresh originator per frame still buys a cert request per in-flight slot'
-status: todo
+status: completed
 type: bug
+priority: normal
 created_at: 2026-11-30T22:21:40Z
-updated_at: 2026-12-06T17:19:40Z
+updated_at: 2026-12-20T22:14:50Z
 ---
 
 🤖 **security-engineer**: follow-up to wf-194.
@@ -24,3 +25,7 @@ updated_at: 2026-12-06T17:19:40Z
 ---
 
 _Migrated from GitHub issue #197 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Summary of Changes
+
+Design 39, both parts (branch `agent/security/cert-req-budget`). Every `CertReq` a member builds now draws from one token bucket in `OgmAuth` (a burst of 2, then one per 30 s), checked after backoff and table fullness so a refusal for those spends no token; a refused retry keeps its place and a refused new name takes no slot. A lazy OGM carries the full certificate on its interface's first three emissions after the certificate changes (boot, `SetAuth`, renewal) and every eighth after, so a neighbour learns it without a fetch. Red team: `attack_outsider_from_range_names_fresh_originators` now reads HELD (at most 6 requests in the flooded minute, the same as the one-originator case, over 17 seeds), and design 09 §8.13 records it. The denial rate exists on `OgmAuth`; surfacing it through the management API is a follow-up bean.

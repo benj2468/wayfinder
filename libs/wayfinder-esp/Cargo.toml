@@ -8,11 +8,11 @@ publish = false
 # `libs/wayfinder-nrf` has with the DK, and for the same reason: clippy lints
 # only workspace members, so as a bare path dependency this crate's
 # `[lints.clippy]` would never be evaluated. One workspace owns it; the other
-# ESP boards consume it by path. **The C6's because it is the one CI can
-# build**: it is on an upstream target, where the ESP32 and S3 need Espressif's
-# Xtensa fork, so under the S3 (its previous owner) this crate was linted only
-# when someone ran `just clippy-esp32s3` by hand. Nothing here is chip-specific
-# (see the features below), so one chip's lint stands for all of them.
+# ESP boards consume it by path. **The C6's because it is the one on an
+# upstream target**, so `just ci` and CI's `build-embedded` lint it with the
+# ordinary toolchain, where the ESP32 and S3 need Espressif's Xtensa fork.
+# Nothing here is chip-specific (see the features below), so one chip's lint
+# stands for all of them.
 workspace = "../../bins/wayfinder-esp32c6"
 
 # Excluded from the root workspace (see its `exclude`) because `esp-hal` needs

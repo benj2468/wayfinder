@@ -1,3 +1,5 @@
+use core::cmp::Reverse;
+
 use interfaces::engine::FrameSink;
 use interfaces::engine::MeshRoutingEngine;
 use interfaces::engine::RoutingAction;
@@ -83,15 +85,19 @@ use crate::BatmanEngine;
 use crate::BroadcastSeqnoEntry;
 use crate::EMIT_TTL;
 use crate::EvictedSeqno;
+use crate::FullTable;
 use crate::KeepAliveStats;
 use crate::MAX_MCAST_DESTS;
 use crate::NeighborStats;
 use crate::OriginatorRecord;
+use crate::Proof;
 use crate::TrickleTimer;
 use crate::wire::BATMAN_VERSION;
 use crate::wire::BatmanBroadcastPacket;
 use crate::wire::BatmanCertReplyPacket;
 use crate::wire::BatmanCertReqPacket;
+use crate::wire::BatmanDeliveryReportOpenPacket;
+use crate::wire::BatmanDeliveryReportPacket;
 use crate::wire::BatmanEchoPacket;
 use crate::wire::BatmanOgmEchoPacket;
 use crate::wire::BatmanOgmPacket;
@@ -100,12 +106,15 @@ use crate::wire::BatmanRenewReplyPacket;
 use crate::wire::BatmanRenewReqPacket;
 use crate::wire::BatmanTvlvHdr;
 use crate::wire::BatmanUnicastPacket;
+use crate::wire::BatmanUnicastTrackedOpenPacket;
+use crate::wire::BatmanUnicastTrackedPacket;
 use crate::wire::ETH_P_BATMAN;
 use crate::wire::MCAST_HEADER_LEN;
 use crate::wire::McastAuthForm;
 use crate::wire::McastPacketView;
 use crate::wire::TvlvType;
 use crate::wire::find_tvlv;
+use crate::wire::groups_left_out;
 use crate::wire::write_mcast;
 
 /// Whether any record holds a path through `neighbor`.
@@ -169,7 +178,8 @@ impl<
     /// [`MAX_MISSED_OGMS`]: crate::MAX_MISSED_OGMS
     pub fn next_hop(&self, now: core::time::Duration, destination: Mac) -> Option<Mac> {
         let record = self.originator_table.get(&destination)?;
-        self.select_path(now, record).map(|p| p.neighbor_ident)
+        self.select_path(now, record, None)
+            .map(|p| p.neighbor_ident)
     }
 
     /// The one next-hop selection: what [`next_hop`](Self::next_hop) forwards
@@ -178,22 +188,321 @@ impl<
     /// does not take (#117).
     ///
     /// Drops paths that are stale, whose neighbor holds no current proof, or
-    /// (open mesh) whose neighbor has not shown it hears us,
-    /// then takes the highest [`effective_tq`](Self::effective_tq), a tie going
-    /// to the later path.
+    /// (open mesh) whose neighbor has not shown it hears us, then takes the
+    /// [`best_ranked`](Self::best_ranked) of the rest.
+    ///
+    /// Once this node has re-flooded the originator's newest OGM, the rest is
+    /// only the next hop it named and the paths that cannot run back through
+    /// this node ([`note_reflooded`](Self::note_reflooded)). If that next hop
+    /// is no longer usable, the bound is dropped, because a loop until the next
+    /// OGM costs less than no route (design 47 §11).
+    ///
+    /// A next hop that is [refused](Self::note_refused) but still brings the
+    /// newest number is a route, so the bound stays, and before the re-flood
+    /// only an offer of that number will do. Nodes that share a relay refuse it
+    /// together, and each still holds what the others offered while they used
+    /// it (design 36 §11.1).
+    ///
+    /// `not_via` leaves one neighbor out, as if it offered no path. A relay
+    /// passes the one that handed it the packet
+    /// ([`relay_next_hop`](Self::relay_next_hop)).
     fn select_path<'a>(
         &self,
         now: core::time::Duration,
         record: &'a OriginatorRecord,
+        not_via: Option<Mac>,
     ) -> Option<&'a NeighborStats> {
         let seed_ms = self.seed_interval_ms();
-        record
+        let now_ms = Millis::from_duration(now);
+        let usable = |p: &NeighborStats| {
+            Some(p.neighbor_ident) != not_via
+                && !Self::path_stale(now_ms, p, seed_ms)
+                && self.selectable(now, p.neighbor_ident)
+        };
+        let eligible = record.paths.iter().filter(|p| usable(p));
+        let current = record.best_next_hop;
+        let in_use = eligible.clone().find(|p| {
+            Some(p.neighbor_ident) == current
+                && !self.sends_no_data_to(p.neighbor_ident)
+                && !self.keepalive_missed(now, p.neighbor_ident)
+        });
+        let refused = in_use.is_some_and(|p| self.refused(p.neighbor_ident));
+        let holds = in_use.is_some_and(|p| {
+            if refused {
+                p.last_seqno == record.last_seqno
+            } else {
+                !self.path_late(now_ms, p, eligible.clone(), seed_ms)
+            }
+        });
+        let bound = record.advertised_tq.filter(|_| holds);
+        let allowed = |p: &NeighborStats| {
+            if !usable(p) {
+                return false;
+            }
+            if Some(p.neighbor_ident) == current {
+                return true;
+            }
+            let newest = p.last_seqno == record.last_seqno;
+            let Some(advertised) = bound else {
+                return newest || !(refused && holds);
+            };
+            newest
+                && if p.last_tq > 0 {
+                    p.last_tq.saturating_add(crate::HOP_PENALTY) > advertised
+                } else {
+                    // The penalty may have taken off less than all of
+                    // itself, so the TQ offered is unknown. The TTL is
+                    // not (design 66).
+                    advertised == 0 && p.last_ttl > record.advertised_ttl
+                }
+        };
+        self.best_ranked(now, record, &allowed, seed_ms)
+    }
+
+    /// Note that this node has a packet to send toward `destination`, its own
+    /// or one it relays, which keeps the route when the table is full
+    /// ([`OriginatorRecord::idle_rounds`]). Does nothing for an unknown one.
+    pub fn note_used(&mut self, destination: Mac) {
+        if let Some(record) = self.originator_table.get_mut(&destination) {
+            record.idle_rounds = 0;
+        }
+    }
+
+    /// The next hop toward `destination` for a packet relayed on behalf of
+    /// `from`, the neighbor that handed it over: [`next_hop`](Self::next_hop),
+    /// but never `from` itself.
+    ///
+    /// `from` chose this node to get the packet closer, so sending it back can
+    /// only start a loop (design 62 §3). When the best path leads back, the
+    /// best of the other usable ones is taken, sunk ones included, and `None`
+    /// means the packet must be dropped.
+    ///
+    /// Every relay goes through this. A packet this node originates uses
+    /// [`next_hop`](Self::next_hop).
+    fn relay_next_hop(
+        &mut self,
+        now: core::time::Duration,
+        destination: Mac,
+        from: Mac,
+    ) -> Option<Mac> {
+        self.note_used(destination);
+        let record = self.originator_table.get(&destination)?;
+        let best = self.select_path(now, record, None)?.neighbor_ident;
+        if best != from {
+            return Some(best);
+        }
+        let detour = self
+            .select_path(now, record, Some(from))
+            .map(|p| p.neighbor_ident);
+        trace!(?destination, ?from, ?detour, "best path leads back");
+        detour
+    }
+
+    /// The best of `record`'s paths that `keep` admits, by the one ranking every
+    /// selection shares: a neighbor this node
+    /// [can send data to](Self::sends_no_data_to), then one that has not missed
+    /// its keep-alives, then a path that is not [late](Self::path_late), then the
+    /// highest [`effective_tq`](Self::effective_tq), and between paths where that is 0,
+    /// the one whose OGM has come the fewest hops (design 66), with refused
+    /// neighbors placed as [`rank`](Self::rank) says. A tie goes to the next hop
+    /// in use, and failing that to the later path.
+    ///
+    /// Lateness only orders. A late path is still chosen when nothing better
+    /// is left, so it never costs a route (design 34).
+    ///
+    /// On a node with a link that sends no data, a path that has been
+    /// [silent](Self::path_silent) does not count as one data can be sent on.
+    /// Nodes whose links to the originator all stopped sending would otherwise
+    /// hold each other's old offers, a loop, until those age out.
+    ///
+    /// `keep` is `dyn` so that the ranking is compiled once, not once per
+    /// caller: about 1.1 KB of a board's flash.
+    fn best_ranked<'a>(
+        &self,
+        now: core::time::Duration,
+        record: &'a OriginatorRecord,
+        keep: &dyn Fn(&NeighborStats) -> bool,
+        seed_ms: u32,
+    ) -> Option<&'a NeighborStats> {
+        let current = record.best_next_hop;
+        let eligible = record.paths.iter().filter(|p| keep(p));
+        eligible.clone().max_by_key(|p| {
+            (
+                self.rank(now, p, eligible.clone(), seed_ms),
+                Some(p.neighbor_ident) == current,
+            )
+        })
+    }
+
+    /// Where `path` ranks among `others`, highest best: the key
+    /// [`best_ranked`](Self::best_ranked) selects by and
+    /// [`displace_weakest`](Self::displace_weakest) admits by.
+    ///
+    /// A path in good order comes first, then one through a
+    /// [refused](Self::note_refused) neighbor, then the rest. The refused one
+    /// goes before a path that is late, or that another node
+    /// [offers as a last resort](Self::offered_as_last_resort), because either
+    /// may lead back through this node. That would be a loop, and with every
+    /// offer in it at TQ 0 nothing would end it.
+    fn rank<'a>(
+        &self,
+        now: core::time::Duration,
+        path: &NeighborStats,
+        others: impl Iterator<Item = &'a NeighborStats>,
+        seed_ms: u32,
+    ) -> (bool, u8, bool, bool, u8, u8) {
+        let now_ms = Millis::from_duration(now);
+        let gets_data = self.no_data == 0
+            || (!self.sends_no_data_to(path.neighbor_ident)
+                && !Self::path_silent(now_ms, path, seed_ms));
+        let alive = !self.keepalive_missed(now, path.neighbor_ident);
+        let on_time = !self.path_late(now_ms, path, others, seed_ms);
+        let tier = if self.refused(path.neighbor_ident) {
+            u8::from(alive)
+        } else if alive && on_time && !Self::offered_as_last_resort(path.last_tq, path.last_ttl) {
+            2
+        } else {
+            0
+        };
+        let tq = self.effective_tq(now, path);
+        let ttl = if tq == 0 { path.last_ttl } else { 0 };
+        (gets_data, tier, alive, on_time, tq, ttl)
+    }
+
+    /// Whether some node on the path that a copy with `tq` and `ttl` describes
+    /// offered it as a last resort: at TQ 0, after too few hops for the hop
+    /// penalty to explain that. The node's next hop is [unfit](Self::unfit). A
+    /// poor link under a short path reads the same.
+    fn offered_as_last_resort(tq: u8, ttl: u8) -> bool {
+        let hops = u32::from(crate::EMIT_TTL.saturating_sub(ttl)) + 1;
+        tq == 0 && hops * u32::from(crate::HOP_PENALTY) < u32::from(u8::MAX)
+    }
+
+    /// Give `newcomer` the slot of the weakest path in `orig`'s full record, if
+    /// selection would rank it above that path were there room for five
+    /// (design 43 §3). Otherwise nothing changes.
+    ///
+    /// The next hop in use never loses its slot, so this cannot move traffic by
+    /// itself. A path selection could not use at all goes before any it could,
+    /// so an unproven sender cannot push out a proven backup.
+    fn displace_weakest(&mut self, now: core::time::Duration, orig: Mac, newcomer: NeighborStats) {
+        // The cache must name the hop in use as of now to protect it: the one
+        // it names may have aged out since the last OGM.
+        self.refresh_selection(now, orig);
+        let seed_ms = self.seed_interval_ms();
+        let now_ms = Millis::from_duration(now);
+        let Some(record) = self.originator_table.get(&orig) else {
+            return;
+        };
+        let fresh = |p: &NeighborStats| !Self::path_stale(now_ms, p, seed_ms);
+        let usable = record
             .paths
             .iter()
-            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
-            .filter(|p| self.proof_current(now, p.neighbor_ident))
-            .filter(|p| self.hears_us(p.neighbor_ident))
-            .max_by_key(|p| self.effective_tq(now, p))
+            .chain(core::iter::once(&newcomer))
+            .filter(|p| fresh(p) && self.selectable(now, p.neighbor_ident));
+        let worth = |p: &NeighborStats| {
+            (
+                fresh(p),
+                self.selectable(now, p.neighbor_ident),
+                self.rank(now, p, usable.clone(), seed_ms),
+            )
+        };
+        let weakest = record
+            .paths
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| Some(p.neighbor_ident) != record.best_next_hop)
+            .map(|(slot, p)| (worth(p), Reverse(now_ms.elapsed_since(p.last_heard)), slot))
+            .min();
+        let Some((weakest_worth, _, slot)) = weakest else {
+            return;
+        };
+        if worth(&newcomer) <= weakest_worth {
+            return;
+        }
+        if let Some(path) = self
+            .originator_table
+            .get_mut(&orig)
+            .and_then(|record| record.paths.get_mut(slot))
+        {
+            trace!(?orig, displaced = ?path.neighbor_ident, by = ?newcomer.neighbor_ident, "path slot taken");
+            *path = newcomer;
+            self.path_displacements = self.path_displacements.saturating_add(1);
+        }
+    }
+
+    /// Whether `path` is overdue while one of `others` has newer news, so that
+    /// it ranks below every path that is not. Either of two things makes it so:
+    ///
+    /// - It missed two of its rounds while another path delivered them: it is
+    ///   overdue by more than one and a half of its own intervals, and the
+    ///   other holds a number at least [`LATE_SEQNO_LAG`] newer that it heard
+    ///   that much later (design 34).
+    ///   The numbers of a [refused](Self::note_refused) neighbor do not count
+    ///   here against one that is still heard from, about any originator. A
+    ///   wormhole delivers every advert, and so makes an honest path that loses
+    ///   some look late beside it (design 36 §11.1).
+    /// - It has been silent for more than [`SINK_AFTER_OGMS`] of its intervals,
+    ///   and another path holds any newer number (design 62). This is what puts
+    ///   a silent route at the bottom long before
+    ///   [`path_stale`](Self::path_stale) drops it.
+    ///
+    /// A dead relay's path keeps the TQ of its last OGM until it ages out, and
+    /// would win selection back whenever the live path's TQ dips below that.
+    /// The first rule needs both halves of its comparison: numbers alone count
+    /// a multi-homed originator's interfaces, not its rounds, and time alone is
+    /// fooled by Trickle's jitter (design 34 §3). Neither rule ever sinks a
+    /// path below one with the *same* number, or two nodes that each hold the
+    /// other's old route would pick each other (design 62 §3.2).
+    ///
+    /// [`LATE_SEQNO_LAG`]: crate::LATE_SEQNO_LAG
+    /// [`SINK_AFTER_OGMS`]: crate::SINK_AFTER_OGMS
+    fn path_late<'a>(
+        &self,
+        now: Millis,
+        path: &NeighborStats,
+        mut others: impl Iterator<Item = &'a NeighborStats>,
+        seed_ms: u32,
+    ) -> bool {
+        let interval_ms = Self::expected_interval_ms(path.interval_estimate_ms, seed_ms);
+        let late_ms = interval_ms.saturating_add(interval_ms / 2);
+        let silent_ms = now.elapsed_since(path.last_heard);
+        let sunk = Self::path_silent(now, path, seed_ms);
+        let own_refused = self.refused(path.neighbor_ident);
+        silent_ms > late_ms
+            && others.any(|q| {
+                let ahead = q.last_seqno.wrapping_sub(path.last_seqno) as i32;
+                (sunk && ahead > 0)
+                    || (ahead >= crate::LATE_SEQNO_LAG
+                        && q.last_heard.elapsed_since(path.last_heard) > late_ms
+                        && (own_refused
+                            || !self.refused(q.neighbor_ident)
+                            || !self.heard_within(now, path.neighbor_ident, late_ms)))
+            })
+    }
+
+    /// Whether `neighbor` has brought an OGM, of any originator, in the last
+    /// `within_ms`.
+    fn heard_within(&self, now: Millis, neighbor: Mac, within_ms: u32) -> bool {
+        self.originator_table
+            .values()
+            .flat_map(|record| &record.paths)
+            .any(|p| p.neighbor_ident == neighbor && now.elapsed_since(p.last_heard) <= within_ms)
+    }
+
+    /// Whether `path` has brought no OGM for more than [`SINK_AFTER_OGMS`] of
+    /// its intervals.
+    ///
+    /// [`SINK_AFTER_OGMS`]: crate::SINK_AFTER_OGMS
+    fn path_silent(now: Millis, path: &NeighborStats, seed_ms: u32) -> bool {
+        let interval_ms = Self::expected_interval_ms(path.interval_estimate_ms, seed_ms);
+        now.elapsed_since(path.last_heard) > interval_ms.saturating_mul(crate::SINK_AFTER_OGMS)
+    }
+
+    /// Whether selection may use a path through `neighbor` at all: it holds a
+    /// current proof, or on an open mesh has shown it hears us.
+    fn selectable(&self, now: core::time::Duration, neighbor: Mac) -> bool {
+        self.proof_current(now, neighbor) && self.hears_us(neighbor)
     }
 
     /// Whether the link-symmetry check admits `neighbor`: it has shown it
@@ -205,6 +514,64 @@ impl<
             return true;
         }
         self.require_proof || self.symmetry.verified_mask(neighbor) != 0
+    }
+
+    /// Set whether this node sends data on interface `iface`. All do until told
+    /// otherwise. Selection reads it at once; a caller with a running engine
+    /// follows up with [`recompute_all_best`](Self::recompute_all_best).
+    pub fn set_sends_data(&mut self, iface: usize, sends: bool) {
+        if iface < MAX_INTERFACES {
+            self.no_data = self.no_data & !(1 << iface) | u16::from(!sends) << iface;
+        }
+    }
+
+    /// The interfaces this node sends no data on, one bit each.
+    pub fn no_data_interfaces(&self) -> u16 {
+        self.no_data
+    }
+
+    /// Whether `neighbor` is known to be reachable only on interfaces this node
+    /// sends no data on. `false` when nothing shows where it is reachable.
+    fn sends_no_data_to(&self, neighbor: Mac) -> bool {
+        let reached = if self.require_proof {
+            self.proven.get(&neighbor).map_or(0, |p| 1 << p.iface)
+        } else {
+            self.symmetry.verified_mask(neighbor)
+        };
+        reached != 0 && reached & !self.no_data == 0
+    }
+
+    /// Whether the copy of `orig`'s OGM `seqno` that `from` just brought, its
+    /// path already noted, is the one to re-flood. That is the first copy
+    /// (`first`), not counting any from a neighbour this node sends no data to.
+    ///
+    /// Such a copy says nothing about the path this node offers. Passing its
+    /// number on would make an old offer look new, and nodes that route in a
+    /// ring would renew it on every OGM they hear from `orig` itself.
+    fn reflood_due(&self, orig: Mac, from: Mac, seqno: u32, first: bool) -> bool {
+        if self.no_data == 0 {
+            return first;
+        }
+        let mut brought = self
+            .originator_table
+            .get(&orig)
+            .filter(|record| record.last_seqno == seqno)
+            .into_iter()
+            .flat_map(|record| &record.paths)
+            .filter(|p| p.last_seqno == seqno && !self.sends_no_data_to(p.neighbor_ident))
+            .map(|p| p.neighbor_ident);
+        brought.next() == Some(from) && brought.next().is_none()
+    }
+
+    /// The path to offer neighbours in a re-flood: the one this node forwards
+    /// on, or `None` if it sends no data that way.
+    fn offered_path<'a>(
+        &self,
+        now: core::time::Duration,
+        record: &'a OriginatorRecord,
+    ) -> Option<&'a NeighborStats> {
+        self.select_path(now, record, None)
+            .filter(|p| !self.sends_no_data_to(p.neighbor_ident))
     }
 
     /// The interfaces `neighbor` has shown it receives our transmissions on,
@@ -220,6 +587,23 @@ impl<
     /// Whether `neighbor` has shown it receives what we send on `iface`.
     pub fn verified_on(&self, neighbor: Mac, iface: usize) -> bool {
         iface < MAX_INTERFACES && self.verified_interfaces(neighbor) & (1 << iface) != 0
+    }
+
+    /// How many of our last OGMs `neighbor` echoed, as `(echoed, sent)`, on the
+    /// interface where that share is highest. At most the last
+    /// [`MAX_MISSED_ECHOES`](crate::MAX_MISSED_ECHOES) count, and the newest
+    /// only once it is echoed.
+    ///
+    /// This is a round trip: our OGM arrived there and the echo arrived here.
+    /// Selection scales the TQ of every path through `neighbor` by its square
+    /// root (design 41). `None` when nothing is known, which ranks as clean,
+    /// and always on an authenticated mesh, where echoes are not counted.
+    pub fn echo_ratio(&self, neighbor: Mac) -> Option<(u8, u8)> {
+        if self.require_proof {
+            None
+        } else {
+            self.symmetry.echo_ratio(neighbor)
+        }
     }
 
     /// How many neighbours are heard but verified on no interface: a one-way
@@ -349,12 +733,12 @@ impl<
     ///
     /// Returns whether that clearing took a route away: there was a next hop,
     /// and now there is none.
-    fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) -> bool {
+    pub(crate) fn refresh_selection(&mut self, now: core::time::Duration, orig: Mac) -> bool {
         let selected = self
             .originator_table
             .get(&orig)
-            .and_then(|record| self.select_path(now, record))
-            .map(|p| (p.neighbor_ident, p.last_tq));
+            .and_then(|record| self.select_path(now, record, None))
+            .map(|p| (p.neighbor_ident, self.effective_tq(now, p)));
         let Some(record) = self.originator_table.get_mut(&orig) else {
             return false;
         };
@@ -383,11 +767,8 @@ impl<
     pub fn next_hop_unproven_ok(&self, now: core::time::Duration, destination: Mac) -> Option<Mac> {
         let seed_ms = self.seed_interval_ms();
         let record = self.originator_table.get(&destination)?;
-        record
-            .paths
-            .iter()
-            .filter(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms))
-            .max_by_key(|p| self.effective_tq(now, p))
+        let fresh = |p: &NeighborStats| !Self::path_stale(Millis::from_duration(now), p, seed_ms);
+        self.best_ranked(now, record, &fresh, seed_ms)
             .map(|p| p.neighbor_ident)
     }
 
@@ -397,7 +778,12 @@ impl<
     /// holds the timestamp but never the key material.
     pub fn note_proven(&mut self, now: core::time::Duration, neighbor: Mac, iface: usize) {
         let now_ms = Millis::from_duration(now);
-        if self.proven.insert(neighbor, (now_ms, iface)).is_err() {
+        let proof = Proof {
+            at: now_ms,
+            iface: iface as u8,
+            refused: self.proven.get(&neighbor).is_some_and(|p| p.refused),
+        };
+        if self.proven.insert(neighbor, proof).is_err() {
             // Table full: evict the least-recently-proven to make room, rather
             // than refusing a fresh proof and stranding the route it unlocks.
             //
@@ -407,11 +793,11 @@ impl<
             if let Some(oldest) = self
                 .proven
                 .iter()
-                .max_by_key(|(_, (t, _))| now_ms.elapsed_since(*t))
+                .max_by_key(|(_, p)| now_ms.elapsed_since(p.at))
                 .map(|(m, _)| *m)
             {
                 self.proven.remove(&oldest);
-                let _ = self.proven.insert(neighbor, (now_ms, iface));
+                let _ = self.proven.insert(neighbor, proof);
             }
         }
         // The peer answered, so whatever backoff its unanswered attempts had
@@ -430,16 +816,50 @@ impl<
         self.recompute_all_best(now);
     }
 
+    /// Record whether `neighbor` is now being refused for not delivering, which
+    /// marks the proof it holds. Call it after [`note_proven`](Self::note_proven).
+    ///
+    /// A refused neighbor stays selectable, but only as a last resort: behind
+    /// every neighbor that offers a route in good order, whatever their TQ
+    /// ([`rank`](Self::rank)). It cannot keep one of those out of a full record
+    /// either. So refusing one never cuts this node off, and nothing has to
+    /// decide whether it is the only way. Does nothing for a neighbor without a
+    /// proof.
+    pub fn note_refused(&mut self, now: core::time::Duration, neighbor: Mac, refused: bool) {
+        if let Some(proof) = self.proven.get_mut(&neighbor)
+            && proof.refused != refused
+        {
+            proof.refused = refused;
+            self.recompute_all_best(now);
+        }
+    }
+
+    /// Whether `neighbor` should carry traffic only for want of a better one:
+    /// it has missed its keep-alives, or is [refused](Self::note_refused).
+    ///
+    /// This node then offers the route at TQ 0. A neighbor with a way of its
+    /// own goes back to it and offers it here, which it could not while its
+    /// route ran through this node.
+    fn unfit(&self, now: core::time::Duration, neighbor: Mac) -> bool {
+        self.keepalive_missed(now, neighbor) || self.refused(neighbor)
+    }
+
+    /// Whether `neighbor` is [refused](Self::note_refused).
+    fn refused(&self, neighbor: Mac) -> bool {
+        self.proven.get(&neighbor).is_some_and(|p| p.refused)
+    }
+
     /// [`refresh_selection`](Self::refresh_selection) for every record.
     ///
     /// Run after paths age out, the moment a neighbor proves itself or loses
-    /// its proof, and when a missed keep-alive resumes: waiting for the next
+    /// its proof, when a missed keep-alive resumes, and when an interface starts
+    /// or stops sending data: waiting for the next
     /// OGM would leave the management API reporting a route that forwarding
     /// has already left.
     ///
     /// Returns whether any record lost its route; only
     /// [`purge_stale`](Self::purge_stale) acts on that.
-    fn recompute_all_best(&mut self, now: core::time::Duration) -> bool {
+    pub fn recompute_all_best(&mut self, now: core::time::Duration) -> bool {
         let originators: heapless::Vec<Mac, MAX_ORIGINATORS> =
             self.originator_table.keys().copied().collect();
         let mut lost = false;
@@ -460,15 +880,23 @@ impl<
             return true;
         }
         let seed_ms = self.seed_interval_ms();
-        self.proven.get(&neighbor).is_some_and(|(last, _)| {
+        self.proven.get(&neighbor).is_some_and(|proof| {
             !Self::is_stale(
                 Millis::from_duration(now),
-                *last,
+                proof.at,
                 0,
                 seed_ms,
                 crate::MAX_MISSED_PROOFS,
             )
         })
+    }
+
+    /// How long a next-hop proof stays current after the neighbor answers.
+    pub fn proof_lifetime(&self) -> core::time::Duration {
+        let ms = self
+            .seed_interval_ms()
+            .saturating_mul(crate::MAX_MISSED_PROOFS);
+        core::time::Duration::from_millis(u64::from(ms))
     }
 
     /// The interface `neighbor` most recently answered a challenge on, if its
@@ -482,15 +910,15 @@ impl<
             return None;
         }
         let seed_ms = self.seed_interval_ms();
-        self.proven.get(&neighbor).and_then(|(last, iface)| {
+        self.proven.get(&neighbor).and_then(|proof| {
             (!Self::is_stale(
                 Millis::from_duration(now),
-                *last,
+                proof.at,
                 0,
                 seed_ms,
                 crate::MAX_MISSED_PROOFS,
             ))
-            .then_some(*iface)
+            .then_some(usize::from(proof.iface))
         })
     }
 
@@ -510,11 +938,18 @@ impl<
     /// round trip takes, so a steady-state mesh would flap its next hop on
     /// every proof cycle. The gap between the two thresholds is the margin the
     /// exchange gets to complete in.
+    ///
+    /// Also true at once when the neighbor proved itself where this node no
+    /// longer sends data: challenges go only where it does, so the answer moves
+    /// the proof to a link that works.
     fn proof_needs_refresh(&self, now: core::time::Duration, neighbor: Mac) -> bool {
         let seed_ms = self.seed_interval_ms();
         match self.proven.get(&neighbor) {
             None => true,
-            Some((last, _)) => Self::is_stale(Millis::from_duration(now), *last, 0, seed_ms, 1),
+            Some(proof) => {
+                self.sends_no_data_to(neighbor)
+                    || Self::is_stale(Millis::from_duration(now), proof.at, 0, seed_ms, 1)
+            }
         }
     }
 
@@ -551,6 +986,20 @@ impl<
                 }
                 let _ = seen.push(*m);
                 true
+            })
+    }
+
+    /// Whether to challenge a neighbor whose directed frame has just verified:
+    /// its proof is missing, lapsed or due for renewal, and it was not
+    /// challenged within the last `i_min`.
+    ///
+    /// The doubling backoff of [`challenge_candidates`](Self::challenge_candidates)
+    /// does not apply. It is for a neighbor that may not be there.
+    pub fn sender_challenge_due(&self, now: core::time::Duration, neighbor: Mac) -> bool {
+        self.require_proof
+            && self.proof_needs_refresh(now, neighbor)
+            && self.challenged.get(&neighbor).is_none_or(|(last, _)| {
+                Millis::from_duration(now).elapsed_since(*last) >= self.challenge_backoff_ms(0)
             })
     }
 
@@ -626,7 +1075,15 @@ impl<
     /// newly discovered originator is not challenged until the next Trickle
     /// deadline — up to a full `i_max` after the path was learned, on a mesh
     /// that has settled. `Some(ZERO)` means one is due now.
-    pub fn next_challenge_after(&self, now: core::time::Duration) -> Option<core::time::Duration> {
+    ///
+    /// Counts only neighbors `can_challenge` accepts. The caller passes whether
+    /// it holds the neighbor's key: without one a challenge cannot be made, and
+    /// its deadline would stay due and keep the driver awake.
+    pub fn next_challenge_after(
+        &self,
+        now: core::time::Duration,
+        can_challenge: impl Fn(Mac) -> bool,
+    ) -> Option<core::time::Duration> {
         if !self.require_proof {
             return None;
         }
@@ -643,15 +1100,19 @@ impl<
                 continue;
             }
             let _ = seen.push(neighbor);
+            if !can_challenge(neighbor) {
+                continue;
+            }
             // Two independent waits, and the later one governs: a proof that is
             // still fresh is not due however long ago it was last attempted,
             // and an attempt inside its backoff is not due however stale the
             // proof is.
             let refresh_ms = match self.proven.get(&neighbor) {
                 None => 0,
-                Some((last, _)) => self
+                Some(_) if self.sends_no_data_to(neighbor) => 0,
+                Some(proof) => self
                     .seed_interval_ms()
-                    .saturating_sub(now_ms.elapsed_since(*last)),
+                    .saturating_sub(now_ms.elapsed_since(proof.at)),
             };
             let retry_ms = match self.challenged.get(&neighbor) {
                 None => 0,
@@ -665,18 +1126,30 @@ impl<
         soonest
     }
 
-    /// `path.last_tq`, hard-zeroed when [`keepalive_missed`](Self::keepalive_missed)
-    /// is true for this path's relaying neighbor — guaranteeing such a path
+    /// What `path` ranks at: `path.last_tq` scaled by how well its neighbor
+    /// hears us, and hard-zeroed when this path's relaying neighbor is
+    /// [`unfit`](Self::unfit) — guaranteeing such a path
     /// can never outrank any live alternative with a nonzero TQ, matching the
     /// deprioritization-not-eviction contract unconditionally. A **read-time
     /// overlay** used only for ranking: it never mutates `path.last_tq`, so it
     /// is self-healing the instant a keep-alive resumes and needs no periodic
     /// decay/reset.
-    fn effective_tq(&self, now: core::time::Duration, path: &NeighborStats) -> u8 {
-        if self.keepalive_missed(now, path.neighbor_ident) {
-            0
-        } else {
-            path.last_tq
+    ///
+    /// The scale is the square root of [`echo_ratio`](Self::echo_ratio), which
+    /// turns a round trip into one way (exactly so on a symmetric link).
+    /// Without it, a path heard once in a while keeps the TQ of the one OGM
+    /// that got through and outranks one that delivers everything (design 41).
+    pub(crate) fn effective_tq(&self, now: core::time::Duration, path: &NeighborStats) -> u8 {
+        if self.unfit(now, path.neighbor_ident) {
+            return 0;
+        }
+        match self.echo_ratio(path.neighbor_ident) {
+            None => path.last_tq,
+            Some((echoed, sent)) => {
+                // 0..=256, so a neighbor that echoes everything changes nothing.
+                let scale = ((u32::from(echoed) << 16) / u32::from(sent)).isqrt();
+                ((u32::from(path.last_tq) * scale) >> 8) as u8
+            }
         }
     }
 
@@ -685,9 +1158,9 @@ impl<
     /// *expected* interval past the last refresh. The expected interval is the
     /// learned cadence (`interval_estimate_ms`), or `seed` until a second sample
     /// has been measured. Saturating arithmetic keeps the budget finite.
-    /// Shared by [`path_stale`](Self::path_stale) (OGM paths) and
-    /// [`keepalive_missed`](Self::keepalive_missed) (keep-alive heartbeats) —
-    /// the same ageing shape, applied to two independent signals.
+    /// Shared by [`keepalive_missed`](Self::keepalive_missed) (keep-alive
+    /// heartbeats) and the next-hop proofs. OGM paths get a longer budget while
+    /// their sender backs off: see [`path_stale`](Self::path_stale).
     fn is_stale(
         now: Millis,
         last_heard: Millis,
@@ -695,30 +1168,56 @@ impl<
         seed_ms: u32,
         max_missed: u32,
     ) -> bool {
-        let expected_ms = if interval_estimate_ms == 0 {
-            seed_ms
-        } else {
-            interval_estimate_ms
-        };
-        let budget_ms = expected_ms.saturating_mul(max_missed);
-        now.elapsed_since(last_heard) > budget_ms
+        let expected_ms = Self::expected_interval_ms(interval_estimate_ms, seed_ms);
+        now.elapsed_since(last_heard) > expected_ms.saturating_mul(max_missed)
     }
 
-    /// Whether `path` has aged out as of `now`: true once `now` has advanced
-    /// more than [`MAX_MISSED_OGMS`] of the path's *expected* OGM interval past
-    /// its last refresh.  The expected interval is the path's learned cadence
-    /// ([`NeighborStats::interval_estimate_ms`]), or `seed` until the second OGM
-    /// has been measured.  Saturating arithmetic keeps the budget finite.
+    /// The interval to expect of a signal: the learned one, or `seed_ms` while
+    /// no gap has been measured yet (an estimate of zero).
+    fn expected_interval_ms(interval_estimate_ms: u32, seed_ms: u32) -> u32 {
+        match interval_estimate_ms {
+            0 => seed_ms,
+            learned => learned,
+        }
+    }
+
+    /// Whether `path` has aged out as of `now`: it has been silent for more
+    /// than [`MAX_MISSED_OGMS`] of its expected interval *and* for longer than
+    /// two OGMs lost in a row can explain while its sender backs off.
+    ///
+    /// The second wait is what a young path needs. Trickle doubles the sender's
+    /// interval up to `i_max`, and each gap is at least half the interval it
+    /// was drawn from, so with `est` the learned gap the next three are at most
+    /// `4 est`, `8 est` and `16 est`, each capped at `i_max` (`seed_ms`, our
+    /// own; a sender with a longer one gets less of the benefit). A path that
+    /// has learned its sender's settled interval is past that ramp, and its
+    /// budget is exactly [`MAX_MISSED_OGMS`] intervals (design 62 §3.1).
+    ///
+    /// Keeping a dead path this long costs little, because
+    /// [`path_late`](Self::path_late) sinks it well before. Saturating
+    /// arithmetic keeps the budget finite.
     ///
     /// [`MAX_MISSED_OGMS`]: crate::MAX_MISSED_OGMS
     fn path_stale(now: Millis, path: &NeighborStats, seed_ms: u32) -> bool {
-        Self::is_stale(
-            now,
-            path.last_heard,
-            path.interval_estimate_ms,
-            seed_ms,
-            crate::MAX_MISSED_OGMS,
-        )
+        let interval_ms = Self::expected_interval_ms(path.interval_estimate_ms, seed_ms);
+        let backoff_ms = [4, 8, 16]
+            .map(|doubled| interval_ms.saturating_mul(doubled).min(seed_ms))
+            .into_iter()
+            .fold(0, u32::saturating_add);
+        let budget_ms = interval_ms
+            .saturating_mul(crate::MAX_MISSED_OGMS)
+            .max(backoff_ms);
+        now.elapsed_since(path.last_heard) > budget_ms
+    }
+
+    /// Whether nothing has been heard of an originator for longer than
+    /// [`SINK_AFTER_OGMS`](crate::SINK_AFTER_OGMS) intervals on any of its
+    /// paths: the silence after which design 62 stops preferring a path.
+    fn silent(now: Millis, record: &OriginatorRecord, seed_ms: u32) -> bool {
+        record.paths.iter().all(|p| {
+            let interval_ms = Self::expected_interval_ms(p.interval_estimate_ms, seed_ms);
+            now.elapsed_since(p.last_heard) > interval_ms.saturating_mul(crate::SINK_AFTER_OGMS)
+        })
     }
 
     /// The interval to seed a freshly-heard neighbor's keep-alive miss budget
@@ -791,10 +1290,10 @@ impl<
     /// shrink the purge budget below the real cadence, purging a live neighbor the
     /// instant its Trickle interval doubled — which then re-discovers it, resets
     /// the timers, and pins the whole mesh at `i_min`.  Holding the peak instead
-    /// keeps the budget at `MAX_MISSED_OGMS ×` the largest recent gap; since
-    /// `MAX_MISSED_OGMS` (6) comfortably exceeds Trickle's doubling factor (2),
-    /// the budget always covers the next, longer interval as the backoff grows,
-    /// and only a neighbor that has genuinely gone silent ages out.  The gentle
+    /// keeps the budget at `MAX_MISSED_OGMS ×` the largest recent gap or more:
+    /// while the backoff grows, [`path_stale`](Self::path_stale) adds what two
+    /// lost OGMs take, so only a neighbor that has genuinely gone silent ages
+    /// out.  The gentle
     /// `×7/8` decay lets the estimate relax back down after a transient long gap.
     fn blend_interval_ms(old_ms: u32, gap_ms: u32) -> u32 {
         if old_ms == 0 {
@@ -807,8 +1306,8 @@ impl<
         decayed_ms.max(gap_ms)
     }
 
-    /// Drop routing state that has aged out as of `now`: any individual path not
-    /// refreshed within [`MAX_MISSED_OGMS`] of its learned interval is pruned,
+    /// Drop routing state that has aged out as of `now`: any individual path
+    /// that is [stale](Self::path_stale) is pruned,
     /// `best_next_hop` / `max_tq` recomputed from what remains, and any
     /// originator left with no live path is evicted entirely.  Runs off the hot
     /// path, on the periodic-broadcast tick, to reclaim table slots and keep the
@@ -830,6 +1329,8 @@ impl<
                 .paths
                 .retain(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
         }
+        self.forget_disabled_keepalives(seed_ms);
+        self.symmetry.realign();
         let lost_next_hop = self.recompute_all_best(now);
 
         // An originator reachable on no live path is gone; drop the record.
@@ -837,6 +1338,10 @@ impl<
         let table = &self.originator_table;
         self.symmetry
             .retain_exempt(|m| has_path_through(table.values(), m));
+        // Its multicast memberships go with it: a listener that left would
+        // otherwise be sent every frame for its groups, hold a slot a new one
+        // needs, and count towards the fan-out that turns a send into a flood.
+        self.mcast_members.retain(|(_, m)| table.contains_key(m));
 
         // And forget an evicted originator once it has been gone as long as a
         // record whose interval was never learned would survive (#104). Not a
@@ -862,9 +1367,56 @@ impl<
         // ceiling.
         let now_ms = Millis::from_duration(now);
         let recent = |stamp: &Millis| now_ms.elapsed_since(*stamp) < STAMP_AGE_CEILING_MS;
-        self.proven.retain(|_, (last, _)| recent(last));
+        self.proven.retain(|_, proof| recent(&proof.at));
         self.challenged.retain(|_, (last, _)| recent(last));
         self.keepalive.retain(|_, s| recent(&s.last_heard));
+    }
+
+    /// Drop routing state that has aged out as of `now`, as
+    /// [`purge_stale`](Self::purge_stale) does, and if that lost a route, reset
+    /// the Trickle timers so this node re-announces promptly.
+    ///
+    /// The periodic tick does this itself while producing an OGM. A shell calls
+    /// it for an interface that is due but sends none.
+    pub fn age_out(&mut self, now: core::time::Duration) {
+        self.purge_stale(now);
+        self.apply_topology_change(now);
+    }
+
+    /// Forget the keep-alives of a neighbor that has stopped sending them while
+    /// its OGMs still arrive: they were switched off, so their absence no longer
+    /// says anything about the link.
+    ///
+    /// The evidence is an OGM heard from it after more silence than would drop a
+    /// path. A neighbor that died sends no such OGM, so
+    /// [`keepalive_missed`](Self::keepalive_missed) holds until its paths age
+    /// out. The path's budget is at least the unlearned one, and the keep-alives'
+    /// own has to be spent too: a neighbor may send them more slowly than its
+    /// OGMs, and forgetting it between two would keep their interval from ever
+    /// being learned.
+    fn forget_disabled_keepalives(&mut self, ogm_seed_ms: u32) {
+        let keepalive_seed_ms = self.keepalive_seed_interval_ms();
+        let originators = &self.originator_table;
+        self.keepalive.retain(|neighbor, heartbeat| {
+            let mut paths = originators.values().flat_map(|r| r.paths.iter());
+            !paths.any(|p| {
+                p.neighbor_ident == *neighbor
+                    && Self::is_stale(
+                        p.last_heard,
+                        heartbeat.last_heard,
+                        p.interval_estimate_ms.max(ogm_seed_ms),
+                        ogm_seed_ms,
+                        crate::MAX_MISSED_OGMS,
+                    )
+                    && Self::is_stale(
+                        p.last_heard,
+                        heartbeat.last_heard,
+                        heartbeat.interval_estimate_ms,
+                        keepalive_seed_ms,
+                        crate::MAX_MISSED_KEEPALIVES,
+                    )
+            })
+        });
     }
 
     /// How many sequence-number high-waters this node has resynchronised,
@@ -888,6 +1440,16 @@ impl<
     /// [`ogm_refloods_suppressed`](Self::ogm_refloods_suppressed).
     pub fn ogm_refloods_suppressed(&self) -> u32 {
         self.ogm_refloods_suppressed
+    }
+
+    /// How many times a better path took the slot of one a full record already
+    /// held ([`OriginatorRecord::paths`] keeps four).
+    ///
+    /// A sustained climb means this node hears more than four routes to its
+    /// originators. It never means the next hop moved: the path in use keeps
+    /// its slot.
+    pub fn path_displacements(&self) -> u32 {
+        self.path_displacements
     }
 
     /// How many OGMs this node dropped as its own re-flood echoed back by a
@@ -957,6 +1519,12 @@ impl<
         self.broadcast_dedup_evictions
     }
 
+    /// The table that ran out of room since the last call, if one did, so the
+    /// router can raise an alarm about it. Only the latest is kept.
+    pub fn take_table_full(&mut self) -> Option<FullTable> {
+        self.table_full.take()
+    }
+
     /// How many flooded broadcasts this node refused because their seqno sat
     /// out of band against the originator's dedup high-water — a resync watch
     /// opening or continuing, or a completed resync that still did not admit
@@ -1007,6 +1575,7 @@ impl<
         self.local_mcast.clear();
         for g in groups {
             if self.local_mcast.push(*g).is_err() {
+                self.table_full = Some(FullTable::LocalMcastGroups);
                 break; // table full; drop the rest
             }
         }
@@ -1061,7 +1630,8 @@ impl<
 
     /// Replace `orig`'s recorded multicast memberships with the groups carried
     /// in `tail` (the TVLV region following an OGM header).  An OGM with no
-    /// multicast TVLV prunes all of `orig`'s memberships.  Called when an OGM
+    /// multicast TVLV prunes all of `orig`'s memberships, unless it says that
+    /// they were [left out](crate::wire::OGM_SIG_GROUPS_LEFT_OUT).  Called when an OGM
     /// is accepted; keeps [`Self::mcast_members`] in sync with the latest
     /// announcement from each originator.
     ///
@@ -1071,6 +1641,9 @@ impl<
     /// cost a pair of sorted `heapless::Vec<Mac, MAX_MCAST_MEMBERS>` snapshots
     /// on every accepted OGM to compute an answer nothing should have acted on.
     fn update_mcast_membership(&mut self, orig: Mac, frame: &LinkFrame) {
+        if groups_left_out(&frame.payload) {
+            return;
+        }
         let header_size = core::mem::size_of::<BatmanOgmPacket>();
         let tail = frame.payload.get(header_size..).unwrap_or(&[]);
 
@@ -1089,6 +1662,7 @@ impl<
         if let Some(value) = find_tvlv(tail, TvlvType::Mcast) {
             for chunk in value.as_chunks::<6>().0 {
                 if self.mcast_members.push((Mac(*chunk), orig)).is_err() {
+                    self.table_full = Some(FullTable::McastMembers);
                     break; // table full; drop the rest
                 }
             }
@@ -1219,6 +1793,18 @@ impl<
         }
     }
 
+    /// Announce this node on every link at the next poll, unless its schedule
+    /// is still at `i_min` and will do so shortly anyway. For a change that
+    /// makes this node new to its neighbors, from a caller that has no `now`.
+    ///
+    /// Not to be called part-way through an emission round: it makes links
+    /// that have already emitted due again.
+    pub fn announce(&mut self) {
+        for timer in self.ogm_timers.iter_mut() {
+            timer.reset_due();
+        }
+    }
+
     // ── per-interface keep-alive (fixed-cadence heartbeat) ────────────────────
 
     /// Install (or replace) interface `idx`'s keep-alive transmit schedule.
@@ -1293,12 +1879,13 @@ impl<
     ///
     /// Deliberately does *not* latch a topology change: that flag is consumed
     /// part-way through a per-interface emission round and would reset the other
-    /// interfaces' timers mid-round, skipping their emission — so forcing a
-    /// re-announce here would perturb convergence.  Routes are simply dropped and
-    /// re-learned.
+    /// interfaces' timers mid-round, skipping their emission. A caller whose
+    /// neighbors have to learn this node anew calls [`announce`](Self::announce)
+    /// as well.
     pub fn reset(&mut self) {
         self.originator_table.clear();
         self.evicted_seqnos.clear();
+        self.forgotten_floods.clear();
         self.broadcast_seqno.clear();
         self.mcast_members.clear();
         // A proof answered (or a challenge issued) under the previous auth
@@ -1384,14 +1971,25 @@ impl<
             self.proven.remove(&revoked_mac);
             self.challenged.remove(&revoked_mac);
             self.symmetry.forget(revoked_mac);
+            // Nor is it a listener any more: until the next purge it would
+            // still be sent its groups, and could stop them being flooded.
+            self.mcast_members.retain(|(_, m)| revoked_mac != *m);
         }
     }
 
     /// Remember the sequence-number state of an originator evicted for room,
-    /// dropping the oldest remembered one when the memory is full (#104).
+    /// dropping the oldest remembered one when the memory is full (#104). That
+    /// one leaves its last OGM's fingerprint behind (wf-m16s).
     fn remember_evicted(&mut self, orig: Mac, record: &OriginatorRecord, now: Millis) {
-        if self.evicted_seqnos.is_full() {
-            let _ = self.evicted_seqnos.pop_front();
+        if self.evicted_seqnos.is_full()
+            && let Some(oldest) = self.evicted_seqnos.pop_front()
+        {
+            if self.forgotten_floods.is_full() {
+                let _ = self.forgotten_floods.pop_front();
+            }
+            let _ = self
+                .forgotten_floods
+                .push_back(crate::flood_fingerprint(oldest.orig, oldest.last_seqno));
         }
         let _ = self.evicted_seqnos.push_back(EvictedSeqno {
             orig,
@@ -1475,6 +2073,12 @@ impl<
             "rx OGM"
         );
 
+        // Our own frame heard back: a path through this node leads nowhere.
+        if frame.src == self.self_ident {
+            trace_drop("OGM from our own address");
+            return RoutingAction::Consumed;
+        }
+
         let orig_ident = ogm.orig;
 
         // Rule 1: Drop our own looped back OGMs
@@ -1530,19 +2134,31 @@ impl<
         // later seqno re-tests it.
         //
         // Checked before the originator record is touched, so a laundered echo
-        // cannot create a record, occupy one of the four `paths` slots, or
-        // refresh an eviction key. An OGM with no such record (an originated
-        // one, or a peer too old to stamp it) is unaffected, which is what
-        // keeps this compatible with a mesh that has not fully upgraded.
-        if crate::wire::prev_sender(ogm_tail) == Some(self.self_ident) {
-            trace!(
-                orig = ?orig_ident,
-                relay = ?frame.src,
-                "drop: OGM we forwarded, echoed back by a neighbour",
-            );
-            self.ogm_echoes_dropped = self.ogm_echoes_dropped.saturating_add(1);
+        // cannot create a record or occupy one of the four `paths` slots. Nor
+        // can a dropped one refresh an eviction key. An OGM with no stamp (an
+        // originated one, or a peer too old to write it) is unaffected, which
+        // is what keeps this compatible with a mesh that has not fully
+        // upgraded.
+        //
+        // The exception is an echo that arrives while our own route is dead:
+        // the sender is sending into it and may have another. That echo goes
+        // on to the re-flood below, which offers our route at TQ 0. No path is
+        // learned from it, and `dead_route_owes` needs a record to exist, so
+        // it creates none. It does touch the one there is, as the same OGM
+        // without the stamp would: the high-water mark, `last_heard`, the
+        // eviction key and the memberships.
+        let echoed = crate::wire::prev_sender(ogm_tail) == Some(self.self_ident);
+        if echoed {
             self.withdraw_echoed_path(now, orig_ident, frame.src, u32::from_be(ogm.seqno));
-            return RoutingAction::Consumed;
+            if !self.dead_route_owes(now, orig_ident, u32::from_be(ogm.seqno)) {
+                trace!(
+                    orig = ?orig_ident,
+                    relay = ?frame.src,
+                    "drop: OGM we forwarded, echoed back by a neighbour",
+                );
+                self.ogm_echoes_dropped = self.ogm_echoes_dropped.saturating_add(1);
+                return RoutingAction::Consumed;
+            }
         }
 
         let incoming_seqno = u32::from_be(ogm.seqno);
@@ -1557,24 +2173,41 @@ impl<
         // The sequence-number state it had when last evicted for room, if this
         // is a re-learn rather than a first sighting (#104).
         let mut restored: Option<EvictedSeqno> = None;
+        // Whether this is a copy of the last OGM flooded for an originator
+        // forgotten by both the table and the eviction memory (wf-m16s).
+        let mut already_flooded = false;
         if is_new_orig {
             restored = self.take_evicted(orig_ident);
-            // Table full: evict the least-recently-heard originator to make room
-            // rather than dropping this newly heard one.
-            // Least-recently-heard is the *largest* elapsed, not the smallest
-            // stamp -- see `note_proven` and `interfaces::time`.
+            let fingerprint = crate::flood_fingerprint(orig_ident, incoming_seqno);
+            already_flooded =
+                restored.is_none() && self.forgotten_floods.iter().any(|f| *f == fingerprint);
+            // Table full: make room rather than dropping this newly heard one.
+            // A silent originator goes first, however busy: it may be dead, and
+            // `path_stale` is about to drop it. Then the one that has gone
+            // longest without carrying traffic, so a live route in use is not
+            // given up for one nobody sends to. Among equals it is the least recently heard,
+            // which is the *largest* elapsed, not the smallest stamp -- see
+            // `note_proven` and `interfaces::time`.
+            let seed_ms = self.seed_interval_ms();
             if self.originator_table.len() >= MAX_ORIGINATORS
-                && let Some(oldest) = self
+                && let Some(victim) = self
                     .originator_table
                     .values()
-                    .max_by_key(|r| now_ms.elapsed_since(r.last_heard))
+                    .max_by_key(|r| {
+                        (
+                            Self::silent(now_ms, r, seed_ms),
+                            r.idle_rounds,
+                            now_ms.elapsed_since(r.last_heard),
+                        )
+                    })
                     .map(|r| r.neighbor_ident)
             {
-                trace!(orig = ?oldest, "originator table full, evicting least-recently-heard");
-                if let Some(evicted) = self.originator_table.remove(&oldest) {
-                    self.remember_evicted(oldest, &evicted, now_ms);
+                trace!(orig = ?victim, "originator table full, evicting least-recently-used");
+                if let Some(evicted) = self.originator_table.remove(&victim) {
+                    self.remember_evicted(victim, &evicted, now_ms);
                 }
                 evicted_for_room = true;
+                self.table_full = Some(FullTable::Originators);
             }
             let new_record = OriginatorRecord {
                 last_heard: now_ms,
@@ -1585,6 +2218,9 @@ impl<
                 // if — and only if — the path is selectable.
                 best_next_hop: None,
                 max_tq: 0,
+                advertised_tq: None,
+                advertised_ttl: 0,
+                withheld: 0,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -1592,6 +2228,7 @@ impl<
                 resync_watch: restored.and_then(|r| r.resync_watch),
                 paths: heapless::Vec::new(),
                 last_echoed: 0,
+                idle_rounds: crate::NEVER_USED,
             };
             // Past capacity the same originators are evicted and re-learned
             // every round, which must not be an `info!` line per OGM.
@@ -1602,6 +2239,8 @@ impl<
             }
             let _ = self.originator_table.insert(orig_ident, new_record);
         }
+
+        let from_no_data = self.sends_no_data_to(frame.src);
 
         // `orig_ident` is now guaranteed present: either it already existed
         // (`is_new_orig` false) or the block above just inserted it (eviction,
@@ -1671,6 +2310,19 @@ impl<
             )
         };
         let is_new_seqno = admission.advanced();
+        if is_new_seqno {
+            record.idle_rounds = record.idle_rounds.saturating_add(1);
+        }
+        let withheld_before = record.withheld;
+        // This is another copy of the number last withheld.
+        let owed = withheld_before > 0 && !is_new_seqno && record.last_seqno == incoming_seqno;
+        if admission.high_water_written() {
+            // A copy from a neighbour this node sends no data to is not passed
+            // on either, so it does not break the run of withheld numbers.
+            record.withheld = if from_no_data { withheld_before } else { 0 };
+            record.advertised_tq = None;
+            record.advertised_ttl = 0;
+        }
         if matches!(admission, crate::SeqnoAdmission::Resynchronised { .. }) {
             self.seqno_resyncs = self.seqno_resyncs.saturating_add(1);
         }
@@ -1724,7 +2376,7 @@ impl<
             // cannot make a path look better than the physical link we actually
             // observe to it, which blunts an attacker advertising an inflated TQ
             // to attract traffic.
-            let computed_tq = ogm.tq.saturating_sub(10);
+            let computed_tq = ogm.tq.saturating_sub(crate::HOP_PENALTY);
             let computed_tq = match local_quality {
                 Some(local) => computed_tq.min(local),
                 None => computed_tq,
@@ -1735,7 +2387,9 @@ impl<
             // the path's EWMA cadence estimate — so the path ages on the rate we
             // actually hear *it* (its own Trickle pacing, however fast or slow),
             // not on how fast this node happens to emit.
-            if let Some(path) = record
+            if echoed {
+                // The sender has no path of its own to offer.
+            } else if let Some(path) = record
                 .paths
                 .iter_mut()
                 .find(|p| p.neighbor_ident == frame.src)
@@ -1750,22 +2404,31 @@ impl<
                         Self::blend_interval_ms(path.interval_estimate_ms, gap_ms);
                 }
                 path.last_tq = computed_tq;
+                path.last_ttl = ogm.ttl;
                 path.last_seqno = incoming_seqno;
                 path.last_heard = now_ms;
-            } else if record.paths.len() < 4 {
-                let _ = record.paths.push(NeighborStats {
+            } else {
+                let newcomer = NeighborStats {
                     neighbor_ident: frame.src,
                     last_tq: computed_tq,
+                    last_ttl: ogm.ttl,
                     last_seqno: incoming_seqno,
                     last_heard: now_ms,
                     // Unsampled until a second OGM gives a gap to measure; the
                     // seed budget covers the gap (see `path_stale`).
                     interval_estimate_ms: 0,
-                });
+                };
+                // Only a current OGM displaces, or a recording of an old one
+                // could push out live backups.
+                if let Err(newcomer) = record.paths.push(newcomer)
+                    && admission.contents_are_current()
+                {
+                    self.displace_weakest(now, orig_ident, newcomer);
+                }
             }
 
-            // Re-select over the paths as they now stand. No hysteresis: the
-            // cache reports what forwarding does, and forwarding has none.
+            // Re-select over the paths as they now stand, by the rule
+            // forwarding uses.
             self.refresh_selection(now, orig_ident);
 
             // Fold this originator's multicast memberships (carried in the OGM's
@@ -1813,7 +2476,7 @@ impl<
             //   which resets the timers directly.
             //
             // * An originator learned into a *full* table (#104). Past capacity
-            //   a node evicts the least-recently-heard originator to make room
+            //   a node evicts an originator to make room
             //   and hears it again a round later; counting each re-learn as
             //   new reset every churning node, pinned the whole mesh at
             //   `i_min`, and collapsed it — 6x the control traffic and 36%
@@ -1827,7 +2490,17 @@ impl<
             // A genuinely lost route still resets via [`purge_stale`], and
             // forwarding always follows the current best live path regardless.
             let is_relearn = restored.is_some();
-            let is_new_neighbor = orig_ident == frame.src && !is_relearn;
+            // Past the eviction memory as well, a neighbor we knew comes back
+            // looking new (wf-m16s). One that has shown it hears us has nothing
+            // new to learn from us, so it does not count either. The proof
+            // stands in for that evidence where proof is required.
+            let shown_to_hear_us = if self.require_proof {
+                self.proof_current(now, frame.src)
+            } else {
+                self.symmetry.verified_mask(frame.src) != 0
+            };
+            let is_new_neighbor =
+                orig_ident == frame.src && !is_relearn && !(evicted_for_room && shown_to_hear_us);
             let is_first_sighting = !is_relearn && !evicted_for_room;
             if is_new_orig && (is_first_sighting || is_new_neighbor) {
                 self.topology_changed = true;
@@ -1836,19 +2509,26 @@ impl<
             // --- REACTIVE STEP: Forward OGM (Flood Routing Propagation) ---
             // Re-flood only the first time we see a sequence number, and only
             // while TTL remains, so each (originator, seqno) is forwarded by this
-            // node at most once.
-            if is_new_seqno && ogm.ttl > 1 {
+            // node at most once. A copy withheld below does not count as seen.
+            let first = !already_flooded
+                && if echoed {
+                    // Our dead route is owed to neighbours whoever says so.
+                    is_new_seqno
+                } else {
+                    self.reflood_due(orig_ident, frame.src, incoming_seqno, is_new_seqno)
+                };
+            if (first || (owed && (echoed || !from_no_data))) && ogm.ttl > 1 {
                 // The re-flood describes the path *this node* would forward
                 // on, which need not be the one this copy arrived on: its next
                 // hop to `orig`, by the same selection forwarding makes, and a
-                // TQ no better than that path ranks at. With no next hop there
-                // is no path to offer, and offering the copy's own let two
+                // TQ no better than that path ranks at. With no next hop, or one
+                // this node sends no data to, there is no path to offer, and offering the copy's own let two
                 // nodes settle on each other (#120, design 29).
-                let Some((via, via_tq)) = self
+                let Some((via, via_tq, via_ttl)) = self
                     .originator_table
                     .get(&orig_ident)
-                    .and_then(|record| self.select_path(now, record))
-                    .map(|p| (p.neighbor_ident, self.effective_tq(now, p)))
+                    .and_then(|record| self.offered_path(now, record))
+                    .map(|p| (p.neighbor_ident, self.effective_tq(now, p), p.last_ttl))
                 else {
                     trace!(
                         orig = ?orig_ident,
@@ -1859,21 +2539,58 @@ impl<
                     return RoutingAction::Consumed;
                 };
 
+                // A copy from a refused neighbor says nothing about a better
+                // route in use, and a wormhole's always comes first. Nor does the
+                // TQ 0 that a node beside the wormhole makes of it: passed on, it
+                // comes back to that node as "the honest way was given up". So
+                // wait for another neighbor's copy of this number, for as many
+                // numbers as a silent route keeps its place.
+                let from_refused = self.refused(frame.src);
+                let given_up = Self::offered_as_last_resort(computed_tq, ogm.ttl) && via_tq > 0;
+                let withhold = (from_refused || given_up)
+                    && !self.unfit(now, via)
+                    && (!first || u32::from(withheld_before) < crate::SINK_AFTER_OGMS);
+                if let Some(record) = self.originator_table.get_mut(&orig_ident) {
+                    record.withheld = if withhold {
+                        withheld_before + u8::from(first)
+                    } else {
+                        0
+                    };
+                }
+                if withhold {
+                    trace_drop("copy refused or given up, waiting for a better one");
+                    self.apply_topology_change(now);
+                    return RoutingAction::Consumed;
+                }
+
                 let mut outbound_ogm = ogm;
                 outbound_ogm.ttl -= 1;
-                outbound_ogm.tq = computed_tq.min(via_tq);
+                // If none came for that long, the route in use may be this node's
+                // own, handed round in a circle under each new number. Passing
+                // this one on at TQ 0 ends that.
+                outbound_ogm.tq = if from_refused {
+                    0
+                } else {
+                    computed_tq.min(via_tq)
+                };
+                Self::cap_ttl(&mut outbound_ogm, via_ttl);
+                if outbound_ogm.ttl == 0 {
+                    trace_drop("route has no ttl left to offer, OGM not re-flooded");
+                    self.apply_topology_change(now);
+                    return RoutingAction::Consumed;
+                }
 
                 // Build the outgoing TVLV tail directly in the caller's
                 // scratchpad: every record the originator sent propagates
-                // unchanged, with only our `PrevSender` stamp rewritten onto
-                // it. Naming our next hop is what lets *that* neighbour see
+                // unchanged except revocations, which go one hop (design 68
+                // §3.1), with our `PrevSender` stamp rewritten onto it. Naming our next hop is what lets *that* neighbour see
                 // our route runs through it and discard the copy (see Rule
                 // 1b) — the guard is useless unless every forwarder stamps.
                 //
                 // The tail is written before the header because the header
                 // carries its length, which is only known once the rewrite has
                 // run: `stamp_prev_sender` drops any stamp the previous hop
-                // left, so the tail can shrink as well as grow.
+                // left and any revocation, so the tail can shrink as well as grow.
                 let size = core::mem::size_of::<BatmanOgmPacket>();
 
                 // Ask how long the rewrite will be before attempting it, which
@@ -1896,8 +2613,7 @@ impl<
                 };
 
                 // Exact, not an upper bound: `stamped_len` has already
-                // accounted for the previous hop's record being replaced
-                // rather than appended, so this is the number an operator
+                // accounted for the records the rewrite leaves out, so this is the number an operator
                 // would size a link by.
                 let needed = size + out_tvlv_len;
                 let stamped = reply
@@ -1922,6 +2638,99 @@ impl<
         }
         self.apply_topology_change(now);
         RoutingAction::Consumed
+    }
+
+    /// Keep a re-flood at TQ 0 from claiming more TTL than the path it offers,
+    /// which arrived with `via_ttl`, has left.
+    ///
+    /// At TQ 0 neighbours choose by TTL. The copy that triggered the re-flood
+    /// may have come a shorter way over a link this node cannot use, and passing
+    /// on its TTL draws in the nodes this one routes through (design 66 §4).
+    /// With TQ left the TTL is left alone, because lowering a 49 hides an echo
+    /// from the originator.
+    fn cap_ttl(ogm: &mut BatmanOgmPacket, via_ttl: u8) {
+        if ogm.tq == 0 {
+            ogm.ttl = ogm.ttl.min(via_ttl.saturating_sub(1));
+        }
+    }
+
+    /// Write `held`, a re-flood this engine produced earlier, into `out` as it
+    /// should read now, and return its length. `None` if there is no longer a
+    /// route to its originator to offer, that route leaves it no TTL, or `out`
+    /// is too small.
+    ///
+    /// The next hop is the one forwarding would use now. So is the TQ, unless
+    /// that path last spoke for some other sequence number: then the held one
+    /// still caps it, or an old copy's TQ would go out as this one's.
+    pub fn refresh_reflood(
+        &self,
+        now: core::time::Duration,
+        held: &[u8],
+        out: &mut [u8],
+    ) -> Option<usize> {
+        let (mut ogm, tail) = BatmanOgmPacket::read_from_prefix(held).ok()?;
+        let path = self.offered_path(now, self.originator_table.get(&ogm.orig)?)?;
+        let via_tq = self.effective_tq(now, path);
+        ogm.tq = if path.last_seqno == u32::from_be(ogm.seqno) {
+            via_tq
+        } else {
+            ogm.tq.min(via_tq)
+        };
+        Self::cap_ttl(&mut ogm, path.last_ttl);
+        if ogm.ttl == 0 {
+            return None;
+        }
+        let size = core::mem::size_of::<BatmanOgmPacket>();
+        let tail_len =
+            crate::wire::stamp_prev_sender(tail, out.get_mut(size..)?, path.neighbor_ident)?;
+        ogm.tvlv_len = u16::try_from(tail_len).ok()?.to_be();
+        out.get_mut(..size)?.copy_from_slice(ogm.as_bytes());
+        Some(size + tail_len)
+    }
+
+    /// Record that `ogm`, a re-flood this engine wrote, is leaving now.
+    ///
+    /// A neighbour that takes the path it offers may be routing through this
+    /// node until the originator's next number. So until then selection moves
+    /// off the next hop named here only to a neighbour that offered more than
+    /// this did: one that offered less may have built its offer on ours, and
+    /// taking it closes a loop that no later copy of this number undoes
+    /// (design 47 §11).
+    ///
+    /// Call it once per interface, at the same `now` the re-flood was written
+    /// at. Anything that is not an OGM, or not the newest number, is ignored.
+    pub fn note_reflooded(&mut self, now: core::time::Duration, ogm: &[u8]) {
+        let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(ogm) else {
+            return;
+        };
+        if ogm.packet_type != BatmanPacketType::Ogm.as_u8() {
+            return;
+        }
+        // Forwarding may have moved since the cache was written. What was
+        // stamped on this OGM is what must be held to.
+        self.refresh_selection(now, ogm.orig);
+        if let Some(record) = self.originator_table.get_mut(&ogm.orig)
+            && record.last_seqno == u32::from_be(ogm.seqno)
+        {
+            record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
+            record.advertised_ttl = record.advertised_ttl.max(ogm.ttl);
+        }
+    }
+
+    /// Whether the next hop to `orig` is [unfit](Self::unfit) and neighbours
+    /// have not been told so for `seqno`, which is newer than any seen.
+    ///
+    /// Without this a dead route holds itself up (wf-g8wy). Neighbours that
+    /// route through this node name it on every re-flood, so their paths are
+    /// withdrawn here and the dead one is all that is left, and with nothing
+    /// from this node they keep its old offer until that ages out.
+    fn dead_route_owes(&self, now: core::time::Duration, orig: Mac, seqno: u32) -> bool {
+        self.originator_table.get(&orig).is_some_and(|record| {
+            seqno.wrapping_sub(record.last_seqno).cast_signed() > 0
+                && self
+                    .select_path(now, record, None)
+                    .is_some_and(|p| self.unfit(now, p.neighbor_ident))
+        })
     }
 
     /// Forget the path to `orig` via `neighbor`, which has just echoed back
@@ -2125,6 +2934,7 @@ impl<
                 trace!(orig = ?evicted, "broadcast dedup table full, evicting least-recently-updated");
                 self.broadcast_seqno.remove(&evicted);
                 self.broadcast_dedup_evictions = self.broadcast_dedup_evictions.saturating_add(1);
+                self.table_full = Some(FullTable::BroadcastDedup);
             }
             // Infallible: the eviction above guarantees a free slot, and
             // `MAX_ORIGINATORS` is a non-zero power of two (a `heapless` map
@@ -2176,17 +2986,26 @@ impl<
         RoutingAction::DeliverLocalAndForward(Mac::BROADCAST)
     }
 
-    /// Route an incoming unicast (`BatmanPacketType::Unicast`): deliver locally when it is
-    /// addressed to us, otherwise relay toward the next live hop with a
-    /// decremented TTL (written into `reply`).  Dropped when the TTL is exhausted
-    /// or no live route to the destination is known.
+    /// Route an incoming unicast, tracked unicast or delivery report: deliver
+    /// locally when it is addressed to us, otherwise relay toward the next live
+    /// hop with a decremented TTL (written into `reply`).  Dropped when the TTL is
+    /// exhausted, no live route to the destination is known, or the packet is
+    /// shorter than `header_len`, the size of its own type's header.
+    ///
+    /// One body for all of them, because they share the fields a relay reads
+    /// ([`BatmanUnicastPacket`]'s, pinned in `wire.rs`) and a copy per type is
+    /// flash on every board.
     fn handle_unicast<'rx, 'tx>(
         &mut self,
         now: core::time::Duration,
         frame: &'tx LinkFrame,
         reply: &mut LinkFrameDataMut<'rx>,
+        header_len: usize,
     ) -> RoutingAction {
-        let Ok((unicast_hdr, _)) = BatmanUnicastPacket::read_from_prefix(&frame.payload) else {
+        let Some((unicast_hdr, _)) = (frame.payload.len() >= header_len)
+            .then(|| BatmanUnicastPacket::read_from_prefix(&frame.payload).ok())
+            .flatten()
+        else {
             trace_drop("malformed unicast");
             return RoutingAction::Consumed;
         };
@@ -2206,8 +3025,9 @@ impl<
         }
 
         // Rule 3: We are an intermediate relay node. Look up the next live hop
-        // for the final destination (stale hops are skipped).
-        if let Some(next) = self.next_hop(now, dst) {
+        // for the final destination (stale hops are skipped, and so is the
+        // neighbour that handed us the packet).
+        if let Some(next) = self.relay_next_hop(now, dst, frame.src) {
             // Re-write the mutable scratchpad/response buffer with the updated
             // header and preserve the inner application payload after the header.
             let mut updated_hdr = unicast_hdr;
@@ -2321,7 +3141,7 @@ impl<
                 if dest == self.self_ident {
                     continue;
                 }
-                let Some(next) = self.next_hop(now, dest) else {
+                let Some(next) = self.relay_next_hop(now, dest, frame.src) else {
                     // The quiet failure of the whole scheme, so it is counted:
                     // the rest of the list is still forwarded.
                     self.mcast_unroutable_dests = self.mcast_unroutable_dests.saturating_add(1);
@@ -2448,7 +3268,7 @@ impl<
         if hdr.ttl() <= 1 {
             return RoutingAction::Consumed; // Drop packet, expired
         }
-        if let Some(next) = self.next_hop(now, dst) {
+        if let Some(next) = self.relay_next_hop(now, dst, frame.src) {
             let mut updated_hdr = hdr;
             updated_hdr.decrement_ttl();
 
@@ -2514,7 +3334,7 @@ impl<
         if hdr.ttl <= 1 {
             return RoutingAction::Consumed; // Drop packet, expired
         }
-        if let Some(next) = self.next_hop(now, dst) {
+        if let Some(next) = self.relay_next_hop(now, dst, frame.src) {
             let mut updated_hdr = hdr;
             updated_hdr.ttl -= 1;
             updated_hdr.hops = hdr.hops.saturating_add(1);
@@ -2611,7 +3431,27 @@ impl<
             }
             Some(BatmanPacketType::OgmEcho) => self.handle_ogm_echo(now, frame),
             Some(BatmanPacketType::Bcast) => self.handle_broadcast(now, frame, reply),
-            Some(BatmanPacketType::Unicast) => self.handle_unicast(now, frame, reply),
+            Some(BatmanPacketType::Unicast) => {
+                self.handle_unicast(now, frame, reply, size_of::<BatmanUnicastPacket>())
+            }
+            Some(BatmanPacketType::UnicastTracked) => {
+                self.handle_unicast(now, frame, reply, size_of::<BatmanUnicastTrackedPacket>())
+            }
+            Some(BatmanPacketType::UnicastTrackedOpen) => self.handle_unicast(
+                now,
+                frame,
+                reply,
+                size_of::<BatmanUnicastTrackedOpenPacket>(),
+            ),
+            Some(BatmanPacketType::DeliveryReport) => {
+                self.handle_unicast(now, frame, reply, size_of::<BatmanDeliveryReportPacket>())
+            }
+            Some(BatmanPacketType::DeliveryReportOpen) => self.handle_unicast(
+                now,
+                frame,
+                reply,
+                size_of::<BatmanDeliveryReportOpenPacket>(),
+            ),
             Some(BatmanPacketType::Mcast) => {
                 // Multicast never uses `reply`: its outgoing frames are
                 // shorter than the one that caused them (the list shrinks at
@@ -2678,8 +3518,7 @@ impl<
         // periodic tick — off the receive hot path — so a stale next hop is
         // never left in the table for long.  A route lost here is a topology
         // change, so reset the Trickle timers to re-announce promptly.
-        self.purge_stale(now);
-        self.apply_topology_change(now);
+        self.age_out(now);
 
         // Increment sequence allocation for this ticker frame
         self.sequence_number = self.sequence_number.wrapping_add(1);
@@ -2926,9 +3765,155 @@ mod tests {
         100
     }
 
-    /// **#104.** Past the originator table's capacity a node evicts the
-    /// least-recently-heard originator to make room, then hears it again a
-    /// round later. Treating that re-learn as a new originator reset Trickle on
+    /// Hand `engine` a unicast packet for `dest` to relay, from neighbor `via`.
+    fn relay_unicast<const N: usize>(
+        engine: &mut BatmanEngine<N>,
+        at_ms: u64,
+        via: u8,
+        dest: u8,
+    ) -> bool {
+        let packet = BatmanUnicastPacket {
+            packet_type: BatmanPacketType::Unicast.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 5,
+            dest: mac(dest),
+        };
+        let mut data = Vec::new();
+        data.extend_from_slice(mac(1).as_bytes());
+        data.extend_from_slice(mac(via).as_bytes());
+        data.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        data.extend_from_slice(packet.as_bytes());
+        rx_at(engine, at_ms, &data)
+    }
+
+    /// **wf-4s5x.** A relay with a full table gave up its route to the node all
+    /// traffic went to, because that node happened to be heard longest ago, and
+    /// kept ones nobody sent to. A 132-node mesh lost up to 10% of its packets
+    /// that way.
+    #[test]
+    fn a_full_table_keeps_a_route_that_carries_traffic() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        assert!(
+            relay_unicast(&mut engine, t + 1, 3, 10),
+            "10 was relayed to"
+        );
+
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(
+            engine.originator_table.contains_key(&mac(10)),
+            "10 is heard longest ago but in use"
+        );
+        assert!(
+            !engine.originator_table.contains_key(&mac(11)),
+            "11, the oldest of the idle ones, makes room"
+        );
+        assert!(engine.originator_table.contains_key(&mac(13)));
+    }
+
+    /// Traffic does not hold a slot for a destination that has gone quiet. It
+    /// may be dead, and its route is on the way out (design 62), so it makes
+    /// room before any live one, however idle.
+    #[test]
+    fn a_silent_destination_gives_way_even_while_traffic_is_sent_to_it() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        // Everyone but 10 keeps announcing itself, once a second.
+        full_table(&mut engine);
+        let i_max_ms = I_MAX.as_millis() as u64;
+        let mut t = 100;
+        let silent_for = i_max_ms * u64::from(crate::SINK_AFTER_OGMS) + 1_000;
+        let mut seqno = 3;
+        while t < silent_for {
+            t += 1_000;
+            rx_at(&mut engine, t, &ogm_frame(2, 1, seqno));
+            for orig in [11, 12] {
+                rx_at(&mut engine, t, &relayed_ogm_frame(orig, 2, 1, seqno));
+            }
+            relay_unicast(&mut engine, t, 3, 10);
+            seqno += 1;
+        }
+        assert!(
+            engine.originator_table.contains_key(&mac(10)),
+            "10 has not aged out by itself"
+        );
+
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(!engine.originator_table.contains_key(&mac(10)));
+        for kept in [2, 11, 12] {
+            assert!(engine.originator_table.contains_key(&mac(kept)));
+        }
+    }
+
+    /// A flood of invented originators cannot push out a route in use, which it
+    /// could when the one heard longest ago went first. It still takes the
+    /// slots of idle ones, as before.
+    #[test]
+    fn a_flood_of_invented_originators_does_not_evict_a_route_in_use() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        relay_unicast(&mut engine, t, 3, 10);
+
+        for fake in 20..=250 {
+            let at = t + u64::from(fake);
+            rx_at(&mut engine, at, &relayed_ogm_frame(fake, 2, 1, 1));
+        }
+
+        assert!(engine.originator_table.contains_key(&mac(10)));
+    }
+
+    /// Traffic does not delay ageing: a dead destination's route is dropped at
+    /// the same moment whether or not packets are still sent to it.
+    #[test]
+    fn traffic_does_not_keep_a_dead_route_from_ageing_out() {
+        let dropped_at = |send: bool| {
+            let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+            full_table(&mut engine);
+            (1..10_000u64)
+                .map(|n| n * 100)
+                .find(|&t| {
+                    if send {
+                        relay_unicast(&mut engine, t, 3, 10);
+                    }
+                    engine.purge_stale(core::time::Duration::from_millis(t));
+                    !engine.originator_table.contains_key(&mac(10))
+                })
+                .expect("a dead route is dropped")
+        };
+        assert_eq!(dropped_at(true), dropped_at(false));
+    }
+
+    /// Use fades: a route that carried a packet once does not hold its slot
+    /// against ones in use now, however recently its originator was heard.
+    #[test]
+    fn a_route_no_longer_used_gives_way_to_those_that_are() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        for dest in [2, 10, 11, 12] {
+            relay_unicast(&mut engine, t + 1, 3, dest);
+        }
+        for (i, seqno) in (2u32..5).enumerate() {
+            rx_at(
+                &mut engine,
+                t + 10 * (i as u64 + 1),
+                &relayed_ogm_frame(10, 2, 1, seqno),
+            );
+        }
+
+        rx_at(&mut engine, t + 100, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(
+            !engine.originator_table.contains_key(&mac(10)),
+            "10 has announced itself three times since its last packet"
+        );
+        for kept in [2, 11, 12] {
+            assert!(engine.originator_table.contains_key(&mac(kept)));
+        }
+    }
+
+    /// **#104.** Past the originator table's capacity a node evicts an
+    /// originator to make room, then hears it again a round later. Treating that re-learn as a new originator reset Trickle on
     /// every node that churned, which pinned the whole mesh at `i_min`: the sim
     /// measured 6x the control traffic and 36% delivery at 144 nodes against a
     /// 128-entry table. Capacity churn tells our neighbors nothing new about
@@ -2982,14 +3967,82 @@ mod tests {
         );
     }
 
-    /// The eviction memory is bounded: past [`crate::EVICTED_SEQNO_MEMORY`]
-    /// evictions the oldest is forgotten, and re-learning a forgotten
-    /// originator is a first sighting again, exactly as before #104.
+    /// Push originators through a full table from `t` until `first`'s entry has
+    /// left the eviction memory, keeping neighbor 2 heard. Returns the new time.
+    fn overflow_eviction_memory(engine: &mut BatmanEngine<4>, mut t: u64, first: u8) -> u64 {
+        for i in 0..crate::EVICTED_SEQNO_MEMORY as u8 + 4 {
+            t += 10;
+            rx_at(engine, t, &ogm_frame(2, 1, 100 + u32::from(i)));
+            rx_at(engine, t + 1, &relayed_ogm_frame(100 + i, 2, 1, 1));
+        }
+        assert!(!engine.originator_table.contains_key(&mac(first)));
+        assert!(!engine.evicted_seqnos.iter().any(|e| e.orig == mac(first)));
+        t
+    }
+
+    /// **wf-m16s.** With more originators outside the table than the eviction
+    /// memory holds, a neighbor evicted and heard again looked new, and reset
+    /// Trickle. Every node did it every round, so the whole mesh announced at
+    /// `i_min`: 7x the advert traffic with 64 nodes and 32 slots. A neighbor
+    /// that has echoed our OGM is not new, whatever the tables have forgotten.
+    #[test]
+    fn a_neighbor_that_hears_us_does_not_reset_trickle_once_forgotten() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 1));
+        let _ = engine.symmetry.emitted(0, 1);
+        engine.note_echo(core::time::Duration::from_millis(t + 11), mac(3), 1);
+        let t = overflow_eviction_memory(&mut engine, t + 20, 3);
+        let backed_off = back_off(&mut engine, t);
+
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 2));
+
+        assert!(engine.originator_table.contains_key(&mac(3)));
+        assert_eq!(engine.ogm_timers[0].interval(), backed_off);
+    }
+
+    /// The same on an authenticated mesh, where a neighbor's proof stands in
+    /// for the echo.
+    #[test]
+    fn a_proven_neighbor_does_not_reset_trickle_once_forgotten() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.set_require_proof(true);
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        let t = full_table(&mut engine);
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 1));
+        engine.note_proven(core::time::Duration::from_millis(t + 11), mac(3), 0);
+        let t = overflow_eviction_memory(&mut engine, t + 20, 3);
+        let backed_off = back_off(&mut engine, t);
+
+        rx_at(&mut engine, t + 10, &ogm_frame(3, 1, 2));
+
+        assert!(engine.originator_table.contains_key(&mac(3)));
+        assert_eq!(engine.ogm_timers[0].interval(), backed_off);
+    }
+
+    /// **wf-m16s, the flood half.** A copy of an OGM this node already flooded
+    /// is not flooded again after its originator has left the eviction memory
+    /// as well as the table. A newer one still is.
+    #[test]
+    fn a_seqno_already_flooded_is_not_reflooded_once_its_originator_is_forgotten() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+        let t = overflow_eviction_memory(&mut engine, t + 20, 10);
+
+        assert!(!rx_at(&mut engine, t + 5, &relayed_ogm_frame(10, 3, 1, 1)));
+        assert!(rx_at(&mut engine, t + 6, &relayed_ogm_frame(10, 3, 1, 2)));
+    }
+
+    /// Both memories are bounded: past [`crate::EVICTED_SEQNO_MEMORY`] evictions
+    /// the oldest entry is reduced to a fingerprint, and past
+    /// [`crate::FORGOTTEN_FLOODS`] more that goes too. Re-learning the
+    /// originator is then a first sighting again, exactly as before #104.
     #[test]
     fn the_eviction_memory_keeps_only_the_most_recent_evictions() {
         let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
         let mut t = full_table(&mut engine);
-        let evictions = crate::EVICTED_SEQNO_MEMORY + 8;
+        let evictions = crate::EVICTED_SEQNO_MEMORY + crate::FORGOTTEN_FLOODS + 8;
         for orig in 0..evictions {
             t += 10;
             // Keep neighbor 2 the most recently heard, so it is never evicted.
@@ -3002,6 +4055,7 @@ mod tests {
         }
 
         assert_eq!(engine.evicted_seqnos.len(), crate::EVICTED_SEQNO_MEMORY);
+        assert_eq!(engine.forgotten_floods.len(), crate::FORGOTTEN_FLOODS);
         assert!(
             !engine.evicted_seqnos.iter().any(|e| e.orig == mac(10)),
             "the earliest eviction has been forgotten"
@@ -4168,6 +5222,100 @@ mod tests {
         assert_eq!(engine.next_hop(ms(2_000), mac(3)), Some(mac(2)));
     }
 
+    /// A neighbour that routes through us can only leave a dead route of ours
+    /// if we tell it, so its echo is re-flooded at TQ 0 while our next hop has
+    /// missed its keep-alives (wf-g8wy). It is still no path of ours.
+    #[test]
+    fn an_echo_is_answered_with_a_zero_tq_once_our_next_hop_is_dead() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+        feed(&mut engine, 0, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &ogm_via(3, 2, 1, 200));
+
+        let echo = |seqno| ogm_via_stamped(3, 4, seqno, 170, mac(1));
+        assert_eq!(reflood_claim(&mut engine, 2, &echo(2)), None);
+
+        let dead = core::time::Duration::from_secs(10);
+        assert!(engine.keepalive_missed(dead, mac(2)));
+        assert_eq!(
+            reflood_claim(&mut engine, 10, &echo(3)),
+            Some((Some(mac(2)), 0))
+        );
+        // Once per number, however many neighbours echo it.
+        assert_eq!(reflood_claim(&mut engine, 10, &echo(3)), None);
+        assert_eq!(engine.originator_table[&mac(3)].paths.len(), 1);
+        // The first and the last were dropped. The one passed on was not.
+        assert_eq!(engine.ogm_echoes_dropped(), 2);
+    }
+
+    /// The same while our next hop is refused for not delivering. A neighbour
+    /// that has a way of its own but routes through us offers us nothing, so
+    /// the refused one would look like the only way there is.
+    #[test]
+    fn an_echo_is_answered_with_a_zero_tq_while_our_next_hop_is_refused() {
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
+        feed(&mut engine, 0, &ogm_via(3, 2, 1, 200));
+        engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
+        engine.note_refused(core::time::Duration::ZERO, mac(2), true);
+
+        assert_eq!(
+            reflood_claim(&mut engine, 1, &ogm_via_stamped(3, 4, 2, 170, mac(1))),
+            Some((Some(mac(2)), 0))
+        );
+        assert_eq!(
+            reflood_claim(&mut engine, 2, &ogm_via(3, 2, 3, 200)),
+            Some((Some(mac(2)), 0))
+        );
+    }
+
+    /// The same on a node with a link that sends no data, where a re-flood
+    /// otherwise waits for a copy that brings a path.
+    #[test]
+    fn a_dead_route_is_owed_beside_a_link_that_sends_no_data() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, core::time::Duration::ZERO);
+        engine.set_sends_data(1, false);
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+        feed(&mut engine, 0, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &keepalive_frame(2, 1));
+        feed(&mut engine, 1, &ogm_via(3, 2, 1, 200));
+
+        let echo = ogm_via_stamped(3, 4, 3, 170, mac(1));
+        assert_eq!(
+            reflood_claim(&mut engine, 10, &echo),
+            Some((Some(mac(2)), 0))
+        );
+    }
+
+    /// A number heard from a neighbour that gets no data from us is not passed
+    /// on until one that does brings it, and then once. Passed on at once, it
+    /// would make the older offer we route on look new.
+    #[test]
+    fn a_number_is_reflooded_once_a_neighbour_we_send_data_to_brings_it() {
+        let mut engine = BatmanEngine::<4>::new(mac(1));
+        engine.set_require_proof(true);
+        for (neighbor, iface) in [(2, 0), (3, 1), (4, 1)] {
+            engine.note_proven(core::time::Duration::ZERO, mac(neighbor), iface);
+        }
+        engine.set_sends_data(0, false);
+
+        for seqno in 1..4 {
+            let at = u64::from(seqno);
+            let direct = ogm_via(2, 2, seqno, 255);
+            assert_eq!(reflood_claim(&mut engine, at, &direct), None);
+            let relayed = ogm_via(2, 3, seqno, 200);
+            assert_eq!(
+                reflood_claim(&mut engine, at, &relayed),
+                Some((Some(mac(3)), 190))
+            );
+            let again = ogm_via(2, 4, seqno, 180);
+            assert_eq!(reflood_claim(&mut engine, at, &again), None);
+        }
+    }
+
     /// An echo from a neighbour that holds no path to `orig` withdraws nothing,
     /// so it changes no route and resets nothing.
     #[test]
@@ -4227,7 +5375,7 @@ mod tests {
         let mut tail = Vec::new();
         for (ty, value) in [
             (TvlvType::Mcast, &[9u8, 9, 9][..]),
-            (TvlvType::Revoke, &[1, 2]),
+            (TvlvType::Cert, &[1, 2]),
         ] {
             let hdr = crate::wire::BatmanTvlvHdr {
                 tvlv_type: ty.as_u8(),
@@ -5362,31 +6510,278 @@ mod tests {
         );
 
         assert_eq!(
-            engine.next_challenge_after(core::time::Duration::ZERO),
+            engine.next_challenge_after(core::time::Duration::ZERO, |_| true),
             None,
             "nothing to challenge, so nothing to wake for"
         );
 
         feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
         assert_eq!(
-            engine.next_challenge_after(core::time::Duration::ZERO),
+            engine.next_challenge_after(core::time::Duration::ZERO, |_| true),
             Some(core::time::Duration::ZERO),
             "a freshly discovered path is due at once, not at the next OGM"
         );
 
         engine.note_challenged(core::time::Duration::ZERO, mac(2));
         assert_eq!(
-            engine.next_challenge_after(core::time::Duration::ZERO),
+            engine.next_challenge_after(core::time::Duration::ZERO, |_| true),
             Some(core::time::Duration::from_secs(1)),
             "after an attempt, due one i_min later — the retry backoff, not i_max"
         );
 
         engine.note_proven(core::time::Duration::ZERO, mac(2), 0);
         assert_eq!(
-            engine.next_challenge_after(core::time::Duration::ZERO),
+            engine.next_challenge_after(core::time::Duration::ZERO, |_| true),
             Some(core::time::Duration::from_secs(128)),
             "a proven neighbor is next due when its proof needs refreshing"
         );
+    }
+
+    /// A neighbour refused for not delivering is used only while nothing better
+    /// is: a proven one takes over at once, however low its TQ.
+    #[test]
+    fn a_refused_next_hop_yields_to_any_that_delivers() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        feed(&mut engine, 0, &ogm_via(4, 2, 1, 255));
+        engine.note_proven(now, mac(2), 0);
+        engine.note_refused(now, mac(2), true);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)), "the only way");
+
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 100));
+        engine.note_proven(now, mac(3), 0);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)));
+
+        engine.note_refused(now, mac(2), false);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)));
+    }
+
+    /// The same OGM as [`ogm_via`] makes, having come `hops` hops from its
+    /// originator.
+    fn ogm_after(orig: u8, src: u8, seqno: u32, tq: u8, hops: u8) -> Vec<u8> {
+        let mut ogm = ogm_via(orig, src, seqno, tq);
+        // Behind the link header: two addresses and an ethertype.
+        ogm[14 + core::mem::offset_of!(BatmanOgmPacket, ttl)] = EMIT_TTL - hops;
+        ogm
+    }
+
+    /// At TQ 0 after a few hops, some node on the way offers the route only as
+    /// a last resort, and that node may be this one. Moving to it from a
+    /// refused next hop would close a loop that nothing ends, since no offer
+    /// can go below 0.
+    #[test]
+    fn a_refused_next_hop_does_not_yield_to_a_last_resort() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        for via in [2, 3] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        engine.note_refused(now, mac(2), true);
+        feed(&mut engine, 0, &ogm_after(4, 3, 1, 0, 3));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)), "the only way");
+
+        feed(&mut engine, 0, &ogm_after(4, 2, 1, 255, 1));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)));
+    }
+
+    /// A long way also reads TQ 0, and there the hops explain it. It is a real
+    /// way, so a refused next hop does yield to it.
+    #[test]
+    fn a_refused_next_hop_yields_to_a_long_way() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        for via in [2, 3] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        engine.note_refused(now, mac(2), true);
+        feed(&mut engine, 0, &ogm_after(4, 2, 1, 255, 1));
+        feed(&mut engine, 0, &ogm_after(4, 3, 1, 0, 30));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)));
+    }
+
+    /// What a neighbour offered while this node used the refused one may have
+    /// been built on this node's own advert, or on the same relay that every
+    /// node here is refusing now. Only an offer of the newest number that beats
+    /// what this node advertised is free of that, so until one comes the refused
+    /// neighbour stays in use (design 47 §11).
+    #[test]
+    fn a_refused_next_hop_does_not_yield_to_an_offer_that_may_lead_back() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, now);
+        for via in [2, 3] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        feed(&mut engine, 0, &ogm_via(4, 2, 1, 200));
+        let ogm = ogm_via(4, 1, 1, 190);
+        engine.note_reflooded(now, &ogm[14..]);
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 190));
+        engine.note_refused(now, mac(2), true);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)), "a poorer offer");
+
+        feed(&mut engine, 1, &ogm_via(4, 2, 2, 200));
+        let now = core::time::Duration::from_secs(1);
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(2)), "an old offer");
+
+        feed(&mut engine, 1, &ogm_via(4, 3, 2, 190));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)), "a new number");
+    }
+
+    /// An engine that uses neighbour 3's route to originator 4, and refuses
+    /// neighbour 2. The number both last brought is 1.
+    fn engine_refusing_2_for_3() -> BatmanEngine<4> {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, now);
+        for via in [2, 3, 5] {
+            engine.note_proven(now, mac(via), 0);
+        }
+        engine.note_refused(now, mac(2), true);
+        feed(&mut engine, 0, &ogm_via(4, 3, 1, 200));
+        feed(&mut engine, 0, &ogm_via(4, 2, 1, 255));
+        assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)));
+        engine
+    }
+
+    /// A wormhole is faster than the honest way, so its copy of each number
+    /// comes first. Passing that on as worthless would tell the neighbours that
+    /// this node has no way there, and send them back to the wormhole. The
+    /// number goes out once, when the honest copy comes.
+    #[test]
+    fn a_refused_neighbours_copy_does_not_stand_in_for_a_better_one() {
+        let mut engine = engine_refusing_2_for_3();
+        for seqno in 2..10 {
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 2, seqno, 255)),
+                None
+            );
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 3, seqno, 200)),
+                Some((Some(mac(3)), 190))
+            );
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 5, seqno, 200)),
+                None,
+                "each number goes out once"
+            );
+        }
+    }
+
+    /// If the better copy does not come for three numbers, the route in use may
+    /// lead back here. Three nodes that all refuse their one relay could hand
+    /// its TQ round, each time under a new number, and send their data round
+    /// with it. So the next one is passed on, at TQ 0 and not at the TQ of a
+    /// route learned from an older number.
+    #[test]
+    fn a_refused_neighbours_copy_is_passed_on_at_zero_if_no_better_one_comes() {
+        let mut engine = engine_refusing_2_for_3();
+        for seqno in 2..5 {
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 2, seqno, 255)),
+                None
+            );
+        }
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_via(4, 2, 5, 255)),
+            Some((Some(mac(3)), 0))
+        );
+    }
+
+    /// Neighbour 5 refuses the wormhole, and passes on its copy at TQ 0. That
+    /// reaches this node before the honest copy does. Passed on, it would come
+    /// back to 5 as "the honest way was given up". It waits like the wormhole's
+    /// own copy, and for as many numbers.
+    #[test]
+    fn a_route_given_up_does_not_stand_in_for_a_better_one() {
+        let mut engine = engine_refusing_2_for_3();
+        for seqno in 2..10 {
+            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_via(4, 3, seqno, 200)),
+                Some((Some(mac(3)), 190))
+            );
+        }
+        for seqno in 10..13 {
+            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
+        }
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_after(4, 5, 13, 0, 2)),
+            Some((Some(mac(3)), 0))
+        );
+    }
+
+    /// A neighbour we send no data to brings every number first. Its copies are
+    /// not passed on, so they neither end the wait for a better one nor make it
+    /// start again.
+    #[test]
+    fn a_neighbour_that_gets_no_data_does_not_change_how_long_a_copy_waits() {
+        let mut engine = engine_refusing_2_for_3();
+        engine.set_sends_data(1, false);
+        engine.note_proven(core::time::Duration::ZERO, mac(5), 1);
+
+        for seqno in 2..5 {
+            for via in [5, 2, 5] {
+                let copy = ogm_via(4, via, seqno, 255);
+                assert_eq!(reflood_claim(&mut engine, 0, &copy), None);
+            }
+        }
+        assert_eq!(reflood_claim(&mut engine, 0, &ogm_via(4, 5, 5, 255)), None);
+        assert_eq!(
+            reflood_claim(&mut engine, 0, &ogm_via(4, 2, 5, 255)),
+            Some((Some(mac(3)), 0))
+        );
+    }
+
+    /// Where the only way has been given up, the nodes behind it still need to
+    /// hear of it, so it is passed on at once.
+    #[test]
+    fn a_route_given_up_is_passed_on_at_once_if_it_is_the_only_one() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(0, I_MIN, I_MAX, now);
+        engine.note_proven(now, mac(5), 0);
+        for (seqno, tq) in [(1, 200), (2, 0), (3, 0)] {
+            assert_eq!(
+                reflood_claim(&mut engine, 0, &ogm_after(4, 5, seqno, tq, 2)),
+                Some((Some(mac(5)), tq.saturating_sub(crate::HOP_PENALTY)))
+            );
+        }
+    }
+
+    /// A wormhole delivers every advert, so an honest path that lost two is late
+    /// beside it. That is no reason to go back to it while the honest neighbour
+    /// is there. It is one once that neighbour has fallen silent.
+    #[test]
+    fn a_refused_neighbour_makes_only_a_silent_one_late() {
+        for (alive, expected) in [(true, 3), (false, 2)] {
+            let mut engine = engine_refusing_2_for_3();
+            feed(&mut engine, 10, &ogm_via(4, 2, 2, 255));
+            if alive {
+                feed(&mut engine, 18, &ogm_via(3, 3, 1, 255));
+            }
+            feed(&mut engine, 20, &ogm_via(4, 2, 3, 255));
+            let now = core::time::Duration::from_secs(20);
+            assert_eq!(engine.next_hop(now, mac(4)), Some(mac(expected)));
+        }
+    }
+
+    /// Four refused neighbours fill the record. They must not keep out one that
+    /// delivers, or this node would never leave them.
+    #[test]
+    fn refused_neighbours_cannot_fill_a_record() {
+        let now = core::time::Duration::ZERO;
+        let mut engine = proving_engine();
+        for via in 2..=5 {
+            feed(&mut engine, 0, &ogm_via(9, via, 1, 255));
+            engine.note_proven(now, mac(via), 0);
+            engine.note_refused(now, mac(via), true);
+        }
+        engine.note_proven(now, mac(6), 0);
+        feed(&mut engine, 0, &ogm_via(9, 6, 1, 100));
+
+        assert_eq!(engine.next_hop(now, mac(9)), Some(mac(6)));
     }
 
     /// Once proven, the same path is selectable by both routes.
@@ -6361,5 +7756,111 @@ mod tests {
 
         assert!(matches!(action, RoutingAction::Consumed));
         assert_eq!(reply.protocol, 0, "an expired renewal is not relayed");
+    }
+
+    /// A node that has left is no listener: naming it keeps frames going to
+    /// its address, and holds a membership slot a new listener needs.
+    #[test]
+    fn a_departed_node_is_no_longer_a_multicast_listener() {
+        let mut engine = purge_engine();
+        let group = mcast_group(6);
+        rx_at(&mut engine, 0, &ogm_frame_with_mcast(2, 1, 1, &[group]));
+        assert_eq!(engine.mcast_listeners(group).count(), 1);
+
+        engine.purge_stale(core::time::Duration::from_secs(3600));
+        assert!(!engine.originator_table.contains_key(&mac(2)));
+        assert_eq!(
+            engine.mcast_listeners(group).count(),
+            0,
+            "the departed node is still a listener"
+        );
+    }
+
+    /// A revoked node is no listener from the moment it is revoked, not from the
+    /// next purge. Other listeners of the group stay.
+    #[test]
+    fn a_revoked_node_is_no_longer_a_multicast_listener() {
+        let mut engine = purge_engine();
+        let group = mcast_group(6);
+        rx_at(&mut engine, 0, &ogm_frame_with_mcast(2, 1, 1, &[group]));
+        rx_at(&mut engine, 0, &ogm_frame_with_mcast(3, 1, 1, &[group]));
+        assert_eq!(engine.mcast_listeners(group).count(), 2);
+
+        engine.revoke_originators(core::iter::once(mac(2)));
+
+        assert!(
+            engine.mcast_listeners(group).eq([mac(3)]),
+            "only the node that was not revoked is still a listener"
+        );
+    }
+
+    /// Keep-alives can be switched off at run time, so a neighbour whose OGMs
+    /// keep arriving must not count as failing for the rest of the day.
+    #[test]
+    fn a_neighbor_that_switched_keepalives_off_is_not_failing_for_good() {
+        let secs = core::time::Duration::from_secs;
+        let mut engine = purge_engine();
+        feed(&mut engine, 0, &ogm_frame(2, 1, 1));
+        feed(&mut engine, 0, &keepalive_frame(2, 1));
+        feed(&mut engine, 5, &keepalive_frame(2, 1));
+
+        for n in 1..=360u32 {
+            let now = u64::from(n) * 10;
+            feed(&mut engine, now, &ogm_frame(2, 1, n + 1));
+            engine.purge_stale(secs(now));
+        }
+        assert!(engine.originator_table.contains_key(&mac(2)));
+        assert!(
+            !engine.keepalive_missed(secs(3600), mac(2)),
+            "an hour of OGMs later, the neighbour is still counted as failing"
+        );
+    }
+
+    /// Forgetting switched-off keep-alives must not forgive a neighbour that
+    /// went silent altogether: it counts as failing for as long as a path
+    /// through it is left.
+    #[test]
+    fn a_dead_neighbor_is_failing_until_its_paths_are_gone() {
+        let secs = core::time::Duration::from_secs;
+        let mut engine = purge_engine();
+        for n in 0..=60u32 {
+            let now = u64::from(n) * 5;
+            feed(&mut engine, now, &ogm_frame(2, 1, n + 1));
+            feed(&mut engine, now, &keepalive_frame(2, 1));
+        }
+
+        let mut now = 300 + 60;
+        loop {
+            engine.purge_stale(secs(now));
+            if !engine.originator_table.contains_key(&mac(2)) {
+                break;
+            }
+            assert!(engine.keepalive_missed(secs(now), mac(2)), "at {now} s");
+            now += 1;
+            assert!(now < 3600, "its paths never aged out");
+        }
+    }
+
+    /// Keep-alives far slower than the OGMs are slow, not switched off, and
+    /// their cadence must still be learned.
+    #[test]
+    fn keepalives_slower_than_the_ogms_are_still_counted() {
+        let secs = core::time::Duration::from_secs;
+        let mut engine = purge_engine();
+        for now in 0..=3600u32 {
+            feed(&mut engine, now.into(), &ogm_frame(2, 1, now + 1));
+            if now % 30 == 0 {
+                feed(&mut engine, now.into(), &keepalive_frame(2, 1));
+            }
+            engine.purge_stale(secs(now.into()));
+        }
+        assert_eq!(
+            engine
+                .keepalive
+                .get(&mac(2))
+                .map(|k| k.interval_estimate_ms),
+            Some(30_000)
+        );
+        assert!(!engine.keepalive_missed(secs(3600), mac(2)));
     }
 }

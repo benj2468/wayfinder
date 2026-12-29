@@ -32,6 +32,7 @@ class NoLinkError(ValueError):
 
 
 if TYPE_CHECKING:
+    from .acoustic import AcousticChannel
     from .adversary import Adversary, CapturedFrame, Wiretap
     from .channel import (
         Channel,
@@ -50,9 +51,11 @@ if TYPE_CHECKING:
         connectivity_stats,
         outage_windows,
     )
+    from .fading import Faded, Fading
+    from .gateway import Gateway, JoinedMeshes
     from .interactive import Timeline, terrain_scene, track_scene, write_html
     from .link import Link
-    from .live import HostPort, LiveReport, LiveRun, TapPort
+    from .live import HostPort, LiveReport, LiveRun, ManagementPort, TapPort
     from .mobility import (
         EARTH_RADIUS_M,
         EarthOrbit,
@@ -104,6 +107,7 @@ __all__ = [
     "GAP",
     "HELD",
     "VERDICTS",
+    "AcousticChannel",
     "Adversary",
     "Bounds",
     "CapturedFrame",
@@ -113,17 +117,22 @@ __all__ = [
     "Credential",
     "EarthOccluded",
     "EarthOrbit",
+    "Faded",
+    "Fading",
     "FindingReport",
     "FlatGround",
     "FreeSpacePathLoss",
+    "Gateway",
     "GaussianPeak",
     "GreatCircle",
     "Heightmap",
     "HostPort",
     "ImagePanel",
+    "JoinedMeshes",
     "Link",
     "LiveReport",
     "LiveRun",
+    "ManagementPort",
     "Mesh",
     "Mobility",
     "MountainRange",
@@ -169,6 +178,9 @@ __all__ = [
 
 # name -> submodule it lives in.
 _EXPORTS = {
+    "AcousticChannel": "acoustic",
+    "Gateway": "gateway",
+    "JoinedMeshes": "gateway",
     "Channel": "channel",
     "ChannelSample": "channel",
     "EARTH_RADIUS_M": "mobility",
@@ -185,6 +197,8 @@ _EXPORTS = {
     "Outage": "connectivity",
     "connectivity_stats": "connectivity",
     "outage_windows": "connectivity",
+    "Faded": "fading",
+    "Fading": "fading",
     "Timeline": "interactive",
     "terrain_scene": "interactive",
     "track_scene": "interactive",
@@ -196,6 +210,7 @@ _EXPORTS = {
     "Link": "link",
     "LiveReport": "live",
     "LiveRun": "live",
+    "ManagementPort": "live",
     "TapPort": "live",
     "Mobility": "mobility",
     "Orbit": "mobility",

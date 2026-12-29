@@ -1,0 +1,120 @@
+"""Properties of `.github/workflows/ci.yml` that no run of it reports."""
+
+import fnmatch
+import importlib.util
+import re
+import shlex
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text()
+
+_SPEC = importlib.util.spec_from_file_location(
+    "ci_input_hash", ROOT / "scripts/ci-input-hash.py"
+)
+ci_input_hash = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(ci_input_hash)
+
+
+def hashed_paths(step):
+    """The pathspecs `ci-cached.sh <step>` hashes: its `--extra` ones, and the
+    directory of every crate its package reaches."""
+    args = shlex.split(re.search(rf"ci-cached\.sh {step} (.*?) -- ", WORKFLOW)[1])
+    options = list(zip(args[::2], args[1::2], strict=True))
+    named = dict(options)
+    crates, _ = ci_input_hash.crate_closure(
+        ROOT / named.get("--manifest-path", "Cargo.toml"), named["--package"]
+    )
+    extra = [value for name, value in options if name == "--extra"]
+    return extra + [str(crate.relative_to(ROOT)) for crate in crates]
+
+
+# What the step's tests read, by the file that reads it.
+@pytest.mark.parametrize(
+    ("step", "read"),
+    [
+        pytest.param("python", "sim/tests/test_sandbox_presets.py", id="control"),
+        ("python", "www/sim/sandbox/presets"),
+        ("python", "www/sim/data"),
+        ("python", "libs/wayfinder-sandbox/tests/parity"),
+        ("web", "assets/logo"),
+    ],
+)
+def test_a_skippable_step_hashes_what_its_tests_read(step, read):
+    assert (ROOT / read).exists(), "moved: update this list"
+    assert any(
+        read == spec or read.startswith(f"{spec}/") or fnmatch.fnmatch(read, spec)
+        for spec in hashed_paths(step)
+    )
+
+
+def test_deploys_of_two_commits_do_not_share_a_concurrency_group():
+    """GitHub keeps one pending job per group and cancels the others, and
+    deploys do not queue in merge order, so a shared group can drop the newer."""
+    deploy = WORKFLOW.split("\n  deploy:\n", 1)[1]
+    group = re.search(r"concurrency:\n\s+group: (.*)", deploy)[1]
+    older, newer = (
+        group.replace("${{ github.ref }}", "refs/heads/main").replace(
+            "${{ github.sha }}", sha
+        )
+        for sha in ("aaaa", "bbbb")
+    )
+    assert "${{" not in older, "this test does not know that expression"
+    assert older != newer
+
+
+KEYED_BOARDS = [
+    main.parent.parent.name.removeprefix("wayfinder-")
+    for main in sorted(ROOT.glob("bins/wayfinder-*/src/main.rs"))
+    if 'option_env!("WAYFINDER_FIRMWARE_KEY")' in main.read_text()
+]
+
+
+def test_a_board_that_takes_updates_is_measured_with_its_update_path():
+    """Without a key the update path is compiled out, so the budgets would
+    pass an image smaller than the one that takes updates."""
+    assert {"esp32", "nrf52840"} <= set(KEYED_BOARDS), "moved: update this test"
+    justfile = (ROOT / "justfile").read_text()
+    for board in KEYED_BOARDS:
+        recipe = re.search(
+            rf"^stack-budget-{board}:.*(?:\n[ \t]+.*)*", justfile, re.MULTILINE
+        )[0]
+        assert "WAYFINDER_FIRMWARE_KEY=" in recipe, f"just stack-budget-{board}"
+        # CI checks the Xtensa boards through `nix/firmware.nix` instead.
+        step = re.search(rf"ci-cached\.sh {board} .* -- .*stack-budget\.py.*", WORKFLOW)
+        if step:
+            key = re.search(r"WAYFINDER_FIRMWARE_KEY=(\S+) cargo build", step[0])
+            assert key, f"ci.yml's {board} step"
+            assert re.fullmatch("[0-9a-f]{64}", key[1]), "the board ignores this key"
+
+
+def job_needs(job):
+    """The jobs `job` waits for, however its `needs` is written."""
+    body = re.split(
+        r"\n  [\w-]+:\n", WORKFLOW.split(f"\n  {job}:\n", 1)[1], maxsplit=1
+    )[0]
+    needs = re.search(r"^    needs:(.*(?:\n      - .*)*)", body, re.MULTILINE)
+    return set(re.findall(r"[\w-]*\w", needs[1])) if needs else set()
+
+
+def test_the_required_check_sees_every_job_its_jobs_wait_for():
+    """GitHub skips a job when one it needs fails, and `ci-ok` lets a skipped
+    job pass. So a failure it does not list reads as green with nothing run."""
+    required = job_needs("ci-ok")
+    assert {"test-rust", "test-python"} <= required, "the parser found the list"
+    unseen = {
+        need for job in required for need in job_needs(job) if need not in required
+    }
+    assert not unseen
+
+
+def test_ci_runs_every_benchmark_once():
+    """Some fixtures are checked only by the benchmark that uses them, so
+    without this a fixture that stops converging times the drop path."""
+    assert re.search(
+        r"cargo bench -p wayfinder-bench --profile dev -- --test$",
+        WORKFLOW,
+        re.MULTILINE,
+    )

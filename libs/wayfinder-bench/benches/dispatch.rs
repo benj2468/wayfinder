@@ -23,6 +23,7 @@ use criterion::criterion_group;
 use criterion::criterion_main;
 use std::hint::black_box;
 use wayfinder::DEFAULT_BATMAN_ETHER_TYPE;
+use wayfinder::MAX_INTERFACES;
 use wayfinder::auth::DIRECTED_TRAILER_LEN;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder_bench::PAYLOAD_SIZES;
@@ -48,7 +49,7 @@ fn plan(warm: &mut WarmRouter, dst: Mac, buf: &mut [u8], body_len: usize) {
         Egress::Auto,
         body_len,
         buf,
-        n,
+        &[None; MAX_INTERFACES][..n],
     );
     // Read both halves of the answer, so neither the egress resolution nor the
     // length computation can be optimised out.

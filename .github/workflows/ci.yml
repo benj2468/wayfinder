@@ -66,7 +66,7 @@ on:
 # run: a shared never-cancelling group would queue each merge's run behind the
 # whole of the previous one, and GitHub keeps only one pending run per group,
 # so a third merge in that window would silently displace the second's run.
-# What must not overlap is only `deploy`, which has its own job-level group.
+# `deploy` has its own job-level group, for the same reason per commit.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -221,7 +221,9 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   # The backlog (`.beans/`): fails on a link to a bean that does not exist,
-  # e.g. a `blocked_by` left dangling by a deleted or renamed bean. Its own job
+  # e.g. a `blocked_by` left dangling by a deleted or renamed bean, and on a
+  # test still marked failing for a bean that is completed or scrapped
+  # (`scripts/bean-tests.py`, which reads the source and builds nothing). Its own job
   # rather than a step of `lint-nix` so that it runs on every change, the
   # backlog-only ones included, where `lint-nix` is skipped. `beans` comes
   # from nixpkgs's cache, so it builds nothing and pushes nothing.
@@ -236,6 +238,7 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: nix shell --inputs-from . nixpkgs#beans -c beans check
+      - run: python3 scripts/bean-tests.py check
   # The PR title becomes the squash-merge commit, so it is the one that must
   # follow Conventional Commits (commitlint.config.ts), not each commit.
   lint-pr-title:
@@ -412,8 +415,8 @@ jobs:
       # this is what proves `libs/lora-link` and the `lora-phy` glue still
       # compile for a real target.
       - run: scripts/ci-cached.sh wl55jc --package wayfinder-wl55jc --manifest-path bins/wayfinder-wl55jc/Cargo.toml -- sh -c 'cd bins/wayfinder-wl55jc && cargo clippy --locked -- -D warnings'
-      # The ESP32-C6, the one Espressif board CI can build: RISC-V on an
-      # upstream target, where the ESP32/S3 need Espressif's Xtensa fork.
+      # The ESP32-C6, the one Espressif board on an upstream target
+      # (RISC-V). The ESP32/S3 need Espressif's Xtensa fork: `build-xtensa`.
       - run: scripts/ci-cached.sh esp32c6 --package wayfinder-esp32c6 --manifest-path bins/wayfinder-esp32c6/Cargo.toml -- sh -c 'cd bins/wayfinder-esp32c6 && cargo clippy --locked --all-targets -- -D warnings'
       - run: scripts/ci-cached.sh blue --package blue -- cargo clippy --locked -p blue --no-default-features --features hardware,softdevice-log --target "$BARE_METAL_TARGET" -- -D warnings
       - run: sccache --show-stats
@@ -479,7 +482,9 @@ jobs:
           done
       # The nRF boards' 18% share is argued in the `justfile` next to
       # `stack-budget-nrf52840`; keep the two in step.
-      - run: scripts/ci-cached.sh nrf52840 --keep target/footprint/nrf52840.json --package wayfinder-nrf52840 --manifest-path bins/wayfinder-nrf52840/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --board nrf52840 --out ../../target/footprint/nrf52840.json'
+      # The DK's key is a dummy (`dummy_firmware_key` there), not a secret:
+      # without one the image has no update path, and would measure too small.
+      - run: scripts/ci-cached.sh nrf52840 --keep target/footprint/nrf52840.json --package wayfinder-nrf52840 --manifest-path bins/wayfinder-nrf52840/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840 && WAYFINDER_FIRMWARE_KEY=abababababababababababababababababababababababababababababababab cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840 --board nrf52840 --out ../../target/footprint/nrf52840.json'
       - run: scripts/ci-cached.sh nrf52840-dongle --keep target/footprint/nrf52840-dongle.json --package wayfinder-nrf52840-dongle --manifest-path bins/wayfinder-nrf52840-dongle/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-nrf52840-dongle && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --memory-x memory.x --chip nrf52840 --task-poll-pct 18 && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-nrf52840-dongle --board nrf52840-dongle --out ../../target/footprint/nrf52840-dongle.json'
       - run: scripts/ci-cached.sh stm32f411 --keep target/footprint/stm32f411.json --package wayfinder-stm32f411 --manifest-path bins/wayfinder-stm32f411/Cargo.toml --extra scripts/stack-budget.py --extra scripts/footprint.py -- sh -c 'cd bins/wayfinder-stm32f411 && cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re && python3 ../../scripts/footprint.py measure target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --board stm32f411 --out ../../target/footprint/stm32f411.json'
       # `--task-poll-pct 12`: see the `stack-budget-wl55jc` justfile recipe.
@@ -499,6 +504,55 @@ jobs:
           name: footprint
           path: target/footprint.json
           retention-days: 90
+  # The two Xtensa boards (the ESP32 and the S3), which `build-embedded` and
+  # `build-stack-budget` cannot build: their compiler is Espressif's rustc
+  # fork, not in the rust-ci image. Nix has it (`nix/esp-toolchain`), and the
+  # toolchain comes from the R2 cache, so this lints and stack-checks each
+  # board in one derivation (`xtensaCheck` in nix/firmware.nix).
+  #
+  # Each board has a runner of its own, so this finishes before the pipeline's
+  # longest jobs. `ci-cached.sh` skips a board whose inputs are unchanged, and
+  # then the toolchain is not downloaded either. It runs on the runner itself,
+  # whose image ships the `cargo` that `ci-input-hash.py` reads manifests with.
+  build-xtensa:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [esp32, esp32s3]
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    env:
+      CI_JOB_NAME: build-xtensa
+      # sccache lives in the rust-ci image, not on the runner.
+      RUSTC_WRAPPER: ""
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ matrix.board }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ci-passed-${{ github.job }}-${{ matrix.board }}-
+      - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/nix
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          public-key: ${{ vars.NIX_CACHE_PUBLIC_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: >-
+          scripts/ci-cached.sh ${{ matrix.board }} --package wayfinder-${{ matrix.board }} --manifest-path bins/wayfinder-${{ matrix.board }}/Cargo.toml --extra flake.nix --extra flake.lock --extra nix/default.nix --extra nix/firmware.nix --extra nix/esp-toolchain --extra scripts/stack-budget.py -- nix build --no-link --print-build-logs .#firmware-check-${{ matrix.board }}
+      - uses: actions/cache/save@v4
+        with:
+          path: .ci-passed
+          key: ci-passed-${{ github.job }}-${{ matrix.board }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: ./.github/actions/nix-cache-push
+        if: always()
+        with:
+          cache-url: ${{ vars.NIX_CACHE_URL }}
+          signing-key: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+          aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   # The footprint gate, on the report `build-stack-budget` measured from the
   # images it linked: flash, statics and heap per board, held to
   # `scripts/footprint-budget.toml`. Like the stack gate and unlike a
@@ -580,7 +634,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: >-
-          scripts/ci-cached.sh web --package wayfinder-web -- sh -c 'cargo leptos build && cargo clippy -p wayfinder-web --features mock-node --all-targets -- -D warnings && cargo nextest run -p wayfinder-web --features mock-node'
+          scripts/ci-cached.sh web --package wayfinder-web --extra assets/logo -- sh -c 'cargo leptos build && cargo clippy -p wayfinder-web --features mock-node --all-targets -- -D warnings && cargo nextest run -p wayfinder-web --features mock-node'
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
         with:
@@ -682,6 +736,11 @@ jobs:
   # deterministic, so it means the same on a busy runner as on a laptop. And
   # `--profile dev` rather than the bench profile's release build, because the
   # count is the code's semantics, not its optimisation.
+  #
+  # It also runs each criterion benchmark once, untimed (`just bench-smoke`,
+  # in a debug build). That fails when a fixture no longer converges, which
+  # would leave a benchmark timing the drop path. Here because the two steps
+  # share a build.
   test-alloc-gate:
     needs: image
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -707,6 +766,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: scripts/ci-cached.sh alloc --package wayfinder-bench -- cargo bench -p wayfinder-bench --features alloc-gate --bench alloc --profile dev
+      - run: scripts/ci-cached.sh bench-smoke --package wayfinder-bench -- cargo bench -p wayfinder-bench --profile dev -- --test
       - run: sccache --show-stats
       - uses: actions/cache/save@v4
         with:
@@ -750,7 +810,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: >-
-          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra pyproject.toml --extra uv.lock -- sh -c 'uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
+          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock -- sh -c 'uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -763,7 +823,7 @@ jobs:
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
   # Everything the NixOS tests need except running them, built once. Each
   # test's `.driver` holds its machines' full system closures — the wayfinder
-  # packages included — so building all four drivers here, in one job, builds
+  # packages included — so building all the drivers here, in one job, builds
   # every package they share exactly once and pushes it to the R2 cache. The
   # test jobs below then substitute their driver instead of each compiling the
   # same workspace in parallel (about 30 minutes each, before this job).
@@ -781,7 +841,7 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: >-
-          nix build --print-build-logs --no-link .#wayfinder-simple.driver .#wayfinder-ethernet-egress.driver .#wayfinder-ca-provider.driver .#wayfinder-vpn-data-plane.driver
+          nix build --print-build-logs --no-link .#wayfinder-simple.driver .#wayfinder-ethernet-egress.driver .#wayfinder-ca-provider.driver .#wayfinder-vpn-data-plane.driver .#wayfinder-mesh-router.driver
       # Not `if: always()` as elsewhere: the tests only start once this job
       # passes, so its push is what they substitute from.
       - uses: ./.github/actions/nix-cache-push
@@ -812,7 +872,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [simple, ethernet-egress, ca-provider, vpn-data-plane]
+        test: [simple, ethernet-egress, ca-provider, vpn-data-plane, mesh-router]
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/nix
@@ -871,10 +931,14 @@ jobs:
   # `lint-pr-title` off a PR, and every build and test on a backlog-only run
   # (`changes`). So on such a run on `main` it says only that the backlog
   # checks passed; a red run of the code before it stays red.
+  #
+  # A job is skipped too when one it needs fails, so whatever a job here needs
+  # is listed here as well (`scripts/tests/test_ci_workflow.py`).
   ci-ok:
     if: always()
     needs:
       - changes
+      - image
       - lint-nix
       - lint-beans
       - lint-pr-title
@@ -883,6 +947,7 @@ jobs:
       - build-static
       - build-embedded
       - build-stack-budget
+      - build-xtensa
       - footprint
       - build-web
       - build-sandbox-wasm
@@ -926,8 +991,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # Per commit: GitHub keeps one pending job per group and cancels the rest,
+    # and deploys start in the order their tests finish, not in merge order, so
+    # a group two commits shared could drop the newer one's images.
     concurrency:
-      group: deploy-${{ github.ref }}
+      group: deploy-${{ github.ref }}-${{ github.sha }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
@@ -960,26 +1028,18 @@ jobs:
       - run: |
           registry=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
           short_sha=$(git rev-parse --short HEAD)
-          EXTRA_TAG=""
           if [ "${{ github.ref_type }}" = tag ]; then
             IMAGE_TAG="${{ github.ref_name }}"
           else
             IMAGE_TAG="dev-$short_sha"
-            if [ "${{ github.ref }}" = "refs/heads/main" ]; then
-              EXTRA_TAG="nightly"
-            fi
           fi
           if [ -z "$IMAGE_TAG" ]; then
             echo "refusing to build an unlabelled image: IMAGE_TAG is empty" >&2
             exit 1
           fi
-          for app in tap tui ctl ctl-vpn web tap-static tui-static ctl-static; do
+          apps="tap tui ctl ctl-vpn web tap-static tui-static ctl-static"
+          for app in $apps; do
             image="$registry/wayfinder-$app:$IMAGE_TAG"
-            extra_tag_arg=""
-            if [ -n "$EXTRA_TAG" ]; then
-              extra_tag_arg="--tag $registry/wayfinder-$app:$EXTRA_TAG"
-            fi
-            # shellcheck disable=SC2086 # $extra_tag_arg is zero or two words
             docker buildx build \
               --platform linux/amd64,linux/arm64 \
               -f containers/Dockerfile \
@@ -988,9 +1048,28 @@ jobs:
               --build-arg "WAYFINDER_BUILD_VERSION=$IMAGE_TAG" \
               --build-arg "WAYFINDER_BUILD_COMMIT=$short_sha" \
               -t "$image" \
-              $extra_tag_arg \
               --push \
               .
+          done
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            exit 0
+          fi
+          # `nightly` moves only forward. A newer commit's deploy can finish
+          # first, and then this one leaves the tag alone. Asked of the images
+          # rather than of `main`'s head, because a commit that only edits the
+          # backlog deploys nothing, and would leave the tag behind. `ctl-static`
+          # because it is the last one pushed: with it, a deploy has them all.
+          git fetch --quiet --unshallow origin main
+          for newer in $(git rev-list --abbrev-commit --abbrev="${#short_sha}" "$GITHUB_SHA..FETCH_HEAD"); do
+            if docker buildx imagetools inspect "$registry/wayfinder-ctl-static:dev-$newer" > /dev/null 2>&1; then
+              echo "dev-$newer is already published; leaving nightly to it"
+              exit 0
+            fi
+          done
+          for app in $apps; do
+            docker buildx imagetools create \
+              --tag "$registry/wayfinder-$app:nightly" \
+              "$registry/wayfinder-$app:$IMAGE_TAG"
           done
       - if: always()
         run: rm -f "$SCCACHE_SECRET_FILE"

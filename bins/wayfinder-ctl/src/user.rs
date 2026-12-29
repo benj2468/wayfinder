@@ -110,7 +110,7 @@ pub enum UserCommand {
         /// The prompt reads `/dev/tty`, not stdin, so a script that pipes a
         /// password does not supply one — it blocks on whatever terminal the
         /// process inherited. This is the flag for a caller that has no
-        /// terminal at all (`scripts/topology.py`, an installer, a
+        /// terminal at all (an installer, a
         /// configuration-management run), and the reason the password is not
         /// simply an argument: argv is readable by every process on the host.
         #[arg(long)]

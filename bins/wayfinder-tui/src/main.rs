@@ -260,6 +260,7 @@ fn handle_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('p') => app.toggle_link_feature(app::LinkFeatureGate::RxOgm),
         KeyCode::Char('t') => app.toggle_link_feature(app::LinkFeatureGate::TxData),
         KeyCode::Char('u') => app.toggle_link_feature(app::LinkFeatureGate::RxData),
+        KeyCode::Char('m') => app.toggle_link_feature(app::LinkFeatureGate::TrackData),
         // 'r' just forces the next loop iteration; the timer drives refreshes,
         // but pressing it makes the intent explicit and wakes the select.
         KeyCode::Char('r') => {}
@@ -427,6 +428,7 @@ async fn act_link_feature(client: &mut Option<Client>, target: &ConnectTarget, a
         app::LinkFeatureGate::RxOgm => features.rx_ogm = Some(toggle.new_value),
         app::LinkFeatureGate::TxData => features.tx_data = Some(toggle.new_value),
         app::LinkFeatureGate::RxData => features.rx_data = Some(toggle.new_value),
+        app::LinkFeatureGate::TrackData => features.track_data = Some(toggle.new_value),
     }
 
     let result = {
@@ -564,6 +566,9 @@ async fn fetch(conn: &mut Client, app: &mut App) -> anyhow::Result<()> {
     app.snapshot.routing = conn.routing_table().await?;
     app.snapshot.link_quality = conn.link_quality_table().await?;
     app.snapshot.link_features = conn.link_features_table().await?;
+    // Not `?`: a node older than this request refuses it, and the rest of the
+    // dashboard still works against that node.
+    app.snapshot.delivery = conn.delivery_status().await.unwrap_or_default();
     app.snapshot.keepalive = conn.keepalive_table().await?;
     app.snapshot.ogm_schedule = conn.ogm_schedule().await?;
     app.snapshot.throughput = conn.throughput().await?;

@@ -8,6 +8,7 @@ use ratatui::widgets::TableState;
 use serde::Deserialize;
 use serde::Serialize;
 use wayfinder_protos::wayfinder::v1alpha::Alarms;
+use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::GetSecurityStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::KeepAliveTable;
 use wayfinder_protos::wayfinder::v1alpha::LinkFeaturesTable;
@@ -116,6 +117,8 @@ pub enum LinkFeatureGate {
     TxData,
     /// Accept inbound data-plane traffic on the link.
     RxData,
+    /// Track whether the traffic this node sends on the link arrives.
+    TrackData,
 }
 
 /// A single participation-gate flip queued by a keypress on the Links tab,
@@ -195,6 +198,9 @@ pub struct Snapshot {
     pub link_quality: LinkQualityTable,
     /// Per-interface participation-feature state; empty until first fetch.
     pub link_features: LinkFeaturesTable,
+    /// How much of the node's tracked traffic arrived. Empty until first fetch,
+    /// and on a node too old to say.
+    pub delivery: DeliveryStatus,
     /// Per-neighbor keep-alive heartbeat liveness table; empty until first
     /// fetch.
     pub keepalive: KeepAliveTable,
@@ -242,6 +248,8 @@ pub enum LogEntry {
     Record(LogRecord),
     /// This many records were dropped at this point in the stream.
     Gap(u64),
+    /// The node restarted here, and its record numbers started over.
+    Restart,
 }
 
 /// The Logs tab's state: accumulated scrollback, where to resume polling, the
@@ -252,6 +260,9 @@ pub struct LogView {
     pub entries: VecDeque<LogEntry>,
     /// The `since_seq` for the next poll — the node's own resume point.
     pub next_seq: u64,
+    /// The boot that `next_seq` is a position in, as the node numbers its
+    /// boots. `None` from a node that does not.
+    pub boot_id: Option<u32>,
     /// Whether at least one batch has been ingested. Gates the dropped-record
     /// marker: the priming poll's `dropped` counts history that predates this
     /// session, which is not a gap the operator experienced.
@@ -477,8 +488,21 @@ impl App {
     /// [`LogEntry::Gap`] at the position it occurred. While the view is detached
     /// from the tail the scroll offset grows by however many lines were added,
     /// so the records the operator is reading stay exactly where they are.
-    pub fn ingest_logs(&mut self, batch: LogRecords) {
+    ///
+    /// The first batch from a restarted node answers a position in the boot
+    /// before it, so it is replaced by a [`LogEntry::Restart`] and the next
+    /// poll reads the new boot from its start.
+    pub fn ingest_logs(&mut self, mut batch: LogRecords) {
         let mut added = 0usize;
+
+        if self.logs.primed && batch.boot_id != self.logs.boot_id {
+            self.logs.entries.push_back(LogEntry::Restart);
+            added += 1;
+            batch.records.clear();
+            batch.dropped = 0;
+            batch.next_seq = 0;
+        }
+        self.logs.boot_id = batch.boot_id;
 
         // Suppressed on the priming poll: a first request asks from seq 0, so
         // everything a long-running node already evicted is reported as dropped,
@@ -777,6 +801,7 @@ impl App {
             LinkFeatureGate::RxOgm => entry.rx_ogm,
             LinkFeatureGate::TxData => entry.tx_data,
             LinkFeatureGate::RxData => entry.rx_data,
+            LinkFeatureGate::TrackData => entry.track_data,
         };
         self.pending_link_feature_toggle = Some(LinkFeatureToggle {
             iface_idx: entry.iface_idx,
@@ -890,6 +915,7 @@ mod log_tests {
             next_seq,
             dropped,
             filter: "info".into(),
+            boot_id: None,
         }
     }
 
@@ -936,12 +962,35 @@ mod log_tests {
             .iter()
             .filter_map(|e| match e {
                 LogEntry::Gap(n) => Some(*n),
-                LogEntry::Record(_) => None,
+                LogEntry::Record(_) | LogEntry::Restart => None,
             })
             .collect();
         assert_eq!(gaps, vec![38]);
         // The marker sits between the batches, not at either end.
         assert!(matches!(app.logs.entries[2], LogEntry::Gap(38)));
+    }
+
+    /// A restarted node numbers its records from 0 again. One that is already
+    /// past the old position answers with records from the middle of its new
+    /// boot, so that batch is put aside and the next poll starts over: the
+    /// first records are the ones that say why it restarted (wf-g8d8).
+    #[test]
+    fn a_restarted_node_is_read_from_its_first_record() {
+        let boot = |id, seqs, dropped| LogRecords {
+            boot_id: Some(id),
+            ..batch(seqs, dropped)
+        };
+        let mut app = App::new("addr".into(), 1000);
+        app.ingest_logs(boot(1, 0..3, 0));
+
+        app.ingest_logs(boot(2, 3..90, 0));
+        assert_eq!(app.logs.next_seq, 0, "the next poll starts over");
+        assert_eq!(app.logs.entries.len(), 4);
+        assert!(matches!(app.logs.entries[3], LogEntry::Restart));
+
+        app.ingest_logs(boot(2, 0..90, 0));
+        assert_eq!(app.logs.next_seq, 90);
+        assert_eq!(app.logs.entries.len(), 94, "each record is shown once");
     }
 
     /// An empty poll is the steady state once a node goes quiet; it must not
@@ -955,6 +1004,7 @@ mod log_tests {
             next_seq: 2,
             dropped: 0,
             filter: "info".into(),
+            boot_id: None,
         });
         assert_eq!(app.logs.entries.len(), 2);
         assert_eq!(app.logs.next_seq, 2);
@@ -1313,6 +1363,7 @@ mod tests {
             rx_ogm: true,
             tx_data: true,
             rx_data: true,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }]);
@@ -1332,6 +1383,7 @@ mod tests {
             rx_ogm: true,
             tx_data: true,
             rx_data: true,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }]);
@@ -1349,6 +1401,7 @@ mod tests {
             rx_ogm: false,
             tx_data: true,
             rx_data: false,
+            track_data: false,
             tx_keepalive_interval_ms: None,
             iface_name: String::new(),
         }]);

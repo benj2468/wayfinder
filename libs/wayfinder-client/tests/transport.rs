@@ -130,6 +130,9 @@ impl RouterReads for Mock {
             tx_bps: 800.0,
             tx_fps: 6.0,
             iface_name: "lora0".into(),
+            tx_busy_drops: 3,
+            tx_failed_drops: 1,
+            tx_drop_ratio: 0.125,
         }]
     }
 
@@ -176,11 +179,15 @@ impl RouterReads for Mock {
             cert_reply_rate: 0.75,
             untaggable_drop_rate: 0.0,
             seqno_resyncs: 0,
+            staging_drops: 0,
+            revocation_mismatch_neighbors: 0,
+            revocation_repairs: 0,
             ogm_refloods_suppressed: 0,
             ogm_echoes_dropped: 0,
             ogm_tails_malformed: 0,
             broadcast_dedup_evictions: 0,
             broadcast_seqno_refusals: 0,
+            unverified_neighbor_count: 0,
             proofs_swept: 0,
             unjudged_cert_admissions: 0,
         }
@@ -247,6 +254,7 @@ impl RouterReads for Mock {
             next_seq: snapshot.next_seq,
             dropped: snapshot.dropped,
             filter: wayfinder_log::current_spec().as_str().into(),
+            boot_id: snapshot.boot_id,
         }
     }
 }
@@ -970,4 +978,35 @@ async fn firmware_requests_against_a_host_are_unsupported() {
         .downcast_ref::<ServerError>()
         .expect("a refusal, not a transport failure");
     assert_eq!(refusal.message, FIRMWARE_UNSUPPORTED);
+}
+
+/// A peer that accepts the connection and never says anything must fail the
+/// connect, as [`request_against_a_node_that_never_answers_fails_rather_than_hanging`]
+/// has it for a request. The kernel accepts into the backlog, so nothing here
+/// has to. The clock is paused, so the minute costs nothing.
+#[tokio::test(start_paused = true)]
+async fn connecting_to_a_node_that_never_answers_fails_rather_than_hanging() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let identity = wayfinder_client::Identity {
+        seed: [9u8; 32],
+        cert: Vec::new(),
+    };
+    let node_key = wayfinder_auth::Keypair::from_seed(&[9u8; 32]).ed_pubkey();
+    let node_addr = addr.into();
+    let connected = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        Client::connect_tls(&node_addr, &node_key, &identity),
+    )
+    .await
+    .expect("connect_tls is still waiting after a minute");
+    assert!(connected.is_err());
+
+    let probed = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        wayfinder_client::probe_node_key(&node_addr),
+    )
+    .await
+    .expect("probe_node_key is still waiting after a minute");
+    assert!(probed.is_err());
 }

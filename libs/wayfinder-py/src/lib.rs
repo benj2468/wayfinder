@@ -1,10 +1,7 @@
 //! PyO3 bindings over wayfinder's tick-based mesh routing driver
 //! (`wayfinder_tick_driver`), for driving simulated wayfinder nodes from
 //! Python — e.g. a game-engine or physics-based radio-propagation
-//! simulation. Distinct from, and complementary to, `sim/`'s docker-compose
-//! multi-container simulator: that drives real `wayfinder-tap` binaries over
-//! virtual networks; this drives the routing core in-process, with no
-//! containers or sockets at all.
+//! simulation. It drives the routing core in-process, not `wayfinder-tap`.
 #![allow(clippy::clone_on_copy)]
 
 use pyo3::prelude::*;
@@ -13,6 +10,7 @@ use pyo3::wrap_pyfunction;
 mod auth;
 mod driver;
 mod errors;
+mod management;
 mod state;
 mod tracing_init;
 mod types;
@@ -25,6 +23,7 @@ pub use auth::PyTrustAnchor;
 pub use driver::PyDriver;
 pub use errors::MalformedFrameError;
 pub use errors::WayfinderError;
+pub use management::PyManagementServer;
 pub use state::PyLinkQualityRecord;
 pub use state::PyNeighborStats;
 pub use state::PyOriginatorRecord;
@@ -45,6 +44,7 @@ fn wayfinder_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyOriginatorRecord>()?;
     m.add_class::<PyLinkQualityRecord>()?;
     m.add_class::<PyDriver>()?;
+    m.add_class::<PyManagementServer>()?;
     m.add_class::<PyKeypair>()?;
     m.add_class::<PyTrustAnchor>()?;
     m.add_class::<PyMembershipCert>()?;

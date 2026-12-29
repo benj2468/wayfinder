@@ -1,14 +1,14 @@
 ---
 # wf-0ovf
 title: 'feat(firmware): draw a per-boot nonce session on every board and seed the router (design 51 §4.4)'
-status: todo
+status: completed
 type: task
 priority: high
 tags:
     - area::auth
     - area::firmware
 created_at: 2026-12-21T05:29:16Z
-updated_at: 2026-12-21T05:29:16Z
+updated_at: 2026-12-24T03:45:00Z
 blocking:
     - wf-qnp6
 ---
@@ -23,3 +23,20 @@ Per design 51 §4.4's table:
 - STM32F411: no RNG and no credential, no change.
 
 Every board then reports nonce_session_seeded() == true, which is what the fail-closed bean waits for.
+
+## Progress
+
+- `Driver::seed_session` and the STM32WL55 relay's per-boot draw are done
+  (`agent/security/wl55-nonce-session`). Left: the nRF52840 DK and dongle
+  (`libs/wayfinder-nrf`) and the three ESP boards (`libs/wayfinder-esp`),
+  which were held back because #454 and #455 edit the same files.
+
+## Summary of Changes
+
+The nRF52840 DK and dongle and the ESP32, ESP32-S3 and ESP32-C6 now draw 32
+bytes from their random source on every boot and seed the router before the
+stored credential is restored. The session travels inside each `Identity`
+(`take_session`), so no bring-up signature changed and this did not have to
+wait for #454 and #455. Every board that can hold a credential now seeds; the
+STM32F411 has no random source and no credential, and is unchanged. Not run on
+a board.

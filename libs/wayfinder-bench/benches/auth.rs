@@ -41,6 +41,7 @@ use wayfinder::interfaces::frame::Mac;
 use wayfinder_auth::Authority;
 use wayfinder_auth::Clocked;
 use wayfinder_auth::Keypair;
+use wayfinder_auth::SessionEntropy;
 use wayfinder_bench::PAYLOAD_SIZES;
 use wayfinder_bench::ogm_payload;
 
@@ -73,6 +74,9 @@ fn pair() -> Pair {
         let cert = authority.issue_cert(id, kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000_000);
         let mut auth = OgmAuth::new(kp, cert, authority.trust_anchor());
         auth.set_time(core::time::Duration::from_secs(1_000), Clocked::At(1_000));
+        // Without a session `verify_directed` keeps no delivery row and would
+        // measure less than a node does.
+        auth.seed_session(SessionEntropy::from_random_bytes([seed; 32]));
         (auth, id)
     };
     let (mut a, a_mac) = member(2);

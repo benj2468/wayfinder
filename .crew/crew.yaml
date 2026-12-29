@@ -9,7 +9,9 @@ project: wayfinder
 repos: [benj2468/wayfinder]
 humans: [benj2468]
 # Everything the loop and the agents do on GitHub is done as the App.
-github: {app: crew-benj2468}
+github:
+  app: crew-benj2468
+  approver: crew-benj2468-approver
 agentLogins: ["crew-benj2468[bot]"]
 branchPrefix: "agent/{role}/"
 labels:
@@ -27,11 +29,15 @@ env:
   minFreeGb: 6
   # The agents' permission deny list, layered over .claude/settings.json.
   settings: scripts/agents/settings.json
-  # Incremental caches only grow (17 GB in two days once); losing them costs
-  # one slower build. Board workspaces keep their own target/.
+  # Build caches only grow, and most of it is not incremental state: the shared
+  # target/debug reached 31 GB in three days, 26 GB of it in debug/build,
+  # and filled the disk. Losing it costs one full debug build. Board
+  # workspaces keep their own target/, less its incremental caches. The
+  # wayfinder-py and fuzz workspaces under libs/ lose theirs whole: they held
+  # ~12 GB across the roles when the disk next filled up.
   prune:
     belowGb: 15
-    dirs: ["target/*/incremental", "bins/*/target/*/*/incremental"]
+    dirs: ["target/debug", "target/*/incremental", "bins/*/target/*/*/incremental", "libs/*/target", "libs/*/fuzz/target"]
   # One target/ for every role's worktree (a symlink to the state dir's
   # shared/target): dependencies compile and sit on disk once, not once per
   # role (~31 GB for five worktrees). Safe because runs hold one lock. Only the
@@ -49,8 +55,8 @@ prompts:
 #
 # beanTags: the backlog tags whose beans a role owns, for the owner filter on
 # the dashboard's backlog board (a bean tagged agent::<role> is that role's
-# without being listed). area::driver, area::ui, area::infra and type::test-ci
-# are no role's lane, so their beans show as unowned.
+# without being listed). area::driver and area::ui are no role's lane, so their
+# beans show as unowned.
 roles:
   ml:
     kind: author
@@ -95,7 +101,7 @@ roles:
     model: opus
     budgetUsd: 15
     lane: >-
-      The hardware-in-the-loop rack (design 43): the harness (libs/wayfinder-hil, example.hil.toml), the rig (nix/machines/hil-rig, scripts/hil-rig-secrets.sh), and Cargo.lock when a dependency change needs it. Owns the design of the hil.yml workflow, not its file: .github/ is Ben's. Not the firmware it flashes, the board binaries or the radio drivers (firmware's), the management API and the wire, or flake.nix, nix/default.nix, the justfile and ci.yml. May propose design docs (docs/design/NN-*.md).
+      The hardware-in-the-loop rack (design 43): the harness (libs/wayfinder-hil, example.hil.toml), the rig (nix/machines/hil-rig, scripts/hil-rig-secrets.sh), and Cargo.lock when a dependency change needs it. Not the firmware it flashes, the board binaries or the radio drivers (firmware's), the management API and the wire, or flake.nix, nix/default.nix, the justfile and ci.yml (infra's). May propose design docs (docs/design/NN-*.md).
   footprint:
     kind: author
     title: footprint-engineer
@@ -114,6 +120,22 @@ roles:
     lane: >-
       The public site at wayfndr.dev: www/ except www/sim/ (index.html, styles.css, mesh.js, og.html and og.png, robots.txt, sitemap.xml), and www/_headers, the CSP for every page, where a change that loosens a directive or that the lab relies on needs the ml-engineer's peer review. Owns what the page claims, and keeps it true to what ships on main. Not www/sim/ (the lab and sandbox, the ml-engineer's), assets/logo/, scripts/build-site.sh, .github/, infra/ or bins/wayfinder-web. May propose design docs (docs/design/NN-*.md).
     beanTags: ["area::www"]
+  infra:
+    kind: author
+    title: infra-engineer
+    prompt: scripts/agents/infra-engineer.md
+    model: opus
+    budgetUsd: 15
+    # The shared deny list, less the three directories only this role may edit.
+    settings: scripts/agents/settings-infra.json
+    # Its sessions alone get a token that can push .github/workflows/.
+    workflows: true
+    # Every PR of its waits for Ben, whatever it touches, and the approver App
+    # never approves one.
+    humanApproval: true
+    lane: >-
+      What every other role stands on: the Nix build and devShell (flake.nix, flake.lock, nix/ except nix/machines/hil-rig, which is hil's), the justfile, the root build profiles, nextest and pre-commit config, containers/ and the docker-compose files, infra/, scripts/ (except stack-budget.py, which is firmware's, and hil-run.sh and hil-rig-secrets.sh, which are hil's), libs/wayfinder-bench's build and gates, libs/beans-rs, and Cargo.lock when a dependency change needs it. Also CI (.github/) and how this repo runs its agent team (.crew/, scripts/agents/), which no other role may edit. A change to crew itself (benj2468/crew) is a bean for Ben to carry there. Not the numbers in scripts/footprint-budget.toml (Ben's), www/, or product code. Deploys nothing. May propose design docs (docs/design/NN-*.md).
+    beanTags: ["area::infra", "type::test-ci"]
   principal:
     kind: reviewer
     title: principal-engineer
@@ -128,6 +150,11 @@ gates:
       - "libs/wayfinder-tls-mgmt/**"
       - "libs/wayfinder-protos/**"
       - "libs/wayfinder/src/auth/**"
+  # What CI and the deploys execute with secrets in scope (CODEOWNERS' second
+  # list; keep the two in step), and the rules the agents run under.
+  - name: runs-with-secrets
+    paths: [".github/**", ".crew/**", "scripts/**", "justfile", "flake.nix", "flake.lock", "nix/**", "containers/**", "infra/**"]
+    note: "Merged, this code runs in jobs that hold credentials. Look for a secret printed, moved or made readable by more jobs, an unpinned download, a check made easier to pass, and a limit on an agent loosened without Ben having asked."
 limits: {wipPerRole: 3, roundsPerCycle: 3, restartsPerCycle: 1, runTimeout: 90m}
 schedule:
   # Hardware freeze, 2026-12-19 to 2027-01-02: Ben has no boards, so the
@@ -143,5 +170,8 @@ schedule:
   # still starts it at once when Ben comments or a peer review is asked of it.
   marketing: "30 */2 * * *"
   routing: "40 * * * *"
+  # Odd hours: most runs are a full Nix or cargo build on a small box, and
+  # footprint has :10 on the even ones.
+  infra: "10 1-23/2 * * *"
   poke: "*/3 * * * *"
   sweep: "30 23 * * *"

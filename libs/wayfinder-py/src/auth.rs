@@ -58,6 +58,11 @@ impl PyKeypair {
         Keypair::from_seed(&self.seed)
     }
 
+    /// The seed itself, for a management server that proves this identity.
+    pub(crate) fn seed_bytes(&self) -> [u8; 32] {
+        self.seed
+    }
+
     fn from_seed_bytes(seed: [u8; 32]) -> Self {
         Self {
             seed,

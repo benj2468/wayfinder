@@ -20,6 +20,10 @@ workspace = true
 wayfinder-tick-driver = { path = "../wayfinder-tick-driver" }
 wayfinder.workspace = true
 interfaces.workspace = true
+# Each node gets its own alarm board, as in `wayfinder-py`.
+wayfinder-alarm.workspace = true
+# `std` for the certificate authority that enrols a signed run's nodes.
+wayfinder-auth = { workspace = true, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
 # Pure-Rust float maths (log10, exp, ln, cos). The platform's own `f64::ln` and
@@ -34,3 +38,7 @@ libm = "0.2"
 # `wasm-bindgen-cli_0_2_126` refuses a module built against any other version.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "=0.2.126"
+# `wayfinder-auth`'s `std` feature links it, and it refuses to compile for this
+# target without a source. Nothing calls it: a run's keys all come from its
+# secret.
+getrandom = { version = "0.2", features = ["js"] }

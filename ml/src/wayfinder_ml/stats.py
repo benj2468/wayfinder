@@ -79,7 +79,7 @@ class Summary:
     """Labelled rows where the baseline's pick costs strictly more than
     the oracle's — the rows with something to learn from."""
     mean_regret: float
-    """Mean cost (`-ln p`, schema version 3) given up by the baseline across
+    """Mean cost (`-ln p`) given up by the baseline across
     labelled rows with finite costs on both picks, zeros included: a mean of
     `r` means the baseline's picks deliver about `exp(-r)` of the oracle's.
     The dataset's available headroom."""

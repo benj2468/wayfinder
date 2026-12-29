@@ -4,7 +4,7 @@
 # is what makes it the natural place to also coordinate the tunnel two
 # Starlink-connected nodes reach each other over. This module is the tunnel
 # half of that box; `wayfinder.nix` is the mesh half, and the two are joined by
-# one thing: `services.wayfinder.config.provider.headscale` pointing at the
+# one thing: a node's `config.provider.headscale` pointing at the
 # API this starts.
 #
 # Three properties this module exists to hold, all of which fail silently if
@@ -78,8 +78,13 @@ let
   # old port. Split on the last colon so a bracketed IPv6 bind address
   # (`[::]:7700`) yields the port too.
   wayfinderMgmtPort = lib.last (
-    lib.splitString ":" (config.services.wayfinder.config.server.addr or "0.0.0.0:7700")
+    lib.splitString ":" (
+      config.services.wayfinder.nodes.${cfg.node}.config.server.addr or "0.0.0.0:7700"
+    )
   );
+
+  # The unit of the node beside this Headscale, when one runs here.
+  nodeUnit = lib.optional config.services.wayfinder.enable "${cfg.node}.service";
 in
 {
   options.services.wayfinder-headscale = {
@@ -176,7 +181,7 @@ in
 
         Both what an enrolling node is handed as `--login-server` and what the
         node beside it should use as
-        `services.wayfinder.config.provider.headscale.api_url` — under TLS
+        `config.provider.headscale.api_url` — under TLS
         those must be the same string, because the certificate names the host
         and `127.0.0.1` is not on it. The hosts entry below is what keeps that
         request on the loopback it looks like it leaves.
@@ -202,6 +207,24 @@ in
         Address ranges Headscale allocates tunnel addresses from. A node's mesh
         UDP link then binds one of these instead of a LAN address — which is
         the whole mechanism, and needs no wayfinder config change to work.
+      '';
+    };
+
+    node = lib.mkOption {
+      type = lib.types.str;
+      default =
+        let
+          names = lib.attrNames config.services.wayfinder.nodes;
+        in
+        if lib.length names == 1 then
+          lib.head names
+        else
+          throw "services.wayfinder-headscale.node must name the node that uses this Headscale, because this machine does not have exactly one";
+      defaultText = lib.literalMD "the machine's node, when it has exactly one";
+      description = ''
+        Which of `services.wayfinder.nodes` coordinates the tunnel through this
+        Headscale: the one with `config.provider.headscale`. It waits for the
+        API key, restarts when the key changes, and is the node `selfJoin` asks.
       '';
     };
 
@@ -289,8 +312,12 @@ in
 
       identityFile = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
-        default = config.services.wayfinder.config.auth.seed_path or null;
-        defaultText = lib.literalMD "`services.wayfinder.config.auth.seed_path`";
+        # The node sees its own directory at /var/lib/wayfinder; this unit does not.
+        default = lib.mapNullable (lib.replaceStrings
+          [ "/var/lib/wayfinder/" ]
+          [ "/var/lib/${cfg.node}/" ]
+        ) (config.services.wayfinder.nodes.${cfg.node}.config.auth.seed_path or null);
+        defaultText = lib.literalMD "`config.auth.seed_path` of `node`, as a path on the machine";
         description = ''
           This node's Ed25519 identity seed — the credential the self-join
           presents to the node's own management API.
@@ -464,7 +491,11 @@ in
     # rebuilt.
     systemd.services.wayfinder-headscale-apikey = {
       description = "Mint the Headscale API key the wayfinder node uses";
-      wantedBy = [ "multi-user.target" ];
+      # The node reads the API key at startup and fails hard when it cannot, so
+      # it waits for this unit. `wantedBy`, not `requiredBy`: a node that is not
+      # configured for VPN coordination should still come up if minting fails.
+      wantedBy = [ "multi-user.target" ] ++ nodeUnit;
+      before = nodeUnit;
       after = [ "headscale.service" ];
       requires = [ "headscale.service" ];
       path = [
@@ -550,12 +581,28 @@ in
         # about leaves it holding a key that has been superseded. `try-restart`
         # rather than `restart`: this also runs before the node's first start,
         # and starting it early would race the trust material into place.
-        ${config.systemd.package}/bin/systemctl try-restart wayfinder.service
+        #
+        # `--no-block`, because the node is ordered after this unit: its restart
+        # waits for this script to end, so waiting for the restart here would
+        # be waiting for ourselves.
+        ${config.systemd.package}/bin/systemctl try-restart --no-block ${cfg.node}.service
       '';
     };
 
+    # What the timer starts. Not the unit above, which stays active once it has
+    # run (`RemainAfterExit`, so that the node's `wants` does not run it again on
+    # every node restart): starting a unit that is already active does nothing,
+    # so a timer pointed at it would never renew anything.
+    systemd.services.wayfinder-headscale-apikey-renew = {
+      description = "Renew the wayfinder node's Headscale API key if it is due";
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${config.systemd.package}/bin/systemctl restart wayfinder-headscale-apikey.service";
+      };
+    };
+
     # Daily, so a renewal lands a month before the expiry rather than on it.
-    systemd.timers.wayfinder-headscale-apikey = {
+    systemd.timers.wayfinder-headscale-apikey-renew = {
       description = "Renew the wayfinder node's Headscale API key before it expires";
       wantedBy = [ "timers.target" ];
       timerConfig = {
@@ -588,13 +635,13 @@ in
       after = [
         "headscale.service"
         "tailscaled.service"
-        "wayfinder.service"
-      ];
+      ]
+      ++ nodeUnit;
       requires = [
         "headscale.service"
         "tailscaled.service"
-        "wayfinder.service"
-      ];
+      ]
+      ++ nodeUnit;
       # `path` replaces PATH outright rather than extending it, so everything
       # the script below calls has to be named here. `wayfinder-ctl` shells out
       # to `tailscale` itself, which is why that is on the list as well as
@@ -725,15 +772,6 @@ in
         user = config.services.headscale.user;
         group = config.services.headscale.group;
       };
-    };
-
-    # The node reads the API key at startup and fails hard when it cannot, so
-    # it waits for the unit that mints one. `wants`, not `requires`: a node
-    # that is not configured for VPN coordination should still come up if
-    # minting fails.
-    systemd.services.wayfinder = lib.mkIf config.services.wayfinder.enable {
-      after = [ "wayfinder-headscale-apikey.service" ];
-      wants = [ "wayfinder-headscale-apikey.service" ];
     };
 
     networking.firewall = {

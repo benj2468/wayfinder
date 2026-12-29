@@ -51,6 +51,7 @@ rand = { workspace = true, features = ["std"] }
 clap = { workspace = true, features = ["derive", "env"], optional = true }
 
 [dev-dependencies]
+beans-rs = { workspace = true }
 # `test-util` for `#[tokio::test(start_paused = true)]`: the request-deadline
 # test reaches its deadline by letting the runtime auto-advance a paused clock,
 # rather than by making the suite wait out a real one.
@@ -69,3 +70,6 @@ wayfinder-server.workspace = true
 # workspace entry because a `[dev-dependencies]` feature is invisible
 # downstream — a board linking this crate must stay free to build without it.
 wayfinder-log = { workspace = true, features = ["ring"] }
+# Test-only: `tests/polled.rs` serves a real router, and installs a certificate
+# into it, through `PolledServer`.
+wayfinder.workspace = true

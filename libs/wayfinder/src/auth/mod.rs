@@ -29,8 +29,12 @@
 //!   `batman::wire`'s TVLV helpers.
 //! - `pairwise.rs` — the neighbour key cache and the directed/fan-out data-plane
 //!   authenticator, plus the replay counters both ride.
+//! - `end_to_end.rs` — the tags only a flow's two endpoints can make, on tracked
+//!   data and delivery reports (design 46).
 //! - `revocation.rs` — ingesting records, shunning their subjects, and the
 //!   self-revocation held for the router to act on.
+//! - `set_hash.rs` — the hash of the held revocations each OGM carries, and
+//!   which neighbours it shows to lack one (design 68).
 //! - `proof.rs` — next-hop challenge/response (design 09).
 //! - `distribution.rs` — the `CertReq`/`CertReply` fetch (design 01).
 //! - `renewal.rs` — the `RenewReq`/`RenewReply` exchange (design 24).
@@ -58,6 +62,8 @@
 //! so the two halves cannot drift apart.
 
 use self::revocation_list::RevocationList;
+use self::set_hash::HashRows;
+use self::set_hash::Owed;
 use batman::wire::BatmanOgmPacket;
 use batman::wire::BatmanPacketType;
 use batman::wire::BatmanTvlvHdr;
@@ -90,6 +96,10 @@ use zerocopy::IntoBytes;
 const OGM_HDR: usize = core::mem::size_of::<BatmanOgmPacket>();
 /// Size of a TVLV record header.
 const TVLV_HDR: usize = core::mem::size_of::<BatmanTvlvHdr>();
+/// Byte offset of the OGM `flags` field: the high byte of the revocation hash.
+const REVOCATION_HASH_HI_OFF: usize = 3;
+/// Byte offset of the OGM `reserved` field: the low byte of the revocation hash.
+const REVOCATION_HASH_LO_OFF: usize = 14;
 /// Byte offset of the OGM `seqno` field (after type/version/ttl/flags).
 const SEQNO_OFF: usize = 4;
 /// Byte offset of the OGM `orig` MAC field (after seqno).
@@ -98,10 +108,13 @@ const ORIG_OFF: usize = 8;
 const TVLV_LEN_OFF: usize = OGM_HDR - 2;
 /// Length of an Ed25519 signature.
 const SIG_LEN: usize = 64;
+/// Length of a certificate's fingerprint.
+const CERT_FP_LEN: usize = 8;
 
 /// Domain-separation prefix bound into the OGM signature so a signature can
-/// never be confused with one over any other message type.
-const SIG_DOMAIN: &[u8] = b"wf-ogm-sig-v1";
+/// never be confused with one over any other message type.  `v2` covers the
+/// revocation hash too (design 68 §3.2).
+const SIG_DOMAIN: &[u8] = b"wf-ogm-sig-v2";
 
 /// Domain-separation prefix bound into the keep-alive signature, distinct from
 /// [`SIG_DOMAIN`] so a keep-alive signature can never be confused with (or
@@ -182,6 +195,11 @@ pub(crate) const MAX_REVOKED: usize = 32;
 /// deliberately smaller than this — see there for why that is safe.
 pub const MAX_NEIGHBOR_KEYS: usize = 64;
 
+/// How long a neighbor's key is held after its last use until a router says
+/// otherwise ([`set_key_hold`](OgmAuth::set_key_hold)): a next-hop proof's
+/// lifetime at the default Trickle ceiling of 32 s.
+const DEFAULT_KEY_HOLD_SECS: u32 = 32 * batman::MAX_MISSED_PROOFS;
+
 /// Length of the nonce in a next-hop proof challenge. One [`TAG_LEN`] block:
 /// the nonce need not be secret, only unpredictable and non-repeating, and 128
 /// bits of PRF output is far past any birthday concern for a value that is
@@ -236,28 +254,62 @@ const NONCE_PRF_DOMAIN: &[u8] = b"wf-nexthop-nonce-v1";
 /// the same byte string, whatever counter or payload an attacker chooses.
 const CHALLENGE_RESP_DOMAIN: &[u8] = b"wf-nexthop-resp-v1";
 
+/// Domain-separation prefix for a delivery row's epoch, drawn from the same
+/// PRF and counter as the nonces so that the two can never collide (design 36
+/// §4.3).
+const DELIVERY_EPOCH_DOMAIN: &[u8] = b"wf-delivery-epoch-v1";
+
+/// Length of what a proof response reports ahead of its tag: the responder's
+/// delivery-row epoch and its accepted count, each a little-endian `u32`.
+const DELIVERY_REPORT_LEN: usize = 8;
+
+/// Length of a next-hop proof response's body: `[epoch: u32 LE][accepted: u32
+/// LE][tag]`, with the tag over the nonce and both numbers (design 36 §4.3).
+pub const CHALLENGE_RESPONSE_LEN: usize = DELIVERY_REPORT_LEN + TAG_LEN;
+
 /// Length of a challenge response's `context`: the domain plus a 6-byte MAC.
 const RESP_CONTEXT_LEN: usize = CHALLENGE_RESP_DOMAIN.len() + 6;
 
 /// Length of a [`RevocationRecord`] on the wire.
 const REVOKE_LEN: usize = core::mem::size_of::<RevocationRecord>();
 
-/// How many of this node's own OGM emissions re-advertise a freshly learned
-/// revocation before it goes quiet.  Active flooding is a bounded burst — long
-/// enough to reach the whole mesh through normal OGM propagation — after which
-/// passive cert expiry keeps the node out without perpetual OGM bloat.  The
-/// record stays in the local set (still dropping the node) once the budget is
-/// spent; only its re-advertisement stops.
+/// How many of this node's own OGM emissions carry a freshly learned revocation
+/// before it stops being new.  Fewer, once every direct neighbour's hash shows it
+/// holds the record.
+///
+/// Each interface has its own budget.  A neighbour that still lacks the record when
+/// it is spent is offered this node's whole set instead, at growing intervals
+/// (`HashRows`, design 68 §3.4).  The record stays in the local set (still
+/// dropping the node) either way.
 const REVOKE_FLOOD_BUDGET: u8 = 6;
 
 /// Maximum revocation records attached to a single OGM, bounding how much one
 /// OGM can grow when several purges are in flight at once.
 const MAX_REVOKE_PER_OGM: usize = 4;
 
+/// How long before its `not_after` a revocation leaves the hash an OGM carries.
+///
+/// Neighbours' clocks differ, so they prune a record at different times, and
+/// would differ until the last one had.
+const EXPIRY_MARGIN_SECS: u64 = 300;
+
 /// Maximum concurrent outstanding lazy-cert-distribution fetch requests
 /// tracked at once. Bounds the state a churning mesh (many simultaneous
 /// fingerprint misses) can pin.
 pub(crate) const MAX_IN_FLIGHT_CERT_REQUESTS: usize = 16;
+
+/// Most `CertReq`s this node will send back to back (design 39 §4.1).
+pub(crate) const CERT_REQ_BURST: u8 = 2;
+
+/// One `CertReq` token returns per this much monotonic time (design 39 §4.1).
+pub(crate) const CERT_REQ_REFILL: Duration = Duration::from_secs(30);
+
+/// Lazy OGMs that carry the full certificate after it changes (design 39 §4.2).
+pub(crate) const CERT_ANNOUNCE_COUNT: u8 = 3;
+
+/// After the announcement, every this-many-th lazy OGM carries the full
+/// certificate (design 39 §4.2).
+pub(crate) const CERT_BEACON_EVERY: u8 = 8;
 
 /// Minimum spacing between retransmissions of the same outstanding
 /// `CertReq` — the requester-side retry backstop for a dropped request or
@@ -286,6 +338,120 @@ const MAX_CERT_REQUEST_ATTEMPTS: u8 = 6;
 fn cert_request_backoff(attempts: u8) -> Duration {
     let doublings = u32::from(attempts.saturating_sub(1));
     CERT_REQUEST_RETRY.saturating_mul(1u32.checked_shl(doublings).unwrap_or(u32::MAX))
+}
+
+/// The token bucket every `CertReq` this node builds draws from (design 39
+/// §4.1).
+///
+/// The in-flight table bounds what one originator costs (#194); this bounds
+/// what all of them cost together. An outsider holding no key can name a fresh
+/// originator in every unsigned lazy OGM, and each opened its own fetch, so
+/// without a shared budget the members' airtime scaled with the table size
+/// (#197). With it a member sends at most `CERT_REQ_BURST + t /
+/// CERT_REQ_REFILL` requests in any window of length `t`, whatever is named.
+///
+/// Whole seconds of the monotonic clock, since a 30 s refill needs no finer
+/// resolution and a `u32` of seconds outlasts any uptime.
+#[derive(Clone, Copy, Debug)]
+struct CertReqBudget {
+    /// Tokens in hand, `0..=CERT_REQ_BURST`.
+    tokens: u8,
+    /// The monotonic second the last token returned, or the bucket was last
+    /// seen full. Advances by whole refill periods only, so a part period
+    /// carries over to the next token.
+    last_refill: u32,
+}
+
+impl CertReqBudget {
+    /// A full bucket.
+    const fn full() -> Self {
+        Self {
+            tokens: CERT_REQ_BURST,
+            last_refill: 0,
+        }
+    }
+
+    /// The whole monotonic second `now` falls in, saturating.
+    fn secs(now: Duration) -> u32 {
+        u32::try_from(now.as_secs()).unwrap_or(u32::MAX)
+    }
+
+    /// The bucket as it stands at `now`: the tokens returned since
+    /// `last_refill`, capped at the burst. A bucket that reaches the cap
+    /// restarts its period at `now`, so time spent full is not banked toward
+    /// the next token: emptying it at any instant buys at most one more
+    /// request in the next refill period.
+    fn refilled(self, now: Duration) -> Self {
+        let now = Self::secs(now);
+        let period = Self::secs(CERT_REQ_REFILL);
+        let periods = now.saturating_sub(self.last_refill) / period;
+        let tokens = u32::from(self.tokens).saturating_add(periods);
+        if tokens >= u32::from(CERT_REQ_BURST) {
+            Self {
+                tokens: CERT_REQ_BURST,
+                last_refill: now,
+            }
+        } else {
+            Self {
+                // Below the burst, so it fits a `u8`.
+                tokens: tokens as u8,
+                last_refill: self.last_refill + periods * period,
+            }
+        }
+    }
+
+    /// Refill to `now`, then take one token if there is one. Returns whether
+    /// one was taken.
+    fn take(&mut self, now: Duration) -> bool {
+        *self = self.refilled(now);
+        if self.tokens == 0 {
+            return false;
+        }
+        self.tokens -= 1;
+        true
+    }
+}
+
+/// Where one interface is in the lazy OGM's announce-then-beacon schedule
+/// (design 39 §4.2). Counts only emissions whose augmentation succeeded, since
+/// a failed one suppresses the OGM and an announcement that never went out
+/// must not be spent.
+#[derive(Clone, Copy, Debug)]
+struct CertAnnouncement {
+    /// Full-certificate OGMs still owed since the certificate in force
+    /// changed, or since a member asked for it.
+    remaining: u8,
+    /// Fingerprint OGMs since the last full-certificate one, once the
+    /// announcement is spent.
+    since_beacon: u8,
+}
+
+impl CertAnnouncement {
+    /// The schedule right after the certificate in force changed.
+    const fn armed() -> Self {
+        Self {
+            remaining: CERT_ANNOUNCE_COUNT,
+            since_beacon: 0,
+        }
+    }
+
+    /// Whether this interface's next lazy OGM should carry the full
+    /// certificate.
+    fn due(self) -> bool {
+        self.remaining > 0 || self.since_beacon + 1 >= CERT_BEACON_EVERY
+    }
+
+    /// Record an emission that went out, `full` or as a fingerprint.
+    fn note(&mut self, full: bool) {
+        if full {
+            if self.remaining > 0 {
+                self.remaining -= 1;
+            }
+            self.since_beacon = 0;
+        } else {
+            self.since_beacon = self.since_beacon.saturating_add(1);
+        }
+    }
 }
 
 /// When an in-flight fetch is abandoned if nothing prompts it again: the
@@ -413,15 +579,16 @@ struct InFlightCertRequest {
 }
 
 /// Size of the reused scratch buffer for assembling the OGM signed message
-/// (domain prefix + orig + seqno + certificate).  Generous over the ~180-byte
+/// (domain prefix + orig + seqno + revocation hash + certificate).  Generous over the ~180-byte
 /// maximum so the buffer can be a fixed field rather than re-created per call.
 const SIGN_SCRATCH_LEN: usize = 256;
 
 /// Compile-time guarantee that the scratch buffer fits the largest signed
 /// message, so a future certificate-layout growth is caught here rather than
 /// silently rejecting every OGM at runtime (`signed_message` fails closed).
-const _: () =
-    assert!(SIGN_SCRATCH_LEN >= SIG_DOMAIN.len() + 6 + 4 + core::mem::size_of::<MembershipCert>());
+const _: () = assert!(
+    SIGN_SCRATCH_LEN >= SIG_DOMAIN.len() + 6 + 4 + 2 + core::mem::size_of::<MembershipCert>()
+);
 
 /// What [`OgmAuth::cache_neighbor`] did with a verified certificate.
 ///
@@ -438,6 +605,9 @@ enum Cached {
     /// Refused: a live member already holds that address under a different
     /// identity key. See [`OgmAuth::cache_neighbor`].
     RefusedLiveIdentity,
+    /// Refused: the table is full of neighbors in use. See
+    /// [`OgmAuth::cache_neighbor`].
+    RefusedFull,
 }
 
 /// What the pairwise replay guard made of one frame's counter.
@@ -460,8 +630,9 @@ enum CounterVerdict {
     /// next-hop proof nonce decides.
     Stale,
     /// No high-water is held for this source and none could be recorded:
-    /// `recv_counters` is full. Says nothing about the counter itself, so it is
-    /// never evidence of a restart.
+    /// `recv_counters` is full of members whose keys are cached, and this
+    /// source's is not (see `insert_recv_window`). Says nothing about the
+    /// counter itself, so it is never evidence of a restart.
     NoSlot,
 }
 
@@ -593,13 +764,13 @@ pub struct NeighborKeys {
     /// cert to reconstruct the signed message, which `VerifiedCert` alone
     /// cannot provide.
     pub raw_cert: MembershipCert,
-    /// The `(seqno, signature)` of the last OGM from this neighbor that
+    /// The seqno, revocation hash and signature of the last OGM from this neighbor that
     /// verified — the memo [`verify_ogm`](OgmAuth::verify_ogm) recognises its
     /// re-flooded copies by.
     ///
     /// Private, unlike the rest: it is evidence this node has already spent,
-    /// not a fact about the neighbor. Together with `raw_cert` (the third and
-    /// last thing the signature commits to) it pins the whole signed message,
+    /// not a fact about the neighbor. Together with `raw_cert` (the last
+    /// thing the signature commits to) it pins the whole signed message,
     /// so a match means *this exact signature over this exact message* was
     /// checked — never that a different message is being trusted on an old
     /// verdict.
@@ -609,7 +780,11 @@ pub struct NeighborKeys {
     /// genuine copies can miss the memo every time and force the full check —
     /// which is exactly the cost this path had before the memo existed, so the
     /// worst case is unchanged rather than newly exposed.
-    last_ogm: Option<([u8; 4], [u8; SIG_LEN])>,
+    last_ogm: Option<([u8; 4], [u8; 2], [u8; SIG_LEN])>,
+    /// The monotonic second until which this entry may not be displaced from a
+    /// full cache; 0 until the neighbor answers a challenge. See
+    /// [`hold_key`](OgmAuth::hold_key).
+    held_until: u32,
 }
 
 /// One next-hop proof challenge this node has issued and not yet resolved.
@@ -750,6 +925,8 @@ pub struct OgmAuth<
     /// the cert has not yet expired, and each is re-advertised on this node's
     /// own OGMs while its flood budget lasts.
     revocations: RevocationList<MAX_REVOKED>,
+    /// What each direct neighbour's OGMs say about the revocations it holds.
+    hash_rows: HashRows<MAX_NEIGHBOR_KEYS>,
     /// Keys of neighbors whose OGMs have verified, for pairwise-key derivation
     /// and security observability.
     neighbors: HVec<NeighborKeys, MAX_NEIGHBOR_KEYS>,
@@ -771,6 +948,7 @@ pub struct OgmAuth<
     /// to anyone on the medium.
     send_counter: u64,
     /// Per-neighbor record of accepted incoming counters (the replay guard).
+    /// A row outlives its member's key, until a new member needs the space.
     recv_counters: HVec<(Mac, ReplayWindow), MAX_NEIGHBOR_KEYS>,
     /// A verified revocation naming **this** node, held until the router
     /// drains it.
@@ -839,6 +1017,36 @@ pub struct OgmAuth<
     /// Carried across a re-auth, like
     /// [`cert_req_tx_rate`](Self::cert_req_tx_rate).
     cert_reply_tx_rate: crate::RateEstimator,
+    /// The budget every `CertReq` this node builds draws from (design 39
+    /// §4.1).
+    ///
+    /// Carried across a re-auth like
+    /// [`cert_req_tx_rate`](Self::cert_req_tx_rate): it meters this node's
+    /// airtime, which a new certificate does not refund, and a fresh bucket on
+    /// every `SetAuth` would be a fresh burst.
+    cert_req_budget: CertReqBudget,
+    /// Smoothed rate at which [`cert_req_budget`](Self::cert_req_budget)
+    /// refused a `CertReq` (design 39 §7). Sustained, it means something is
+    /// naming originators faster than this node can learn them. Carried across
+    /// a re-auth with the budget it reports on.
+    cert_req_budget_denied_rate: crate::RateEstimator,
+    /// Each interface's place in the lazy OGM's announce-then-beacon
+    /// schedule (design 39 §4.2), indexed by the interface the OGM is built
+    /// for.
+    ///
+    /// Per interface, not one count for the node: each interface runs its
+    /// own Trickle timer, and two on the same timing emit alternately, so a
+    /// shared count would put every beacon on one of them and a neighbour
+    /// heard only over the other would never get one. An interface index past
+    /// [`crate::MAX_INTERFACES`] has no slot and always sends the full
+    /// certificate, which is what a non-lazy mesh sends anyway.
+    ///
+    /// **Not** carried across a re-auth: a new `OgmAuth` holds a certificate
+    /// its neighbours may not, so it announces it.
+    cert_announcements: [CertAnnouncement; crate::MAX_INTERFACES],
+    /// Per interface, whether its last OGM left out what it otherwise carries,
+    /// to make room for a revocation (design 68 §3.4).
+    gave_way: [bool; crate::MAX_INTERFACES],
     /// The mesh address of the certificate authority this node renews against,
     /// or `None` when its credential was installed without one.
     ///
@@ -940,14 +1148,9 @@ pub struct OgmAuth<
     /// `seed_session`, and handed back by `take_session` when this state is
     /// replaced or dropped, so the counter outlives any one credential.
     nonces: Option<KeyedSession>,
-    /// The counter an *unseeded* state draws from, under the long-lived key
-    /// alone — today's behaviour, which repeats nonces across restarts
-    /// (wf-qnp6).
-    ///
-    /// Kept only until every shell seeds a session: a board that does not
-    /// yet would otherwise prove no neighbour at all. The fail-closed rule of
-    /// design 51 §4.2 replaces it once they all do (wf-bw8g).
-    unseeded_counter: u64,
+    /// Exchanges refused because no nonce session is installed; see
+    /// [`challenges_refused_unseeded`](Self::challenges_refused_unseeded).
+    challenges_refused_unseeded: u64,
     /// Next-hop proof challenges issued and not yet answered.
     in_progress: HVec<OutstandingChallenge, MAX_IN_PROGRESS_PROOF>,
     /// The `(sender, counter)` of the last next-hop proof response whose
@@ -1012,6 +1215,23 @@ pub struct OgmAuth<
     /// it again. That is the honest reading — each admission is an occasion on
     /// which a window went unchecked.
     unjudged_admissions: u32,
+    /// Design 36's per-neighbour delivery ledger: how many pairwise-tagged
+    /// directed frames this node committed to each neighbour, and how many it
+    /// accepted from it.
+    ///
+    /// A table of its own rather than fields on [`NeighborKeys`], because
+    /// [`cache_neighbor`](Self::cache_neighbor) overwrites a neighbour's entry
+    /// whole on every verified OGM: counts kept there would be reset several
+    /// times per proof window, and a relay repeating the neighbour's genuine
+    /// OGMs would keep resetting them for free (design 36 §4.1).
+    delivery: HVec<delivery::DeliveryRow, MAX_NEIGHBOR_KEYS>,
+    /// Seconds a neighbor's key is held after it was last used. See
+    /// [`set_key_hold`](Self::set_key_hold).
+    key_hold: u32,
+    /// The neighbor that last sent a directed frame without a hold on its key
+    /// while the cache was full, until the router challenges it. One is enough:
+    /// a neighbor in use sends again.
+    unheld_sender: Option<Mac>,
 }
 
 /// The node's next-hop nonce session: per-boot entropy and the counter
@@ -1048,7 +1268,9 @@ struct KeyedSession {
     key: [u8; 32],
 }
 
+mod delivery;
 mod distribution;
+mod end_to_end;
 mod ogm;
 mod pairwise;
 mod paths;
@@ -1056,7 +1278,12 @@ mod proof;
 mod renewal;
 mod revocation;
 mod revocation_list;
+mod set_hash;
 
+pub use delivery::DeliveryCounts;
+pub use end_to_end::DATA_TAG_LEN;
+pub use end_to_end::EndToEndVerdict;
+pub use ogm::fit_relayed_ogm;
 pub use paths::Paths;
 pub use renewal::RENEWAL_POLL_INTERVAL;
 
@@ -1080,6 +1307,7 @@ impl<
             wall: Clocked::Unknown,
             now: Duration::ZERO,
             revocations: RevocationList::new(),
+            hash_rows: HashRows::new(),
             neighbors: HVec::new(),
             sign_scratch: [0u8; SIGN_SCRATCH_LEN],
             send_counter: 0,
@@ -1092,6 +1320,10 @@ impl<
             cert_req_rate: HVec::new(),
             cert_req_tx_rate: crate::RateEstimator::default(),
             cert_reply_tx_rate: crate::RateEstimator::default(),
+            cert_req_budget: CertReqBudget::full(),
+            cert_req_budget_denied_rate: crate::RateEstimator::default(),
+            cert_announcements: [CertAnnouncement::armed(); crate::MAX_INTERFACES],
+            gave_way: [false; crate::MAX_INTERFACES],
             renewal_authority: None,
             outstanding_renewal: None,
             renew_req_rate: HVec::new(),
@@ -1101,11 +1333,14 @@ impl<
             next_renewal_poll: Duration::ZERO,
             pending_renewal: None,
             nonces: None,
-            unseeded_counter: 0,
+            challenges_refused_unseeded: 0,
             restart_candidate: None,
             in_progress: HVec::new(),
             ogm_crypto_ops: 0,
             unjudged_admissions: 0,
+            delivery: HVec::new(),
+            key_hold: DEFAULT_KEY_HOLD_SECS,
+            unheld_sender: None,
         }
     }
 
@@ -1157,6 +1392,18 @@ impl<
         self.now
     }
 
+    /// Set how long a neighbor's key is kept in a full cache after the neighbor
+    /// last answered a challenge, or sent a directed frame while still held.
+    ///
+    /// The router passes how long a next-hop proof lasts, so a neighbor it
+    /// routes through renews its hold before it runs out. Applies from the next
+    /// frame; holds already given keep their end.
+    pub fn set_key_hold(&mut self, hold: Duration) {
+        self.key_hold = u32::try_from(hold.as_secs())
+            .unwrap_or(u32::MAX)
+            .saturating_add(1);
+    }
+
     /// Reclaim the bounded tables whose entries age out on **elapsed** time:
     /// parked pending replies past their TTL, and in-flight cert requests
     /// whose retry budget is exhausted or that nothing prompted again by
@@ -1200,7 +1447,9 @@ impl<
         if !self.wall.judges_windows() {
             return;
         }
-        self.revocations.prune_expired(self.wall.unix_or_zero());
+        if self.revocations.prune_expired(self.wall.unix_or_zero()) {
+            self.hash_rows.restart_offers();
+        }
     }
 
     /// This node's own membership certificate.

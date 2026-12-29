@@ -17,6 +17,14 @@ that node's view of the world and no other way out.
         report = LiveRun(sim, {"base": base, ...}).run(60)
     print(report.summary())
 
+`ManagementPort` serves a node's management API meanwhile, the one a real node
+serves, so `wayfinderctl` and the dashboards work on it. It needs neither Linux
+namespaces nor root:
+
+    with ManagementPort(sim, "base", "127.0.0.1:7700") as api:
+        print(f"wayfinderctl {api.client_args} routes")
+        LiveRun(sim, {}, management={"base": api}).run(60)
+
 What it does not promise:
 
 - **A live run is not reproducible.** The seed still fixes the radios' draws,
@@ -31,13 +39,17 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import hashlib
 import os
 import selectors
+import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 import wayfinder_py as wf
@@ -47,7 +59,15 @@ from .scenario import Simulation
 if TYPE_CHECKING:
     from typing import Self
 
-__all__ = ["HOST_MTU", "HostPort", "LiveReport", "LiveRun", "TapPort"]
+__all__ = [
+    "HOST_MTU",
+    "HostPort",
+    "LiveReport",
+    "LiveRun",
+    "ManagementApi",
+    "ManagementPort",
+    "TapPort",
+]
 
 HOST_MTU = 1411
 """The MTU a real node gives its host interface: 1500 less the mesh's
@@ -88,6 +108,23 @@ class HostPort(Protocol):
         ...
 
 
+class ManagementApi(Protocol):
+    """Where one node's operators ask it things."""
+
+    def fileno(self) -> int:
+        """A descriptor that is readable while a request is waiting."""
+        ...
+
+    def serve(self, driver: wf.PyDriver, now_ms: int) -> int:
+        """Answer what is waiting from `driver`, the node's router, as of
+        `now_ms` in simulated time. Returns how many answers that was."""
+        ...
+
+    def refuse(self) -> int:
+        """Drop what is waiting: the node is off. Returns how many."""
+        ...
+
+
 @dataclasses.dataclass
 class LiveReport:
     """What a live run carried, and whether the machine kept up with it."""
@@ -125,14 +162,18 @@ class LiveReport:
         return text
 
 
-Wait = Callable[[float], Sequence[str]]
-"""Sleep up to that many seconds, returning early with the names of the nodes
-whose hosts have frames waiting."""
+Wait = Callable[[float], Sequence[HostPort | ManagementApi]]
+"""Sleep up to that many seconds, returning early with the ports that have
+something waiting."""
 
 
 class LiveRun:
     """`sim` run against the wall clock, with `ports` attached to the hosts of
-    the nodes they are keyed by.
+    the nodes they are keyed by, and operators to the nodes of `management`.
+
+    A management request is answered from the node's router as it is at that
+    moment. A node that is powered off drops its operators' connections, and
+    one that has rebooted has forgotten what they changed.
 
     `sim` must use arrival timing: under tick timing a frame waits at every
     hop for a simulation step, which no radio does. The clock starts wherever
@@ -146,6 +187,7 @@ class LiveRun:
         sim: Simulation,
         ports: Mapping[str, HostPort],
         *,
+        management: Mapping[str, ManagementApi] | None = None,
         clock: Callable[[], float] = time.monotonic,
         wait: Wait | None = None,
     ) -> None:
@@ -154,11 +196,12 @@ class LiveRun:
                 'a live run needs Simulation(timing="arrival"): under tick timing '
                 "every hop would add a wait that no radio has"
             )
-        for name in ports:
-            if name not in sim.node_names:
-                raise KeyError(name)
         self._sim = sim
         self._ports = dict(ports)
+        self._management = dict(management or {})
+        for name in (*self._ports, *self._management):
+            if name not in sim.node_names:
+                raise KeyError(name)
         self._clock = clock
         self._wait = wait
 
@@ -167,10 +210,10 @@ class LiveRun:
         if self._wait is not None:
             return self._run(duration_s, self._wait)
         with selectors.DefaultSelector() as selector:
-            for name, port in self._ports.items():
-                selector.register(port, selectors.EVENT_READ, name)
+            for port in (*self._ports.values(), *self._management.values()):
+                selector.register(port, selectors.EVENT_READ, port)
 
-            def wait(timeout_s: float) -> list[str]:
+            def wait(timeout_s: float) -> list[HostPort | ManagementApi]:
                 return [key.data for key, _ in selector.select(timeout_s)]
 
             return self._run(duration_s, wait)
@@ -181,6 +224,8 @@ class LiveRun:
         start_s = self._clock()
         origin_ms = env.now
         end_ms = origin_ms + duration_s * 1000.0
+        hosts = {id(port): (name, port) for name, port in self._ports.items()}
+        operators = {id(api): (name, api) for name, api in self._management.items()}
 
         def now_ms() -> float:
             return origin_ms + (self._clock() - start_s) * 1000.0
@@ -192,15 +237,25 @@ class LiveRun:
                 report.elapsed_s = self._clock() - start_s
                 return report
             next_ms = min(env.peek(), end_ms)
-            for name in wait(max(0.0, (next_ms - now_ms()) / 1000.0)):
-                # The frame was sent now, not at the last event before it.
+            for ready in wait(max(0.0, (next_ms - now_ms()) / 1000.0)):
+                # It was sent now, not at the last event before it.
                 self._advance(min(now_ms(), end_ms), now_ms, report)
+                if id(ready) in operators:
+                    self._answer(*operators[id(ready)])
+                    continue
+                name, port = hosts[id(ready)]
                 for _ in range(_BURST):
-                    frame = self._ports[name].read()
+                    frame = port.read()
                     if frame is None:
                         break
                     report.from_hosts += 1
                     self._sim.host_send(name, frame)
+
+    def _answer(self, name: str, api: ManagementApi) -> None:
+        if self._sim.is_up(name):
+            api.serve(self._sim.driver(name), int(self._sim.env.now))
+        else:
+            api.refuse()
 
     def _advance(
         self, target_ms: float, now_ms: Callable[[], float], report: LiveReport
@@ -226,6 +281,95 @@ class LiveRun:
         report.steps += 1
         report.late_steps += late_ms > LATE_MS
         report.worst_late_ms = max(report.worst_late_ms, late_ms)
+
+
+class ManagementPort:
+    """`node`'s management API on `address` (`"IP:PORT"`; port 0 picks a free
+    one), as a context manager.
+
+    A client proves it may ask by holding the node's own identity, which opens
+    every request, as it does on a real node. Entering writes that identity to
+    a private file, and leaving deletes it; `client_args` names both the
+    address and the file. A node with no credential has no identity, so it is
+    lent one that only its management API uses.
+
+    Three answers differ from a real node's. The logs are empty, since every
+    simulated node shares one process. A node is never a certificate authority,
+    so it has no accounts or enrollment queue. And a certificate can be
+    installed only on a node the scenario gave a `Credential`, because an
+    address without one does not come from a key.
+    """
+
+    def __init__(
+        self, sim: Simulation, node: str, address: str = "127.0.0.1:0"
+    ) -> None:
+        keypair = sim.keypair(node)
+        if keypair is None:
+            seed = hashlib.sha256(f"{sim.seed}:management:{node}".encode()).digest()
+            keypair = wf.PyKeypair.from_seed(seed)
+        self._node = node
+        self._keypair = keypair
+        self._wanted = address
+        self._server: wf.PyManagementServer | None = None
+        self._folder: tempfile.TemporaryDirectory[str] | None = None
+
+    def __enter__(self) -> Self:
+        self._server = wf.PyManagementServer(self._keypair, self._wanted)
+        self._folder = tempfile.TemporaryDirectory(prefix="wayfinder-sim-")
+        self.identity.write_bytes(self._keypair.seed)
+        self.identity.chmod(0o600)
+        if (user := os.environ.get("SUDO_UID")) and os.geteuid() == 0:
+            # Under sudo, for the person who typed it: their client has no
+            # other reason to run as root.
+            for path in (self.identity, self.identity.parent):
+                os.chown(path, int(user), -1)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Stop listening, drop every connection and delete the identity."""
+        if self._server is not None:
+            self._server.close()
+            self._server = None
+        if self._folder is not None:
+            self._folder.cleanup()
+            self._folder = None
+
+    def _open(self) -> wf.PyManagementServer:
+        if self._server is None:
+            raise ValueError(f"the management port of {self._node!r} is not open")
+        return self._server
+
+    @property
+    def address(self) -> str:
+        """The `IP:PORT` it listens on."""
+        return self._open().address
+
+    @property
+    def identity(self) -> Path:
+        """The file holding the identity a client presents."""
+        if self._folder is None:
+            raise ValueError(f"the management port of {self._node!r} is not open")
+        return Path(self._folder.name, f"{self._node}.seed")
+
+    @property
+    def client_args(self) -> str:
+        """What to pass `wayfinderctl`, `wayfinder-tui` or `wayfinder-web`."""
+        return f"--connect {self.address} --identity {shlex.quote(str(self.identity))}"
+
+    def fileno(self) -> int:
+        """A descriptor that is readable while a request is waiting."""
+        return self._open().fileno()
+
+    def serve(self, driver: wf.PyDriver, now_ms: int) -> int:
+        """Answer what is waiting from `driver` as of `now_ms`."""
+        return self._open().serve(driver, now_ms)
+
+    def refuse(self) -> int:
+        """Drop what is waiting."""
+        return self._open().refuse()
 
 
 _TUNSETIFF = 0x400454CA

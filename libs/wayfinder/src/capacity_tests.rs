@@ -1,7 +1,7 @@
 //! Capacity-profile tests for the router and its tables.
 //!
 //! [`CentralRouter`] aggregates every fixed-capacity table in the routing core,
-//! so fully parameterizing it takes eleven const arguments. Nobody should write
+//! so fully parameterizing it takes thirteen const arguments. Nobody should write
 //! that positionally: [`define_profile!`](crate::define_profile) declares the
 //! capacities as named fields and [`router_for!`](crate::router_for) applies
 //! them, keeping the argument order owned by the crate that defines it.
@@ -167,7 +167,7 @@ fn link_quality_table_caps_at_the_profile_bound() {
     let mut table: LinkQualityTable<u8, 16> = LinkQualityTable::new();
 
     for n in 0..20u8 {
-        table.update(interfaces::time::Millis::ZERO, n, 0, Some(200));
+        table.observe(interfaces::time::Millis::ZERO, n, 0, Some(200), |_| None);
     }
 
     assert_eq!(table.records().len(), 16);
@@ -264,6 +264,17 @@ fn the_host_profile_pins_design_26s_capacities() {
     assert_eq!(host::IN_FLIGHT_CERT_REQUESTS, 256);
     assert_eq!(host::PENDING_REPLIES, 256);
     assert_eq!(host::MAX_FRAME_LEN, crate::default::MAX_FRAME_LEN);
+    // Design 46 §3.2 and §3.3.
+    assert_eq!(host::TRACKED_DESTS, 16);
+    assert_eq!(host::REPORTING_SOURCES, 32);
+}
+
+/// A profile that does not name the two delivery ledgers has none, so a relay
+/// board never pays for them (design 46 §3.1).
+#[test]
+fn a_profile_that_omits_the_delivery_ledgers_has_none() {
+    assert_eq!(embedded::TRACKED_DESTS, 0);
+    assert_eq!(embedded::REPORTING_SOURCES, 0);
 }
 
 /// Every `host` table must be at least the `default` one: a host node is the
@@ -307,7 +318,7 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// the number is a proxy rather than a board's own — but every byte a table
 /// adds shows up here too. Design 26 widened the identity table's slot index to
 /// `u16` for every profile, which a board pays for (§3.1); anything more should
-/// be a decision someone makes, not a drift. Pinned at 13,760 B: 12,240 after
+/// be a decision someone makes, not a drift. Pinned at 16,232 B: 12,240 after
 /// the `u16` widening, plus 8 for `BatmanEngine`'s out-of-band broadcast seqno
 /// refusal counter (3ee184e), plus 472 for its eviction memory
 /// (`batman::EVICTED_SEQNO_MEMORY`, #104) — 16 entries, sized to what a
@@ -326,14 +337,46 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// §3.4). Plus 128 for the next-hop nonce session (design 51, wf-qnp6): 32 B
 /// of per-boot entropy and an 8 B counter, held by the router while no auth
 /// state is installed (48 with its `Option`), and inside `OgmAuth` with the
-/// 32 B key derived for its keypair (80 more; the unseeded counter's 8 B
-/// stay until wf-bw8g removes the unseeded path).
+/// 32 B key derived for its keypair (80 more, and an 8 B count of the
+/// exchanges refused without a session). Plus 72 for the
+/// certificate-request budget (design 39): 8 for the token bucket, 48 for its
+/// denial-rate estimator, and 16 for each interface's place in the
+/// announce-then-beacon schedule, two `u8`s per interface slot. Plus 72 for
+/// delivery tracking (design 46) at a board's zero capacity: its ten drop
+/// counters, the boot epoch, the next free number and two empty tables. Plus 8
+/// for the two counters its per-link setting added, and 8 for its count of
+/// sources released. Plus 1,728 for the answers waiting out their random delay
+/// (design 61): four re-floods of up to 288 B, eight echoes, a deadline per
+/// interface for each, and the queue's own few words.
+/// Plus 264 for design 36's delivery ledger (wf-121): one 32 B row per
+/// neighbour-key slot (8 on this profile) and the table's length, so a
+/// next-hop proof can be judged on whether the data sent through that
+/// neighbour arrived. Plus 40 for noticing overload: two interfaces' send
+/// failures, and the outgoing buffer's refusals. Plus 128 for each link's
+/// keep-alive cadence (design 62, Part C): 8 B per link-quality slot.
+/// Plus 152 for the OGMs flooded for forgotten originators (wf-m16s): 32
+/// fingerprints of 4 B each, and the queue's own few words.
+/// Plus 8 for the count of displaced paths (design 43): a `u32` and padding.
+/// Plus 8 for keeping neighbours' keys in a full cache (wf-k3y5): how long a
+/// hold lasts and the neighbour to challenge for one. The end of each hold fits
+/// in its entry's padding.
+/// Plus 224 for judging the delivery ledger (design 36 §4.4): 28 B a row for
+/// the baseline, the strikes, when the last one was and the last answer.
+/// Plus 24 for the signed revocation hash (design 68): a 4 B digest per
+/// revocation slot (4 on this profile), and two bytes in each neighbour's memo
+/// of its last OGM, which mostly fit its padding.
+/// Plus 384 for what each direct neighbour's hash said: a 28 B row per
+/// neighbour-key slot (8 on this profile), 17 B per interface slot, the table's
+/// length, and a send count per interface in each revocation.
+/// Plus 8 for a byte per interface slot: whether its last OGM gave up the
+/// certificate to make room for a revocation.
+/// Plus 8 for the count of repairs.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 13_760,
-        "a board-sized router is {size} B, up from 13,760 B; if that growth is \
+        size <= 16_768,
+        "a board-sized router is {size} B, up from 16,768 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

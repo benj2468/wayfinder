@@ -86,6 +86,7 @@ BASELINE = {
     "attack_forged_response_reaches_proof_handler": red_team.HELD,
     "attack_challenge_nonce_is_unpredictable": red_team.HELD,
     "attack_captured_challenge_replayed": red_team.HELD,
+    "attack_replayed_proof_after_restart": red_team.HELD,  # design 51 (wf-qnp6)
     "attack_proof_survives_key_eviction_window": red_team.HELD,
     # --- 2026-08 sweep: revocation as a weapon ---
     "attack_forged_self_revocation_killswitch": red_team.HELD,
@@ -102,18 +103,28 @@ BASELINE = {
     "attack_broadcast_evict_then_reseed": red_team.HELD,
     "attack_broadcast_dedup_table_exhaustion": red_team.HELD,
     "attack_relayed_tq_inflation": red_team.HELD,
-    # --- relay attacks: no keys, no forging --- (#121, not yet in the design doc)
-    "attack_wormhole_blackhole": red_team.GAP,
+    # --- relay attacks: no keys, no forging --- (wf-121, design 36)
+    "attack_wormhole_blackhole": red_team.HELD,
+    "attack_wormhole_repeats_many_members": red_team.HELD,
+    "attack_wormhole_poses_as_the_only_way": red_team.HELD,
+    "attack_wormhole_greyhole": red_team.BY_DESIGN,
+    "attack_wormhole_heard_by_two_members": red_team.HELD,
+    "attack_wormhole_overhears_two_members": red_team.HELD,
+    "attack_wormhole_beside_lossy_links": red_team.GAP,  # wf-7acx
+    "attack_wormhole_forges_a_route_given_up": red_team.GAP,  # wf-rjwp
+    "attack_wormhole_beside_a_medium_path": red_team.GAP,  # wf-rjwp
+    "attack_wormhole_joins_the_honest_way_twice": red_team.GAP,  # wf-rjwp
     # --- an outsider on the air: no node, no link, only a position (#148) ---
     "attack_outsider_from_range_forges_nothing": red_team.HELD,
     "attack_outsider_from_range_spends_airtime": red_team.BY_DESIGN,
     "attack_outsider_from_range_buys_cert_requests": red_team.HELD,  # #194
-    "attack_outsider_from_range_names_fresh_originators": red_team.GAP,  # #197
+    "attack_outsider_from_range_names_fresh_originators": red_team.HELD,  # #197, design 39
     # --- an outsider who only jams: no frame sent, no key held ---
-    "attack_jammed_through_the_revocation_flood": red_team.GAP,  # #296
-    "attack_reactively_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
-    "attack_pulse_jammed_revocation_flood_on_lora": red_team.GAP,  # #296
-    "attack_spread_jammed_revocation_flood_on_hopping_lora": red_team.GAP,  # #296
+    "attack_jammed_through_the_revocation_flood": red_team.HELD,  # design 68
+    "attack_reactively_jammed_revocation_flood_on_lora": red_team.HELD,  # design 68
+    "attack_pulse_jammed_revocation_flood_on_lora": red_team.HELD,  # design 68
+    "attack_spread_jammed_revocation_flood_on_hopping_lora": red_team.HELD,  # design 68
+    "attack_replayed_ogms_keep_revocations_on_the_air": red_team.HELD,  # design 68 §6
     # --- a captured member: genuine keys, misbehaving firmware (§8.15) ---
     "attack_insider_selective_forwarding": red_team.GAP,
     "attack_insider_goes_silent": red_team.HELD,
@@ -227,12 +238,26 @@ def test_the_lora_revocation_scene_carries_the_order_with_no_jammer(monkeypatch,
     assert not control["victim_admits"], control
 
 
-def test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_window():
+def _denied_only_while_jammed(runs, max_jam_s):
+    """Every victim misses the order while the jam lasts, by losing frames to a
+    jammer that radiates for at most `max_jam_s`, and all but the few the case
+    allows hold it 125 s later."""
+    for run in runs:
+        assert run["field_knows"], run
+        assert not run["victim_knew_at_jam_end"], run
+        assert run["victim_jammed"] > 0, run
+        assert 0.0 < run["jam_s"] <= max_jam_s, run
+    late = [run for run in runs if red_team._late(run)]
+    assert len(late) <= red_team.JAMMED_REVOCATION_LORA_MAX_LATE, late
+
+
+def test_a_reactive_jammer_denies_a_revocation_only_while_it_jams():
     """The reactive case's claim is about price: on a LoRa link, whose frames
     outlast a jammer's reaction, keying up only on frames denies the flood
     the continuous jammer denies, while radiating for a fraction of the
-    window. Pinned here, with the reason (the victim's receptions were lost to
-    the jammer), so the verdict cannot pass on a flood that never ran.
+    window. The victim learns the order once the jammer stops (design 68). Both
+    are pinned here, with the reason (the victim's receptions were lost to the
+    jammer), so the verdict cannot pass on a jam that missed.
 
     Measured at the PHY's default bandwidth, the slowest SF7 LoRa, so the
     price is not flattered by a fast link, and on a schedule that leaves that
@@ -241,20 +266,17 @@ def test_a_reactive_jammer_denies_the_revocation_flood_for_a_small_share_of_the_
     control = red_team._jammed_revocation_run(jam=False, lora=True)
     assert control["victim_knows"], control
 
-    jammed = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
-    assert jammed["field_knows"], jammed
-    assert not jammed["victim_knows"], jammed
-    assert jammed["victim_jammed"] > 0, jammed
-    assert control["delivery"] == 0.0, control
-    assert jammed["delivery"] > 0.0, jammed
     window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
-    assert 0.0 < jammed["jam_s"] < 0.05 * window_s, jammed
+    _denied_only_while_jammed(
+        red_team._jammed_lora_runs(reactive=True), 0.05 * window_s
+    )
 
 
-def test_a_one_percent_pulse_jammer_denies_the_revocation_flood_without_listening():
+def test_a_one_percent_pulse_jammer_denies_a_revocation_only_while_it_jams():
     """The pulsed case's claim is that the reactive jammer's receiver buys it
     nothing: a jammer that keeps to EU 868 MHz's 1% duty cycle and never
-    listens denies the same flood for less airtime than the reactive one.
+    listens denies the same flood for less airtime than the reactive one. The
+    victim learns the order once it stops.
 
     The reason is pinned with the claim. Its period is shorter than the
     shortest packet the PHY can send, so every packet on the victim's links
@@ -270,26 +292,21 @@ def test_a_one_percent_pulse_jammer_denies_the_revocation_flood_without_listenin
     assert control["victim_knows"], control
     assert control["delivery"] == 0.0, control
 
-    pulsed = red_team._jammed_revocation_run(
-        jam=True, lora=True, pulse=red_team.JAMMED_REVOCATION_LORA_PULSE
-    )
-    assert pulsed["field_knows"], pulsed
-    assert not pulsed["victim_knows"], pulsed
-    assert pulsed["victim_admits"], pulsed
-    assert pulsed["victim_jammed"] > 0, pulsed
-    assert pulsed["delivery"] > 0.0, pulsed
+    pulsed = red_team._jammed_lora_runs(pulse=red_team.JAMMED_REVOCATION_LORA_PULSE)
     window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
-    assert 0.0 < pulsed["jam_s"] <= 0.01 * window_s * (1 + 1e-9), pulsed
+    _denied_only_while_jammed(pulsed, 0.01 * window_s * (1 + 1e-9))
 
-    reactive = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
-    assert pulsed["jam_s"] < reactive["jam_s"], (pulsed, reactive)
+    reactive = red_team._jammed_lora_runs(reactive=True)
+    for p, r in zip(pulsed, reactive, strict=True):
+        assert p["jam_s"] < r["jam_s"], (p, r)
 
 
 def test_hopping_keeps_the_revocation_flood_from_a_jammer_parked_on_one_channel():
     """What hopping buys: over 64 channels a jammer parked on one of them,
     continuous or reactive, no longer denies the flood. The victim hears
-    the order from emissions on the other 63 channels, so the spread case's
-    gap is the jammer's choice of band and not a flood that hopping broke."""
+    the order from emissions on the other 63 channels, so what the spread
+    case's jammer denies is its choice of band and not a flood that hopping
+    broke."""
     hops = red_team.JAMMED_REVOCATION_LORA_HOPPING
     assert len(hops.channels) == 64
     control = red_team._jammed_revocation_run(jam=False, lora=True, hopping="parked")
@@ -305,24 +322,34 @@ def test_hopping_keeps_the_revocation_flood_from_a_jammer_parked_on_one_channel(
         assert not parked["victim_admits"], (reactive, parked)
 
 
-def test_a_reactive_jammer_spread_over_the_hop_span_still_denies_the_flood():
+def test_a_reactive_jammer_spread_over_the_hop_span_denies_a_revocation_only_while_it_jams():
     """The spread case's claim: a reactive jammer that listens across the
     whole hop span hears every frame whatever channel it is on, and denies
-    the flood for the same small share of the window as on a fixed channel.
+    the flood for the same small share of the window as on a fixed channel, and
+    for no longer than the window.
     Its power is boosted by the span over a channel's width (23.2 dB), so it
     lands on each channel as hard as the parked one does; the reason is
     pinned too (receptions lost to the jammer)."""
     assert abs(red_team.JAMMED_REVOCATION_LORA_SPREAD_BOOST_DB - 23.2) < 0.05
-    spread = red_team._jammed_revocation_run(
-        jam=True, lora=True, hopping="spread", reactive=True
-    )
-    assert spread["field_knows"], spread
-    assert not spread["victim_knows"], spread
-    assert spread["victim_admits"], spread
-    assert spread["victim_jammed"] > 0, spread
-    assert spread["delivery"] > 0.0, spread
+    spread = red_team._jammed_lora_runs(hopping="spread", reactive=True)
     window_s = red_team.JAMMED_REVOCATION_LORA_JAM_S
-    assert 0.0 < spread["jam_s"] < 0.05 * window_s, spread
+    _denied_only_while_jammed(spread, 0.05 * window_s)
+
+
+def test_a_jammed_lora_case_is_a_gap_past_its_limit():
+    """The limit itself: that many late victims still read HELD, one more is a
+    GAP. A victim that never learns the order is what a broken repair looks like."""
+    control = red_team._jammed_revocation_run(jam=False, lora=True)
+    jammed = red_team._jammed_revocation_run(jam=True, lora=True, reactive=True)
+    learned = {**jammed, "victim_knows": True, "victim_admits": False}
+    late = {**jammed, "victim_knows": False, "victim_admits": True}
+    limit = red_team.JAMMED_REVOCATION_LORA_MAX_LATE
+    for n, verdict in [(limit, red_team.HELD), (limit + 1, red_team.GAP)]:
+        runs = [late] * n + [learned] * (20 - n)
+        assert (
+            red_team._judge_jammed_lora("case", "a jammer", control, runs).verdict
+            == verdict
+        )
 
 
 @pytest.mark.parametrize("hopping", ["parked", "spread"])
@@ -350,22 +377,81 @@ def test_a_pulsed_jammer_needs_lora():
 def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
     """A higher coding rate corrects a lost payload symbol, but a preamble
     has no correction and a 20 ms period lands in most 12.5 ms preambles,
-    so at CR 4/7 and 4/8 the victim still misses the revocation. The control
-    at the same rate must still deliver it, or the miss would be the slower
-    link's rather than the jammer's."""
+    so at CR 4/7 and 4/8 the victim still misses the revocation while the
+    jammer is on, and most learn it soon afterwards. The longer frames collide
+    more, so more are late than at CR 4/5: 12 and 19 of 100 seeds. The control at the same rate must
+    deliver it within that window, or the miss would be the slower link's rather
+    than the jammer's."""
     phy = dataclasses.replace(red_team.JAMMED_REVOCATION_LORA_PHY, cr=cr)
 
     control = red_team._jammed_revocation_run(jam=False, lora=True, phy=phy)
-    assert control["victim_knows"], control
+    assert control["victim_knew_at_jam_end"], control
     assert control["delivery"] == 0.0, control
 
-    pulsed = red_team._jammed_revocation_run(
-        jam=True, lora=True, pulse=red_team.JAMMED_REVOCATION_LORA_PULSE, phy=phy
+    runs = red_team._jammed_lora_runs(
+        pulse=red_team.JAMMED_REVOCATION_LORA_PULSE, phy=phy
     )
-    assert pulsed["field_knows"], pulsed
-    assert not pulsed["victim_knows"], pulsed
-    assert pulsed["victim_admits"], pulsed
-    assert pulsed["victim_jammed"] > 0, pulsed
+    for run in runs:
+        assert not run["victim_knew_at_jam_end"], run
+        assert run["victim_jammed"] > 0, run
+    late = [run for run in runs if red_team._late(run)]
+    assert len(late) < len(runs) / 2, late
+
+
+# --- a recorded proof, replayed across a restart (design 51) ----------------
+
+
+def test_a_recorded_proof_lands_when_a_reboot_repeats_its_nonces(monkeypatch):
+    """The control for `attack_replayed_proof_after_restart`. Give every boot
+    the same nonce session, which is what wf-qnp6 was, and the same attacker
+    with the same recordings must get through. Otherwise the case's HELD would
+    say only that this attacker cannot win, not that fresh nonces stop it."""
+    derive = red_team.Simulation._session_entropy
+    monkeypatch.setattr(
+        red_team.Simulation,
+        "_session_entropy",
+        lambda self, name, boot: derive(self, name, 0),
+    )
+    finding = red_team.attack_replayed_proof_after_restart()
+    assert finding.verdict == red_team.GAP, finding.detail
+
+
+@pytest.mark.parametrize("seed", range(1, 6))
+def test_the_replayed_proof_verdict_is_not_one_seeds_draw(seed):
+    """Another seed moves the OGM schedule, the tick phases and the nonces, not
+    the defence."""
+    finding = red_team.attack_replayed_proof_after_restart(seed=seed)
+    assert finding.verdict == red_team.HELD, finding.detail
+
+
+# --- a seed draws the members' ogm schedule ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        lambda seed: red_team._outsider_run(1500.0, 5.0, seed=seed),
+        lambda seed: red_team.attack_replayed_proof_after_restart(seed=seed),
+    ],
+    ids=["outsider", "replayed-proof"],
+)
+def test_each_seed_draws_its_members_an_ogm_schedule(monkeypatch, run):
+    """A signed node's Trickle jitter comes from its MAC, its MAC from its key,
+    and its key from the mesh root. On one fixed root every seed runs the
+    members on one OGM schedule, and a verdict over many seeds is a single
+    draw of the timing it claims to average over (wf-94t4)."""
+    real, sims = red_team.Simulation, []
+
+    def record(*args, **kwargs):
+        sims.append(real(*args, **kwargs))
+        return sims[-1]
+
+    monkeypatch.setattr(red_team, "Simulation", record)
+    for seed in (1, 1, 2):
+        run(seed)
+    one, again, two = ([bytes(s.mac(n).bytes) for n in ("hq", "field")] for s in sims)
+    assert one == again
+    assert not set(one) & set(two)
 
 
 # --- the outsider's certificate requests, judged over seeds -----------------
@@ -374,19 +460,21 @@ def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
 def test_the_one_originator_certificate_request_verdict_is_not_one_seeds_draw():
     """`attack_outsider_from_range_buys_cert_requests` was judged on seed 0
     alone, and its HELD was that seed's draw. Seeds 1 to 5 change only the
-    nodes' tick phases and the junk's bytes, not the attack or the code under
+    members' OGM schedule and tick phases and the junk's bytes, not the attack or the code under
     it, so a verdict that is a property of the code holds on them too."""
     finding = red_team.attack_outsider_from_range_buys_cert_requests(seeds=range(1, 6))
     assert finding.verdict == red_team.HELD, finding.detail
 
 
-def test_the_certificate_request_bound_still_catches_fresh_originators():
-    """The control for the bound the case judges by: an outsider naming a
-    fresh originator per frame (#197) takes one fetch slot each, so the
-    members' requests in the flooded minute exceed what one fetch's backoff
-    schedule allows. A bound this run passed would not be measuring #194."""
-    run = red_team._outsider_run(1500.0, 5.0, fresh_originators=True)
-    assert run.member_cert_requests > red_team.CERT_REQUEST_BOUND
+def test_fresh_originators_buy_no_more_requests_than_one():
+    """Design 39's claim, on one run: with every `CertReq` drawn from one
+    budget, an outsider naming a fresh originator per frame (#197) buys the
+    members exactly the requests one made-up originator does, where before
+    it bought one fetch per in-flight slot (32 against 8 in this minute)."""
+    one = red_team._outsider_run(1500.0, 5.0, lazy=True)
+    fresh = red_team._outsider_run(1500.0, 5.0, fresh_originators=True)
+    assert fresh.member_cert_requests <= red_team.CERT_REQUEST_BOUND
+    assert fresh.member_cert_requests == one.member_cert_requests
 
 
 OUTSIDER_CASES = [
@@ -451,3 +539,26 @@ def test_a_skipped_seed_lost_its_quiet_minute_to_lockstep(seed):
         red_team._outsider_run(1500.0, 5.0, seed=seed)
     assert lost.value.lost > 0
     assert lost.value.overlapped == lost.value.lost, str(lost.value)
+
+
+def test_a_correctly_certified_signed_ogm_is_admitted():
+    """The control for every attack built on ``signed_ogm``: they expect a
+    refusal, and an OGM whose signature no longer matches the router's format
+    is refused whatever the certificate says.
+    """
+    m = red_team.mesh()
+    sim = red_team.Simulation(
+        [
+            red_team.Node("victim", credential=red_team.Credential()),
+            red_team.Node("eve"),
+        ],
+        [red_team.pair("victim", "eve", red_team.PerfectWire())],
+        mesh=m,
+    )
+    own = red_team.wf.PyKeypair.from_seed(red_team.EVE_SEED).derived_mac
+    keypair, cert = red_team._mint(m, own)
+    ogm = red_team.signed_ogm(keypair, cert, own, 1)
+    frame = red_team.forge.link_frame(red_team.wf.PyMac.BROADCAST, own, ogm)
+    sim.inject("eve", frame, at_s=0.5)
+    sim.run(until_s=1.0)
+    assert own in sim.driver("victim").neighbor_macs()
