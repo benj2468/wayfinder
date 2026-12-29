@@ -1409,11 +1409,19 @@ mod tests {
         assert_eq!(lost_at(3_600_000), 0);
     }
 
-    /// Every alarm change `ledger` has to tell, as of `now`.
-    fn alarms<const N: usize>(ledger: &mut SourceLedger<N>, now: u64) -> Vec<HopAlarm, 8> {
+    /// Every change `ledger` has to tell, as of `now`.
+    fn changes<const N: usize>(ledger: &mut SourceLedger<N>, now: u64) -> Vec<HopAlarm, 8> {
         let mut out = Vec::new();
         ledger.take_alarms(at(now), |alarm| out.push(alarm).expect("room"));
         out
+    }
+
+    /// The same, without those about one destination only.
+    fn alarms<const N: usize>(ledger: &mut SourceLedger<N>, now: u64) -> Vec<HopAlarm, 8> {
+        changes(ledger, now)
+            .into_iter()
+            .filter(|alarm| !matches!(alarm, HopAlarm::Cleared { .. }))
+            .collect()
     }
 
     /// Send `n` frames through `hop`, none of which is ever reported.
@@ -1514,6 +1522,37 @@ mod tests {
         assert_eq!(alarms(&mut ledger, 60_001).len(), 2);
         send(&mut ledger, at(60_100), mac(7), mac(6));
         assert!(alarms(&mut ledger, 60_100).is_empty());
+    }
+
+    /// Routing ranks a hop per destination, so it is told per destination.
+    #[test]
+    fn a_hop_is_cleared_for_each_destination_by_itself() {
+        let mut ledger = source::<2>();
+        lose(&mut ledger, 0, 16, mac(8), mac(5));
+        lose(&mut ledger, 0, 16, mac(9), mac(5));
+        assert_eq!(changes(&mut ledger, 60_000).len(), 2);
+        assert_eq!(ledger.failing_hops(mac(8)).collect::<Vec<_, 4>>(), [mac(5)]);
+        for _ in 0..32 {
+            send(&mut ledger, at(60_000), mac(8), mac(5));
+        }
+        ledger
+            .apply_report(at(60_100), mac(8), report(47, 0xffff_ffff))
+            .expect("known");
+        let cleared = |dest| HopAlarm::Cleared {
+            dest,
+            first_hop: mac(5),
+        };
+        assert_eq!(changes(&mut ledger, 60_100)[..], [cleared(mac(8))]);
+        assert_eq!(ledger.failing_hops(mac(8)).count(), 0);
+        assert_eq!(ledger.failing_hops(mac(9)).collect::<Vec<_, 4>>(), [mac(5)]);
+
+        // A row that makes way is no verdict any more.
+        send(&mut ledger, at(60_200), mac(7), mac(6));
+        send(&mut ledger, at(60_300), mac(8), mac(6));
+        assert_eq!(
+            changes(&mut ledger, 60_300)[..],
+            [cleared(mac(9)), HopAlarm::Recovered { first_hop: mac(5) }]
+        );
     }
 
     #[test]

@@ -27,6 +27,8 @@ mod echo_ratio_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
+mod failing_hop_tests;
+#[cfg(test)]
 mod late_path_tests;
 #[cfg(test)]
 mod long_path_tests;
