@@ -1860,6 +1860,58 @@ fn a_link_that_accepts_no_data_is_routed_around_to_its_node_and_still_sends() {
     }
 }
 
+/// On an authenticated mesh the route into a node is proven by the next-hop
+/// challenge, not by the echo, so `front` must not answer one on a link that
+/// takes no data in: `origin` then proves `relay` and its data arrives
+/// (wf-69ls). A link that only sends no data still takes it in, so there
+/// `front` answers and `origin` keeps the direct route.
+#[test]
+fn an_authenticated_link_that_accepts_no_data_proves_no_route_into_its_node() {
+    setup();
+    for (features, direct) in [
+        (
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            LinkFeatures {
+                tx_data: false,
+                ..Default::default()
+            },
+            true,
+        ),
+    ] {
+        let mut harness = a_partial_link_beside_a_relay(features);
+        let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+        for (i, name) in ["origin", "front", "relay", "station"].iter().enumerate() {
+            enable_auth(harness.get_machine_mut(name), &authority, i);
+        }
+        for _ in 0..6 {
+            harness.advance_trickle(Duration::from_secs(40));
+        }
+
+        let front = harness.get_machine("front").ident;
+        let relay = harness.get_machine("relay").ident;
+        assert_eq!(
+            best_hop(&harness, "origin", "front"),
+            Some(if direct { front } else { relay }),
+            "{features:?}"
+        );
+        harness
+            .get_machine_mut("origin")
+            .send_local(front, b"to the front");
+        harness.settle();
+        assert_eq!(
+            harness.get_machine("front").local_deliveries().len(),
+            1,
+            "{features:?}"
+        );
+    }
+}
+
 /// Turning `tx_data` off on a running node moves its traffic at once, in the
 /// report too, and turning it back on brings the direct route back.
 #[test]

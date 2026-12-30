@@ -1223,16 +1223,19 @@ impl<
             Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
                 f.tx_data
             }
-            // Next-hop proof rides the data gate: proof exists to decide which
-            // neighbor may *carry data*, so on a link that never transmits data
-            // it buys nothing and costs a challenge per unproven neighbor per
+            // A next-hop challenge rides the data gate: proof exists to decide
+            // which neighbor may *carry data*, so on a link that never transmits
+            // data it buys nothing and costs a challenge per unproven neighbor per
             // refresh interval — on a duty-cycle-limited link an operator
             // explicitly asked to stay quiet. Named rather than left to the
             // catch-all below, so adding a packet type is a decision instead of
             // a default.
-            Some(BatmanPacketType::NextHopChallenge) | Some(BatmanPacketType::NextHopResponse) => {
-                f.tx_data
-            }
+            Some(BatmanPacketType::NextHopChallenge) => f.tx_data,
+            // The response proves this node to the challenger, for the
+            // challenger's data *into* it over this link, so it rides the
+            // receive gate: a link that takes no data in drops that data
+            // (wf-69ls), while one that only sends none still takes it.
+            Some(BatmanPacketType::NextHopResponse) => f.rx_data,
             // A reachability probe rides the data gate for the plainest of
             // reasons: it exists to prove the data path. On a link that carries
             // no data it proves nothing, while still spending airtime an
@@ -2405,6 +2408,12 @@ impl<
             return RxOutcome::empty();
         }
         if packet_type == BatmanPacketType::NextHopChallenge {
+            // The answer goes out pinned, which dispatch does not re-gate, so
+            // the link's gate is read here (wf-69ls).
+            if !self.link_may_tx(iface_idx, Some(BatmanPacketType::NextHopResponse)) {
+                trace!(src = ?frame.src, "drop: next-hop challenge on a link we answer none on");
+                return RxOutcome::empty();
+            }
             let body = Self::inner_body(&frame.payload);
             return RxOutcome {
                 forward: self
@@ -8274,8 +8283,9 @@ mod link_features_tests {
              airtime on a link an operator asked to stay quiet"
         );
         assert!(
-            !r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)),
-            "tx_data gates a next-hop response for the same reason"
+            r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)),
+            "tx_data does not gate a next-hop response: it proves this node \
+             for data sent into it, which rx_data gates"
         );
         for ty in DELIVERY_TYPES {
             assert!(
@@ -8361,6 +8371,24 @@ mod link_features_tests {
         assert!(!r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
         assert!(r.link_may_tx(1, Some(BatmanPacketType::Ogm)));
         assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
+    }
+
+    /// A next-hop response proves to the challenger that it may send data
+    /// through this node over the link, so a link that takes no data in sends
+    /// none (wf-69ls). This node may still challenge there: it sends data out.
+    #[test]
+    fn rx_data_off_withholds_the_next_hop_response() {
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+        );
+        assert!(!r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)));
+        assert!(r.link_may_tx(0, Some(BatmanPacketType::NextHopChallenge)));
+        assert!(r.link_may_tx(1, Some(BatmanPacketType::NextHopResponse)));
     }
 
     /// Egress goes to an interface the neighbor has shown it hears, however
