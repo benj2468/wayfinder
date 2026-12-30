@@ -367,7 +367,18 @@ pub trait RouterOps {
     /// Whether interface `idx` may transmit a frame of this BATMAN packet type,
     /// per its configured [`LinkFeatures`]. `None` means "not a BATMAN frame,
     /// or a sub-type this build does not recognise", which is never gated.
-    fn link_may_tx(&self, idx: usize, packet_type: Option<BatmanPacketType>) -> bool;
+    /// `class` is the frame's [`classify`](Self::classify), held to the
+    /// link's lowest class (design 72 §3.2).
+    fn link_may_tx(
+        &self,
+        idx: usize,
+        packet_type: Option<BatmanPacketType>,
+        class: crate::class::Classified,
+    ) -> bool;
+
+    /// The class of an outgoing mesh packet, from its type byte on (design 72
+    /// §3.1).
+    fn classify(&self, packet: &[u8]) -> crate::class::Classified;
 
     /// This interface's participation gates.
     fn link_features(&self, idx: usize) -> LinkFeatures;
@@ -776,8 +787,17 @@ impl<
         Self::get_egress_interface(self, now, dest)
     }
 
-    fn link_may_tx(&self, idx: usize, packet_type: Option<BatmanPacketType>) -> bool {
-        Self::link_may_tx(self, idx, packet_type)
+    fn link_may_tx(
+        &self,
+        idx: usize,
+        packet_type: Option<BatmanPacketType>,
+        class: crate::class::Classified,
+    ) -> bool {
+        Self::link_may_tx(self, idx, packet_type, class)
+    }
+
+    fn classify(&self, packet: &[u8]) -> crate::class::Classified {
+        Self::classify(self, packet)
     }
 
     fn link_features(&self, idx: usize) -> LinkFeatures {
@@ -1133,7 +1153,7 @@ mod tests {
     #[test]
     fn link_features_round_trip_through_the_trait() {
         fn gate<R: RouterOps>(router: &mut R) -> (bool, bool) {
-            let before = router.link_may_tx(0, None);
+            let before = router.link_may_tx(0, None, crate::class::Classified::CONTROL);
             let off = LinkFeatures {
                 tx_ogm: false,
                 ..Default::default()

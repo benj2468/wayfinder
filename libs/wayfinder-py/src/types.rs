@@ -119,6 +119,8 @@ impl From<PyLinkFeatures> for LinkFeatures {
                 .tx_keepalive_interval_ms
                 .map(|interval_ms| KeepAliveConfig { interval_ms }),
             track_data: f.track_data,
+            // Not settable from Python yet: the link's speed decides (design 72 §3.2).
+            tx_priority_min: None,
         }
     }
 }
