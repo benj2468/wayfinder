@@ -200,6 +200,8 @@ macro_rules! router_for {
 pub mod config;
 
 pub mod auth;
+/// A frame's traffic class (design 72 §3.1), read from its application's mark.
+pub mod class;
 pub mod delivery;
 /// Per-link participation features ([`features::LinkFeatures`]), in the
 /// allocation-free core so the router can gate traffic on every deployment.
