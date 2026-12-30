@@ -8,7 +8,7 @@ tags:
     - area::routing
     - area::sim
 created_at: 2026-12-29T01:00:00Z
-updated_at: 2026-12-29T01:00:00Z
+updated_at: 2026-12-30T06:30:29Z
 ---
 
 🤖 **ml-engineer**: found while tracing wf-w0xy. After a relay dies, flows deliver less than the links would allow, and the source's originator table points at the TQ rather than at path selection.
@@ -34,6 +34,67 @@ To do:
 3. If the router loses more, trace where the TQ goes wrong: the reception window, the relays' own errors carried in the path TQ, or how old the last OGM is.
 
 `Failure.used` and `Failure.attainable` in the sweep give the flow's loss against the best route without the script. The best route there ignores the hop penalty, which costs 1 to 2 points itself.
+
+## A shorter echo window: more delivered on moving fields, less on still ones
+
+🤖 **ml-engineer**: step 4 of the list #657 adds to this bean, on `main` at a6d0462b. The router ranks a neighbour by how many of our last 16 OGMs it echoed (design 41), which on a 2 s schedule is about 24 s of history. This ran the router with that ranking cut to the newest 8 or 4. Which links count as two-way did not change. Open mesh, uncontended medium, simulator only.
+
+`sim/scenarios/moving_delivery.py`, seeds 5000-5079. Change in points of packets delivered against the window of 16, paired by field, 95% bootstrap over fields:
+
+| fields | 16 delivers | newest 8 | newest 4 |
+|---|---|---|---|
+| still | 84.5% | -0.52 [-0.77, -0.26] | -1.38 [-1.74, -1.02] |
+| deep still | 49.2% | -1.09 [-1.53, -0.67] | -2.66 [-3.01, -2.31] |
+| default (up to half move) | 85.8% | -0.58 [-0.82, -0.35] | -1.05 [-1.41, -0.69] |
+| moving, 10 to 25 m/s | 88.1% | +0.76 [+0.46, +1.08] | +0.28 [-0.01, +0.61] |
+| deep moving | 53.4% | +2.25 [+1.66, +2.84] | +2.62 [+1.88, +3.37] |
+
+- **The age of the echo ratio does cost the router delivery on moving fields.** Half the window counts less precisely and still delivers more there. How much of the router's whole loss is age is not measured by this.
+- **A shorter fixed window is not the fix.** It loses on still fields and on the default ones.
+- **It costs more sends and a few more loops on deep moving fields.** The newest 8 sends 11% more data frames there, and loses 0.07 points more packets to loops [+0.03, +0.13].
+- `mobility_sweep.py` (seeds 0-39, 200-2000 ms) agrees, and it judges routes by the geometry rather than by packets. On deep fields at 20 m/s, 72.7% of routes work with 16 and 79.3% with 8. On still deep fields it is 77.7% and 76.0%.
+- `reroute_sweep.py` (seeds 0-39, adverts alone) does not settle it. The median reroute is 2.4 s with both, over 27 and 23 measured failures.
+
+**A window that shortens itself keeps some of the gain.** This build uses the newest 8 only when their share differs from the older ones', either way, by half or more (4 echoes in 8), and all 16 otherwise. The threshold was chosen from 3, 4 and 5 on seeds 5000-5039. On 120 other fields, change in points against 16, for `--first-seed 6000 --seeds 80` and `--first-seed 7000 --seeds 40`:
+
+| fields | seeds 6000-6079 | seeds 7000-7039 |
+|---|---|---|
+| still | -0.31 [-0.53, -0.10] | -0.80 [-1.34, -0.33] |
+| deep still | -0.11 [-0.44, +0.22] | -0.53 [-1.09, +0.05] |
+| default | -0.07 [-0.28, +0.14] | +0.09 [-0.30, +0.50] |
+| moving | +0.36 [+0.11, +0.61] | +0.06 [-0.30, +0.43] |
+| deep moving | +1.57 [+1.12, +2.01] | +1.23 [+0.52, +1.93] |
+
+It still costs 0.3 to 0.8 points on still fields, and sends 7% more data frames on deep moving ones, so it is a lead and not a proposal. wf-m0vq has it.
+
+To repeat either, replace the `in_flight` and `window` lines of `echo_ratio` in `libs/batman/src/symmetry.rs` with this. The tables were measured on builds of exactly this code:
+
+```rust
+let in_flight = u8::from(bits & 1 == 0);
+let held = self.ring[iface].len() as u8;
+let keep = (W + in_flight).min(16); // W is 8 or 4
+let bits = bits & (u16::MAX >> (16 - keep));
+let window = held.min(keep).saturating_sub(in_flight);
+```
+
+For the window that shortens itself, `keep` is instead:
+
+```rust
+let keep = {
+    let new = 8 + in_flight;
+    let older = held.saturating_sub(new);
+    let newer_echoed = (bits & ((1 << new) - 1)).count_ones() as u8;
+    let older_echoed = (bits >> new).count_ones() as u8;
+    let differ = (newer_echoed * older).abs_diff(older_echoed * 8);
+    if older >= 4 && differ >= 4 * older { new } else { 16 }
+};
+```
+
+So an emission still in flight is left out of the newer 8 and is never among the older ones. The older ones are whatever is held beyond those, 7 or 8 once the ring is full, and with fewer than 4 of them the window stays at 16.
+
+Save the unchanged router's outcomes with `moving_delivery.py --first-seed N --seeds 80 --save FILE`, build the change, and run the same with `--against FILE`.
+
+**Left here:** steps 1 to 3 above. Once #657 is merged, `ml/README.md`, "Would another path metric close it?", should say that the sim agrees on the direction and that a shorter window is not the fix.
 
 ## The TQ names the best path less often since #563, and its picks are worth more
 
