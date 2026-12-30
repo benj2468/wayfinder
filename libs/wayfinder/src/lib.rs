@@ -1074,11 +1074,9 @@ impl<
             return None;
         }
         while let Some(due) = self.refloods.due(now) {
-            let (idx, kind) = match due {
-                reflood::Due::Reflood(_, idx) => (idx, BatmanPacketType::Ogm),
-                reflood::Due::Echo(_, idx) => (idx, BatmanPacketType::OgmEcho),
-            };
-            if !self.link_may_tx(idx, Some(kind)) {
+            let (reflood::Due::Reflood(_, idx) | reflood::Due::Echo(_, idx)) = due;
+            // An echo is gated as a re-flood is.
+            if !self.link_may_tx(idx, Some(BatmanPacketType::Ogm)) {
                 self.refloods.sent(due);
                 continue;
             }
@@ -1191,9 +1189,11 @@ impl<
 
     /// Whether interface `idx`'s features permit **transmitting** an outgoing
     /// BATMAN frame of sub-type `packet_type` onto it.  OGM re-floods require
-    /// [`tx_ogm`] and [`rx_data`] (a re-flood offers a route through this node,
-    /// which it cannot honour where it takes no data in); an `OgmEcho` requires
-    /// [`tx_ogm`] alone; data-plane frames (flooded broadcasts and directed
+    /// and their `OgmEcho` answers require [`tx_ogm`] and [`rx_data`]: a
+    /// re-flood offers a route through this node, and either one shows the
+    /// sender that this node hears it there, which verifies the link for the
+    /// sender's own route to this node (design 30). Where this node takes no
+    /// data in it can honour neither.  Data-plane frames (flooded broadcasts and directed
     /// unicast/multicast) require [`tx_data`]; any other sub-type (notably the
     /// lazy-cert control packets, which carry their own signature) is always
     /// permitted, as is `None` — a non-BATMAN frame or a sub-type this build
@@ -1207,13 +1207,11 @@ impl<
     pub fn link_may_tx(&self, idx: usize, packet_type: Option<BatmanPacketType>) -> bool {
         let f = self.link_features(idx);
         match packet_type {
-            // A re-flood offers a route through this node, which a link that
-            // takes no data in could not honour (wf-a4z6). This node's own OGM
-            // is emitted per link and is not gated here.
-            Some(BatmanPacketType::Ogm) => f.tx_ogm && f.rx_data,
-            // The echo is the answer an OGM re-flood would otherwise give, and
-            // offers no route.
-            Some(BatmanPacketType::OgmEcho) => f.tx_ogm,
+            // The echo is the answer an OGM re-flood would otherwise give.
+            // Either verifies a route into this node, which a link that takes
+            // no data in could not honour (wf-a4z6). This node's own OGM is
+            // emitted per link and is not gated here.
+            Some(BatmanPacketType::Ogm) | Some(BatmanPacketType::OgmEcho) => f.tx_ogm && f.rx_data,
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
             | Some(BatmanPacketType::UnicastTracked)
