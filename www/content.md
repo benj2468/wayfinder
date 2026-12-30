@@ -33,75 +33,75 @@ description: Self-healing, authenticated mesh routing over any radio, cable or t
 
 eyebrow: Open source
 title: Trusted Mesh
-lede: Self-healing, authenticated routing over any radio, cable or tunnel.
+lede: Self-healing, authenticated routing over any radio, cable or tunnel
 primary: Try it in your browser
 primary_href: /sim/sandbox/
 secondary: View on GitHub
 secondary_href: https://github.com/benj2468/wayfinder
-caption: A link drops. The traffic flows around it.
+caption: Links drop, routes re-form
 
 # Network
 
 eyebrow: Network
-title: No hub. No bottleneck.
+title: No hub, no bottleneck
 
-## No hub
+## Peer to peer
 
-Every node routes, and re-routes.
+Every node routes, and re-routes
 
 ## Every link at once
 
-Open link trait for any medium.
+One interface for any medium
 
 ## One codebase
 
-The same router on a microcontroller and on a server.
+Same router on microcontrollers and servers
 
 # Security
 
 eyebrow: Security
-title: Members Only.
+title: Members only
 
 ## Signed membership
 
-Network of trusted nodes only.
+Every node holds a signed certificate
 
 ## Authenticated routing
 
-Forged or replayed routes are dropped.
+Forged or replayed routes are dropped
 
 ## Revocation
 
-Cleanse compromised nodes.
+Evict compromised nodes
 
 # Applications
 
 eyebrow: Applications
-title: Your network, not a provider's.
+title: Your network, not a provider's
 
 ## Robot fleets
 
-Routes re-form as machines move. ROS 2 discovery works across the mesh.
+ROS 2 discovery and multicast work across the mesh
 
 ## Remote infrastructure
 
-Telemetry over inexpensive, low-power radios, with no service contract.
+Telemetry over inexpensive, low-power radios, with no service contract
 
 ## Public safety and defence
 
-No tower, grid or provider required.
+No tower, grid or provider required
 
 # Try
 
 eyebrow: See it work
-title: Break a mesh in your browser.
+title: Break a mesh in your browser
 text: Kill a relay and watch the traffic find another path. No install, no hardware.
 cta: Open the sandbox
 href: /sim/sandbox/
 
 # Footer
 
-tag: Secure mesh routing for the edge of the network.
+tag: Secure mesh routing for the edge of the network
 github: https://github.com/benj2468/wayfinder
 email: info@wayfndr.dev
-license: Open source under Apache-2.0.
+license: Open source under Apache-2.0
