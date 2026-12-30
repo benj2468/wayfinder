@@ -172,10 +172,15 @@ impl<
             // No OGM of theirs has been verified through this cert yet.
             last_ogm: None,
             held_until: 0,
+            cert_heard: 0,
         }) {
             Cached::Stored => {}
             Cached::RefusedLiveIdentity => {
                 tracing::trace!(?mac, "auth: dropping cert reply for a contested address");
+                return false;
+            }
+            Cached::RefusedOlder => {
+                tracing::trace!(?mac, "auth: dropping cert reply older than the cert in use");
                 return false;
             }
             Cached::RefusedFull => {
@@ -290,6 +295,7 @@ impl<
             // No OGM of theirs has been verified through this cert yet.
             last_ogm: None,
             held_until: 0,
+            cert_heard: 0,
         });
         Some(requester)
     }

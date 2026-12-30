@@ -608,6 +608,9 @@ enum Cached {
     /// Refused: the table is full of neighbors in use. See
     /// [`OgmAuth::cache_neighbor`].
     RefusedFull,
+    /// Refused: the member is using a certificate issued after this one. See
+    /// [`OgmAuth::cache_neighbor`].
+    RefusedOlder,
 }
 
 /// What the pairwise replay guard made of one frame's counter.
@@ -785,6 +788,8 @@ pub struct NeighborKeys {
     /// full cache; 0 until the neighbor answers a challenge. See
     /// [`hold_key`](OgmAuth::hold_key).
     held_until: u32,
+    /// The monotonic second at which this certificate last came in.
+    cert_heard: u32,
 }
 
 /// One next-hop proof challenge this node has issued and not yet resolved.

@@ -599,6 +599,9 @@ impl<
             }
         }
 
+        // Also for a certificate already cached: this records that it is still
+        // in use, which keeps a replayed older one out.
+        //
         // Deliberately discarded: a refusal does not change this OGM's verdict.
         // The certificate really is CA-signed and its signature really does
         // check out, so this stays a decision about what the node *caches*.
@@ -616,6 +619,7 @@ impl<
             raw_cert: *cert,
             last_ogm: Some((seqno, revocation_hash, signature)),
             held_until: 0,
+            cert_heard: 0,
         });
 
         // Fold in any revocation records this OGM carries — each independently
