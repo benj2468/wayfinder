@@ -131,6 +131,8 @@ the geometry: working, missing, over a weak (grey-zone) link, over a gone link
 (a neighbour out of earshot), a dead end or a loop. Gone links, dead ends and
 loops together are what movement costs: nothing measurable on the default
 fields, and on the deep ones mostly gone links (figures in its docstring).
+`sim/scenarios/moving_delivery.py` counts packets on fields where every radio
+moves and where none does, and compares two builds of the router field by field.
 Terrain and a contended medium are not drawn yet.
 
 ### A seed picks the OGM schedule too
