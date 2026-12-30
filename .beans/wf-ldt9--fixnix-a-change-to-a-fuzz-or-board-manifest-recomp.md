@@ -1,7 +1,7 @@
 ---
 # wf-ldt9
 title: 'fix(nix): a change to a fuzz or board manifest recompiles every dependency of the host packages'
-status: todo
+status: completed
 type: bug
 priority: low
 tags:
@@ -9,7 +9,7 @@ tags:
     - area::infra
     - effort::S
 created_at: 2026-12-30T09:14:09Z
-updated_at: 2026-12-30T09:14:09Z
+updated_at: 2026-12-30T17:44:02Z
 ---
 
 Changing a `Cargo.toml` that no host package builds from still changes the dependency build (`buildDepsOnly`) of the Nix host packages, so all their third-party crates recompile.
@@ -25,3 +25,20 @@ Changing a `Cargo.toml` that no host package builds from still changes the depen
 **Fix.** Leave those crates out of the host packages' source. Do it after #656, which changes the same filter, and keep them in the firmware packages' source. Check that cargo still loads the root workspace without them.
 
 Done when the `drvPath` above stays the same for both edits, held by a flake check like #656's `crate-sources`, and the host packages still build.
+
+## Summary of Changes
+
+The host packages' dependency builds now take their source from `depsSrc`
+(`nix/default.nix`), which is `commonArgs.src` without any directory that holds
+a `Cargo.toml` but is not a root workspace member (read from the root
+`Cargo.toml`). All four use it: `cargoArtifacts` and the static packages' and
+`wayfinder-web`'s dependency builds in `nix/default.nix`, and the HIL archive's in
+`libs/wayfinder-hil/nix/archive.nix`. The packages themselves still build from the
+full source, because `wayfinder-hil`'s tests `include_str!` the board manifests.
+
+`nix eval --raw .#wayfinder-tap-static.cargoArtifacts.drvPath` now stays the same
+when a `[[bin]]` is added to `libs/wayfinder/fuzz/Cargo.toml` or to
+`bins/wayfinder-esp32c6/Cargo.toml`, and still changes for a new feature in a
+member's manifest. The `deps-sources` flake check (`flake.nix`) holds this.
+`wayfinder-tap-static` and the HIL archive's dependency build were built on
+aarch64-linux from the narrowed source.

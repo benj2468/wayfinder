@@ -812,6 +812,23 @@
               done
               touch $out
             '';
+            # The host packages' dependency builds keep every manifest in their
+            # source, so a crate outside the root workspace (a fuzz target, a
+            # board) must not be in it: editing its manifest would recompile
+            # every third-party crate (wf-ldt9).
+            deps-sources = pkgs.runCommand "deps-sources" { } ''
+              for src in ${nixpkgs.wayfinder-tap-static.cargoArtifacts.src} ${
+                (nixpkgs.wayfinder-web.unwrapped or nixpkgs.wayfinder-web).cargoArtifacts.src
+              } ${nixpkgs.wayfinder-hil-archive.cargoArtifacts.src}; do
+                for kept in Cargo.toml Cargo.lock libs/batman/Cargo.toml libs/wayfinder-hil/Cargo.toml; do
+                  if [ ! -e "$src/$kept" ]; then echo "$src has no $kept" >&2; exit 1; fi
+                done
+                for other in libs/batman/fuzz libs/wayfinder-esp libs/wayfinder-py bins/wayfinder-esp32c6 bins/wayfinder-nrf52840; do
+                  if [ -e "$src/$other" ]; then echo "$src has $other" >&2; exit 1; fi
+                done
+              done
+              touch $out
+            '';
             # CI's cache push, on a throwaway store and a `file://` cache: a path
             # the cache already holds unsigned must end up signed, unless its
             # content is not what this job built. Nix refuses an unsigned path,
