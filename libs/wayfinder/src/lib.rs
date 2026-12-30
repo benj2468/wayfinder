@@ -6934,6 +6934,30 @@ mod ogm_auth_integration {
         );
     }
 
+    /// wf-0mj5 through the router: OGMs of originators heard through a
+    /// neighbour, more than the key cache holds, leave the neighbours' keys in
+    /// place, because the OGM gate tells auth who put each OGM on the air.
+    #[test]
+    fn originators_heard_through_a_relay_do_not_push_out_a_neighbours_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = router_with_auth(&authority, 1);
+        let neighbours = [2u8, 3, 4];
+        for n in neighbours {
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+            feed(&mut node, mac(n), &ogm);
+            // Re-broadcast by another neighbour, as it is in a real mesh.
+            feed(&mut node, mac(if n == 2 { 3 } else { 2 }), &ogm);
+        }
+        for n in 5..=(crate::auth::MAX_NEIGHBOR_KEYS as u8 + 8) {
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+            feed(&mut node, mac(2), &ogm);
+        }
+        let auth = node.auth().expect("auth");
+        for n in neighbours {
+            assert!(auth.has_live_key(mac(n)), "neighbour {n} lost its key");
+        }
+    }
+
     /// A neighbour's key is held for as long as the proof answered with it
     /// lasts, whatever this node's OGM schedule, and not much longer: a LoRa
     /// relay proves its neighbours every two minutes, a WiFi node every few

@@ -2617,6 +2617,26 @@ mod tests {
         }
     }
 
+    /// In a real mesh each neighbour's OGM is re-broadcast by its other
+    /// neighbours, so a relayed copy follows every direct one. That copy must
+    /// not take back the protection the direct one gave.
+    #[test]
+    fn a_relayed_copy_of_a_neighbours_ogm_keeps_it_protected() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=3 {
+            heard_from(&authority, &mut node, n, mac(n));
+            heard_from(&authority, &mut node, n, mac(n % 3 + 1));
+        }
+        for n in 4..40 {
+            heard_from(&authority, &mut node, n, mac(1));
+            assert!(
+                (1..=3).all(|m| node.has_live_key(mac(m))),
+                "pushed out by originator {n}"
+            );
+        }
+    }
+
     /// The rule above must not lock a neighbour out: with every slot taken by a
     /// neighbour nobody is using yet, a new neighbour still gets one, and an
     /// originator heard only through a relay does not.

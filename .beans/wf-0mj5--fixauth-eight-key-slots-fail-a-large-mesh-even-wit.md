@@ -54,6 +54,13 @@ neighbour keeps, and is refused otherwise
 
 **Measured** (the bean's harness, 60 radios, seeds 0-5, mean (worst)):
 128 routes / 8 keys 84.2% (76.0%) → 99.9% (99.8%); 16 routes / 8 keys
-22.2% (16.5%) → 69.2% (63.6%), which is the 16-route row with 64 keys
-(70.9%): the keys no longer cost anything. Default profile unchanged
-(99.9% both).
+22.2% (16.5%) → 69.2% (63.6%), both at `ebde41b9`. Default profile
+unchanged (99.9% both). What is left of the 16-route row's loss is likely
+the route table's, not the keys': the bean's 16 routes / 64 keys figure
+(70.9%) is close, but was measured on an earlier `main`, so the two are not
+a controlled comparison.
+
+**Tests.** `auth::pairwise::tests::relayed_originators_cannot_push_out_a_neighbours_key`,
+`a_relayed_copy_of_a_neighbours_ogm_keeps_it_protected`, and through
+`CentralRouter::handle_frame`,
+`ogm_auth_integration::originators_heard_through_a_relay_do_not_push_out_a_neighbours_key`.
