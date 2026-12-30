@@ -129,9 +129,16 @@ def test_control_traffic_and_short_frames_are_left_alone(signed):
 def test_on_the_field_grid_junk_is_flagged_like_a_drop():
     from delivery_reports import JUNK_ARMS, junk_attack
 
-    results = junk_attack((0,))
-    assert [r.arm for r in results] == list(JUNK_ARMS)
+    results = junk_attack((0, 2))
+    assert [(r.arm, r.seed) for r in results] == [
+        (arm, seed) for arm in JUNK_ARMS for seed in (0, 2)
+    ]
     for r in results:
-        assert r.delivered < 0.1
+        # Seed 0 goes back to the captured relay (`wf-7rb2`), so how much it
+        # delivers is not pinned. On seed 2 the other relay stays good.
+        if r.seed == 2:
+            assert r.delivered > 0.8
         assert r.flagged_after_s is not None and 0.0 < r.flagged_after_s < 20.0
-        assert not r.other_alarms
+        # The source tries `n22` instead (design 71), whose own route also
+        # crosses the captured relay at times.
+        assert r.other_alarms <= {"n22"}

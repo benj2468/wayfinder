@@ -12,7 +12,7 @@ A row is one `Choice`: one node's candidates toward one destination at one
 second, where the router held more than one path and a link row for every
 candidate. Each candidate carries its true cost now and `horizon_s` ahead,
 in the oracle's units (the link's cost plus the onward optimum from the
-neighbour), read off the noiseless delivery map. The cost is the caller's
+neighbour), read off the average-delivery map. The cost is the caller's
 choice of `oracle.LinkCost`: ETX by default, `oracle.delivery_cost` (`-ln p`)
 for what a path delivers with no per-hop retransmission (wf-8vpj). A policy is scored by
 its regret ahead: what its pick costs over the best candidate's cost, which is
@@ -44,7 +44,7 @@ ROUTER = "router"
 """The policy that picks what the router picked (`best_next_hop`)."""
 
 PRESENT_TRUTH = "present truth"
-"""The policy that picks the candidate cheapest now, by the noiseless map: a
+"""The policy that picks the candidate cheapest now, by the average-delivery map: a
 perfect reading of the present, which no reactive metric can beat."""
 
 
@@ -71,7 +71,8 @@ class Route:
     """Each candidate next hop, sorted, once each."""
     tq: tuple[float, ...]
     """The path TQ through each of `neighbors`, `/ 255`, as the router last
-    recorded it (`last_tq`, before any keep-alive overlay)."""
+    recorded it (`last_tq`, before the echo ratio and keep-alives that its
+    ranking also counts)."""
     router: str
     """The router's own next hop, one of `neighbors`."""
 
@@ -104,7 +105,7 @@ class Choice:
     """`[len(neighbors), len(link_trend.FEATURES)]`: each candidate link's
     forecast row at `t_s`."""
     delivery_now: np.ndarray
-    """Each candidate link's noiseless delivery at `t_s`, beside `quality`:
+    """Each candidate link's average delivery at `t_s`, beside `quality`:
     what the link carries next to what the router reads of it."""
 
 
@@ -157,7 +158,7 @@ def choices(
     router held no link row then or `history_s` before, so there is nothing
     to forecast from), or when its second has no label `horizon_s` ahead.
 
-    `delivery` maps each directed pair to its noiseless delivery per whole
+    `delivery` maps each directed pair to its average delivery per whole
     second, the same map `LinkSeries.delivery` is cut from. A candidate's
     cost is its link's `cost` plus the oracle's onward optimum from it to
     the destination under the same cost, both read at the same second.
@@ -332,9 +333,9 @@ class Bypasses:
     quality_direct: float
     """Mean link quality `/ 255` the router read to the destination."""
     delivery_relay: float
-    """Mean noiseless delivery of the link to the relay it picked."""
+    """Mean average delivery of the link to the relay it picked."""
     delivery_direct: float
-    """Mean noiseless delivery of the link to the destination."""
+    """Mean average delivery of the link to the destination."""
 
     @property
     def bypass_regret_share(self) -> float:
@@ -449,15 +450,15 @@ class Miss:
     """What the pick costs now over the cheapest candidate, in the row's
     `LinkCost`. `inf` when the pick has no route now."""
     first_hop: float
-    """The noiseless delivery of the link to the router's pick, now."""
+    """The average delivery of the link to the router's pick, now."""
     best_first_hop: float
-    """The noiseless delivery of the link to the cheapest candidate now."""
+    """The average delivery of the link to the cheapest candidate now."""
     tq_higher: bool
     """Whether the router's path TQ through its pick read strictly higher than
     through the cheapest candidate. When it did not, the pick was a TQ tie."""
     age_s: int | None
     """Seconds since this pick was last within the margin of the best among
-    the same candidates, judged on the noiseless map: how long ago the world
+    the same candidates, judged on the average-delivery map: how long ago the world
     moved under it. Not when the router chose it, which may be later. `None`
     when it was a miss at every second looked back over (`looked_back_s`)."""
     looked_back_s: int

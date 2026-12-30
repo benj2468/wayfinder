@@ -255,6 +255,7 @@ fn node(paths: &[NeighborStats], heard: &[(u8, u32)]) -> Engine {
         unflooded: 0,
         withheld: 0,
         last_withheld: 0,
+        failing: 0,
         last_seqno: paths[0].last_seqno,
         resync_watch: None,
         paths: paths.iter().cloned().collect(),

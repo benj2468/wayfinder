@@ -89,6 +89,7 @@ use crate::BroadcastSeqnoEntry;
 use crate::EMIT_TTL;
 use crate::EvictedSeqno;
 use crate::FullTable;
+use crate::HVec;
 use crate::KeepAliveStats;
 use crate::MAX_MCAST_DESTS;
 use crate::NeighborStats;
@@ -138,10 +139,29 @@ struct PathRank {
     not_looped: bool,
     /// The path's next OGM is not overdue.
     on_time: bool,
+    /// The next hop in use is not failing, or this is it, or this path brought
+    /// the newest number.
+    safe_to_leave_for: bool,
+    /// Data sent by this path arrives, as far as this node knows.
+    delivers: bool,
     /// The TQ after what this node knows of the link.
     tq: u8,
     /// The TTL of the path's last OGM where `tq` is 0, and 0 otherwise.
     ttl: u8,
+}
+
+/// Paths to one originator that are weighed against each other: those of a full
+/// record, and one that wants a slot in it.
+type Paths<'a> = HVec<&'a NeighborStats, 5, u8>;
+
+/// Gather `paths`, so that what weighs them is compiled once and not once per
+/// iterator type: about 1 KB of a board's flash.
+fn gathered<'a>(paths: impl Iterator<Item = &'a NeighborStats>) -> Paths<'a> {
+    let mut out = Paths::new();
+    for path in paths {
+        let _ = out.push(path);
+    }
+    out
 }
 
 /// Whether any record holds a path through `neighbor`.
@@ -248,9 +268,9 @@ impl<
                 && !Self::path_stale(now_ms, p, seed_ms)
                 && self.selectable(now, p.neighbor_ident)
         };
-        let eligible = record.paths.iter().filter(|p| usable(p));
+        let eligible = gathered(record.paths.iter().filter(|p| usable(p)));
         let current = record.best_next_hop;
-        let in_use = eligible.clone().find(|p| {
+        let in_use = eligible.iter().find(|p| {
             Some(p.neighbor_ident) == current
                 && !self.sends_no_data_to(p.neighbor_ident)
                 && !Self::looped(p)
@@ -263,10 +283,10 @@ impl<
                 // Not against `last_seqno`, which a neighbour this node cannot
                 // use may have brought.
                 !eligible
-                    .clone()
+                    .iter()
                     .any(|q| behind(q) < behind(p) && !self.sends_no_data_to(q.neighbor_ident))
             } else {
-                !self.path_late(now_ms, p, eligible.clone(), seed_ms)
+                !self.path_late(now_ms, p, &eligible, seed_ms)
             }
         });
         let bound = record.advertised_tq.filter(|_| holds);
@@ -341,7 +361,8 @@ impl<
     /// selection shares: a neighbor this node
     /// [can send data to](Self::sends_no_data_to), then one that has not missed
     /// its keep-alives, then a path no packet has [come back](Self::looped) by,
-    /// then one that is not [late](Self::path_late), then the highest
+    /// then one that is not [late](Self::path_late), then one that data is not
+    /// known to [get lost](Self::note_failing) on, then the highest
     /// [`effective_tq`](Self::effective_tq), and between paths where that is 0,
     /// the one whose OGM has come the fewest hops (design 66), with refused
     /// neighbors placed as [`rank`](Self::rank) says. A tie goes to the next hop
@@ -355,6 +376,12 @@ impl<
     /// Nodes whose links to the originator all stopped sending would otherwise
     /// hold each other's old offers, a loop, until those age out.
     ///
+    /// While the next hop in use is failing and the newest number has not been
+    /// re-flooded, a path without that number ranks below it and below every path
+    /// with the number. Nodes that share a relay find it failing together, and
+    /// each still holds what the others offered while they used it (design 71 §5).
+    /// After the re-flood [`select_path`](Self::select_path) has its own bound.
+    ///
     /// `keep` is `dyn` so that the ranking is compiled once, not once per
     /// caller: about 1.1 KB of a board's flash.
     fn best_ranked<'a>(
@@ -365,12 +392,17 @@ impl<
         seed_ms: u32,
     ) -> Option<&'a NeighborStats> {
         let current = record.best_next_hop;
-        let eligible = record.paths.iter().filter(|p| keep(p));
-        eligible.clone().max_by_key(|p| {
-            (
-                self.rank(now, p, eligible.clone(), seed_ms),
-                Some(p.neighbor_ident) == current,
-            )
+        let leaving =
+            record.advertised_tq.is_none() && current.is_some_and(|hop| record.is_failing(hop));
+        let eligible = gathered(record.paths.iter().filter(|p| keep(p)));
+        eligible.iter().copied().max_by_key(|p| {
+            let in_use = Some(p.neighbor_ident) == current;
+            let rank = PathRank {
+                safe_to_leave_for: !leaving || in_use || p.last_seqno == record.last_seqno,
+                delivers: !record.is_failing(p.neighbor_ident),
+                ..self.rank(now, p, &eligible, seed_ms)
+            };
+            (rank, in_use)
         })
     }
 
@@ -389,11 +421,14 @@ impl<
     /// that is alive, late ones included, unless one of `others` is refused. Then
     /// it stays in good order: a member can make an honest path look like a loop
     /// (design 62 §3.3), and one that swallows data would win the route back.
-    fn rank<'a>(
+    ///
+    /// Says nothing of whether data [arrives](Self::note_failing) by the path,
+    /// which `best_ranked` adds. So that does not decide who gets a slot.
+    fn rank(
         &self,
         now: core::time::Duration,
         path: &NeighborStats,
-        others: impl Iterator<Item = &'a NeighborStats> + Clone,
+        others: &Paths,
         seed_ms: u32,
     ) -> PathRank {
         let now_ms = Millis::from_duration(now);
@@ -402,7 +437,7 @@ impl<
                 && !Self::path_silent(now_ms, path, seed_ms));
         let alive = !self.keepalive_missed(now, path.neighbor_ident);
         let not_looped = !Self::looped(path);
-        let no_loop = not_looped || others.clone().any(|p| self.refused(p.neighbor_ident));
+        let no_loop = not_looped || others.iter().any(|p| self.refused(p.neighbor_ident));
         let on_time = !self.path_late(now_ms, path, others, seed_ms);
         let tier = if self.refused(path.neighbor_ident) {
             u8::from(alive)
@@ -423,6 +458,8 @@ impl<
             alive,
             not_looped,
             on_time,
+            safe_to_leave_for: true,
+            delivers: true,
             tq,
             ttl,
         }
@@ -444,7 +481,12 @@ impl<
     /// The next hop in use never loses its slot, so this cannot move traffic by
     /// itself. A path selection could not use at all goes before any it could,
     /// so an unproven sender cannot push out a proven backup.
-    fn displace_weakest(&mut self, now: core::time::Duration, orig: Mac, newcomer: NeighborStats) {
+    pub(crate) fn displace_weakest(
+        &mut self,
+        now: core::time::Duration,
+        orig: Mac,
+        newcomer: NeighborStats,
+    ) {
         // The cache must name the hop in use as of now to protect it: the one
         // it names may have aged out since the last OGM.
         self.refresh_selection(now, orig);
@@ -454,16 +496,13 @@ impl<
             return;
         };
         let fresh = |p: &NeighborStats| !Self::path_stale(now_ms, p, seed_ms);
-        let usable = record
-            .paths
-            .iter()
-            .chain(core::iter::once(&newcomer))
-            .filter(|p| fresh(p) && self.selectable(now, p.neighbor_ident));
+        let all = record.paths.iter().chain(core::iter::once(&newcomer));
+        let usable = gathered(all.filter(|p| fresh(p) && self.selectable(now, p.neighbor_ident)));
         let worth = |p: &NeighborStats| {
             (
                 fresh(p),
                 self.selectable(now, p.neighbor_ident),
-                self.rank(now, p, usable.clone(), seed_ms),
+                self.rank(now, p, &usable, seed_ms),
             )
         };
         let weakest = record
@@ -479,13 +518,14 @@ impl<
         if worth(&newcomer) <= weakest_worth {
             return;
         }
-        if let Some(path) = self
-            .originator_table
-            .get_mut(&orig)
-            .and_then(|record| record.paths.get_mut(slot))
+        // It borrows the table, until it is dropped.
+        drop(usable);
+        if let Some(record) = self.originator_table.get_mut(&orig)
+            && let Some(path) = record.paths.get_mut(slot)
         {
             trace!(?orig, displaced = ?path.neighbor_ident, by = ?newcomer.neighbor_ident, "path slot taken");
             *path = newcomer;
+            record.failing &= !(1 << slot);
             self.path_displacements = self.path_displacements.saturating_add(1);
         }
     }
@@ -497,10 +537,13 @@ impl<
     ///   overdue by more than one and a half of its own intervals, and the
     ///   other holds a number at least [`LATE_SEQNO_LAG`] newer that it heard
     ///   that much later (design 34).
-    ///   The numbers of a [refused](Self::note_refused) neighbor do not count
+    ///   The numbers of a [refused](Self::note_refused) neighbor, or of one
+    ///   this node [sends no data to](Self::sends_no_data_to), do not count
     ///   here against one that is still heard from, about any originator. A
     ///   wormhole delivers every advert, and so makes an honest path that loses
-    ///   some look late beside it (design 36 §11.1).
+    ///   some look late beside it (design 36 §11.1). A neighbor on a link that
+    ///   carries no data can do the same, and a late path then ranks behind a
+    ///   refused one (wf-jcoh).
     /// - It has been silent for more than [`SINK_AFTER_OGMS`] of its intervals,
     ///   and another path holds any newer number (design 62). This is what puts
     ///   a silent route at the bottom long before
@@ -516,26 +559,21 @@ impl<
     ///
     /// [`LATE_SEQNO_LAG`]: crate::LATE_SEQNO_LAG
     /// [`SINK_AFTER_OGMS`]: crate::SINK_AFTER_OGMS
-    fn path_late<'a>(
-        &self,
-        now: Millis,
-        path: &NeighborStats,
-        mut others: impl Iterator<Item = &'a NeighborStats>,
-        seed_ms: u32,
-    ) -> bool {
+    fn path_late(&self, now: Millis, path: &NeighborStats, others: &Paths, seed_ms: u32) -> bool {
         let interval_ms = Self::expected_interval_ms(path.interval_estimate_ms, seed_ms);
         let late_ms = interval_ms.saturating_add(interval_ms / 2);
         let silent_ms = now.elapsed_since(path.last_heard);
         let sunk = Self::path_silent(now, path, seed_ms);
         let own_refused = self.refused(path.neighbor_ident);
         silent_ms > late_ms
-            && others.any(|q| {
+            && others.iter().any(|q| {
                 let ahead = q.last_seqno.wrapping_sub(path.last_seqno) as i32;
                 (sunk && ahead > 0)
                     || (ahead >= crate::LATE_SEQNO_LAG
                         && q.last_heard.elapsed_since(path.last_heard) > late_ms
                         && (own_refused
-                            || !self.refused(q.neighbor_ident)
+                            || !(self.refused(q.neighbor_ident)
+                                || self.sends_no_data_to(q.neighbor_ident))
                             || !self.heard_within(now, path.neighbor_ident, late_ms)))
             })
     }
@@ -577,6 +615,40 @@ impl<
         }
         self.refresh_selection(now, destination);
         true
+    }
+
+    /// Note whether the data this node sends to `destination` through `neighbor`
+    /// is failing to arrive. While it is, any other path in good order is used
+    /// instead; it is still used if it is all there is.
+    ///
+    /// Only for the router to say, from end-to-end reports it has verified.
+    /// Ignored without a path through `neighbor`, so say it again when one is
+    /// learned.
+    pub fn note_failing(
+        &mut self,
+        now: core::time::Duration,
+        destination: Mac,
+        neighbor: Mac,
+        failing: bool,
+    ) {
+        let Some(record) = self.originator_table.get_mut(&destination) else {
+            return;
+        };
+        let mut paths = record.paths.iter();
+        let Some(slot) = paths.position(|p| p.neighbor_ident == neighbor) else {
+            return;
+        };
+        let bits = record.failing & !(1 << slot) | u8::from(failing) << slot;
+        if bits != record.failing {
+            debug!(
+                ?destination,
+                ?neighbor,
+                failing,
+                "next hop delivery changed"
+            );
+            record.failing = bits;
+            self.refresh_selection(now, destination);
+        }
     }
 
     /// Whether `neighbor` has brought an OGM, of any originator, in the last
@@ -1413,9 +1485,7 @@ impl<
         let before = self.originator_table.len();
 
         for record in self.originator_table.values_mut() {
-            record
-                .paths
-                .retain(|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
+            record.retain_paths(&|p| !Self::path_stale(Millis::from_duration(now), p, seed_ms));
         }
         self.forget_disabled_keepalives(seed_ms);
         self.symmetry.realign();
@@ -2049,9 +2119,7 @@ impl<
             self.originator_table.retain(|mac, _| revoked_mac != *mac);
             self.retain_evicted(|e| e.orig != revoked_mac);
             for record in self.originator_table.values_mut() {
-                record
-                    .paths
-                    .retain(|path| revoked_mac != path.neighbor_ident);
+                record.retain_paths(&|path| revoked_mac != path.neighbor_ident);
             }
             // A revoked neighbor's next-hop proof is worthless: it was
             // answered before the revocation, and must not keep carrying data
@@ -2313,6 +2381,7 @@ impl<
                 unflooded: restored.map_or(0, |r| r.unflooded),
                 withheld: 0,
                 last_withheld: 0,
+                failing: 0,
                 // A re-learn continues the evicted record's high-water, so a
                 // copy of a seqno already flooded is a stale copy below. A first
                 // sighting has none, and is seeded from this OGM's own number.
@@ -2890,7 +2959,7 @@ impl<
     /// it lacked. The record itself stays, with its high-water, even if this
     /// empties it; `purge_stale` removes an empty record as it does a
     /// fully aged one.
-    fn withdraw_echoed_path(
+    pub(crate) fn withdraw_echoed_path(
         &mut self,
         now: core::time::Duration,
         orig: Mac,
@@ -2901,7 +2970,7 @@ impl<
             return;
         };
         let before = record.paths.len();
-        record.paths.retain(|p| {
+        record.retain_paths(&|p| {
             p.neighbor_ident != neighbor || seqno.wrapping_sub(p.last_seqno).cast_signed() <= 0
         });
         if record.paths.len() != before {
@@ -7299,6 +7368,30 @@ mod tests {
             feed(&mut engine, 20, &ogm_via(4, 2, 3, 255));
             let now = core::time::Duration::from_secs(20);
             assert_eq!(engine.next_hop(now, mac(4)), Some(mac(expected)));
+        }
+    }
+
+    /// A neighbour we send no data to can bring every number first, as a
+    /// wormhole does, and must not make the honest path late beside it either:
+    /// that put the refused one ahead of it (wf-jcoh). Once the honest
+    /// neighbour has fallen silent it is late again.
+    #[test]
+    fn a_neighbour_that_gets_no_data_makes_only_a_silent_one_late() {
+        for (alive, expected) in [(true, 3), (false, 2)] {
+            let mut engine = engine_refusing_2_for_3();
+            engine.set_sends_data(1, false);
+            engine.note_proven(core::time::Duration::ZERO, mac(5), 1);
+            feed(&mut engine, 10, &ogm_via(4, 5, 2, 255));
+            if alive {
+                feed(&mut engine, 18, &ogm_via(3, 3, 1, 255));
+            }
+            feed(&mut engine, 20, &ogm_via(4, 5, 3, 255));
+            let now = core::time::Duration::from_secs(20);
+            assert_eq!(
+                engine.next_hop(now, mac(4)),
+                Some(mac(expected)),
+                "alive: {alive}"
+            );
         }
     }
 

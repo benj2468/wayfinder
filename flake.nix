@@ -579,10 +579,7 @@
                 opentofu
                 nixos-anywhere
                 # The wayfndr.dev landing page (`www/`) has no build step, but
-                # its deploy does: `wrangler pages deploy` is npm-distributed,
-                # and `prettier` is what treefmt formats the page with. Node is
-                # here for those two and nothing else — the site itself ships
-                # no JavaScript toolchain.
+                # the sandbox module's tests run on Node (`just sandbox-wasm`).
                 nodejs_22
                 # ESP32 (Xtensa) toolchain management and flashing — see the
                 # `espupWrapped` comment above for why the compiler itself
@@ -802,6 +799,36 @@
                   done
                   touch $out
                 '';
+            # A file no crate reads must not be in the source the crates are
+            # built from: each commit that touches it recompiles them all.
+            crate-sources = pkgs.runCommand "crate-sources" { } ''
+              for src in ${nixpkgs.wayfinder-tap-static.src} ${nixpkgs.firmware-esp32c6.src}; do
+                for kept in Cargo.toml libs/batman/src/lib.rs; do
+                  if [ ! -e "$src/$kept" ]; then echo "$src has no $kept" >&2; exit 1; fi
+                done
+                for other in .beans .gitleaks.toml docs ml nix scripts sim www; do
+                  if [ -e "$src/$other" ]; then echo "$src has $other" >&2; exit 1; fi
+                done
+              done
+              touch $out
+            '';
+            # The host packages' dependency builds keep every manifest in their
+            # source, so a crate outside the root workspace (a fuzz target, a
+            # board) must not be in it: editing its manifest would recompile
+            # every third-party crate (wf-ldt9).
+            deps-sources = pkgs.runCommand "deps-sources" { } ''
+              for src in ${nixpkgs.wayfinder-tap-static.cargoArtifacts.src} ${
+                (nixpkgs.wayfinder-web.unwrapped or nixpkgs.wayfinder-web).cargoArtifacts.src
+              } ${nixpkgs.wayfinder-hil-archive.cargoArtifacts.src}; do
+                for kept in Cargo.toml Cargo.lock libs/batman/Cargo.toml libs/wayfinder-hil/Cargo.toml; do
+                  if [ ! -e "$src/$kept" ]; then echo "$src has no $kept" >&2; exit 1; fi
+                done
+                for other in libs/batman/fuzz libs/wayfinder-esp libs/wayfinder-py bins/wayfinder-esp32c6 bins/wayfinder-nrf52840; do
+                  if [ -e "$src/$other" ]; then echo "$src has $other" >&2; exit 1; fi
+                done
+              done
+              touch $out
+            '';
             # CI's cache push, on a throwaway store and a `file://` cache: a path
             # the cache already holds unsigned must end up signed, unless its
             # content is not what this job built. Nix refuses an unsigned path,

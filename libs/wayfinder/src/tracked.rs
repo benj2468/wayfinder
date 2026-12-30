@@ -275,12 +275,15 @@ impl<
         Some((next_hop, len))
     }
 
-    /// Raise or clear the alarm of every first hop whose verdicts changed it.
+    /// Raise or clear the alarm of every first hop whose verdicts changed it, and
+    /// tell the engine, which ranks a failing one last (design 71). Not on an open
+    /// mesh, where anybody can forge a report.
     fn tell_delivery_alarms(&mut self, now: Duration) {
         if TRACKED_DESTS == 0 {
             return;
         }
         let subject = |hop: Mac| Subject::Node(NodeId::new(hop.as_bytes()));
+        let trusted = self.auth.is_some();
         self.sent_ledger.take_alarms(now, |alarm| match alarm {
             HopAlarm::Failing {
                 dest,
@@ -296,12 +299,34 @@ impl<
                     NodeId::new(dest.as_bytes()),
                     u32::from(ratio) * 100 / 255
                 );
+                if trusted {
+                    self.batman.note_failing(now, dest, first_hop, true);
+                }
+            }
+            HopAlarm::Cleared { dest, first_hop } => {
+                if trusted {
+                    self.batman.note_failing(now, dest, first_hop, false);
+                }
             }
             HopAlarm::Recovered { first_hop } => {
                 debug!(?first_hop, "data is being delivered again");
                 wayfinder_alarm::clear(AlarmKind::DataNotDelivered, &subject(first_hop));
             }
         });
+    }
+
+    /// Tell the engine which next hops are failing for the originator of `ogm`,
+    /// which it has just handled: that may have added a path, and a relay must not
+    /// clear its record by keeping silent until its old one is gone.
+    pub(crate) fn mark_failing_paths(&mut self, now: Duration, ogm: &[u8]) {
+        if TRACKED_DESTS == 0 || self.auth.is_none() {
+            return;
+        }
+        if let Ok((ogm, _)) = batman::wire::BatmanOgmPacket::ref_from_prefix(ogm) {
+            for hop in self.sent_ledger.failing_hops(ogm.orig) {
+                self.batman.note_failing(now, ogm.orig, hop, true);
+            }
+        }
     }
 
     /// Take back `packet`, a tracked data packet that was built and then could
@@ -569,7 +594,9 @@ impl<
         if TRACKED_DESTS != 0 {
             self.sent_ledger.clear();
             // At once, because a revoked node never polls again. With no rows
-            // left, the time is not read.
+            // left, the ledger does not read the time. The engine's selection
+            // would, but it is told nothing with auth gone, and is reset with a
+            // new one.
             self.tell_delivery_alarms(Duration::ZERO);
         }
         if REPORTING_SOURCES != 0 {
@@ -1228,5 +1255,115 @@ mod tests {
         assert_eq!(pair.sink.delivery_counters().reports_unsent, 1);
         assert!(drain(&mut pair.sink, 60_000).is_empty());
         assert_eq!(pair.sink.delivery_counters().reports_unsent, 1);
+    }
+
+    /// `source` holds a path to `mac(4)` through the relays `mac(2)`, the better
+    /// one, and `mac(3)`. Nothing it sends is ever reported.
+    struct TwoRelays {
+        source: Router,
+        /// What signs the destination's adverts, on an authenticated mesh.
+        dest: Option<auth::OgmAuth>,
+        seqno: u32,
+    }
+
+    impl TwoRelays {
+        fn new(authenticated: bool) -> Self {
+            let mut source = Router::with_capacities(mac(1));
+            source.set_boot_epoch(EPOCH).expect("first epoch");
+            source.set_link_features(0, track());
+            let dest = authenticated.then(|| {
+                let authority = Authority::from_seed(&[9; 32], 0xABCD);
+                source.set_auth(member(&authority, 1, mac(1), 1_000_000));
+                member(&authority, 4, mac(4), 1_000_000)
+            });
+            Self {
+                source,
+                dest,
+                seqno: 0,
+            }
+        }
+
+        /// The destination's next advert reaches the source through `relays`, in
+        /// that order. The poorer one goes first: once the source has passed the
+        /// number on, it may no longer move to an offer that is worse (design 47).
+        fn advert(&mut self, now: u64, relays: &[u8]) {
+            self.seqno += 1;
+            let (mut ogm, mut len) = crate::auth::testutil::bare_ogm(mac(4), self.seqno);
+            if let Some(dest) = &mut self.dest {
+                len = dest.augment_ogm(0, &mut ogm, len).expect("room");
+            }
+            for &relay in relays {
+                let (header, _) =
+                    batman::wire::BatmanOgmPacket::mut_from_prefix(&mut ogm).expect("header");
+                header.tq = if relay == 2 { 250 } else { 200 };
+                let mut bytes = Vec::new();
+                bytes.extend_from_slice(&Mac::BROADCAST.0);
+                bytes.extend_from_slice(&mac(relay).0);
+                bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+                bytes.extend_from_slice(&ogm[..len]);
+                let frame = LinkFrame::ref_from_bytes(&bytes).expect("link frame");
+                if self.dest.is_some() {
+                    self.source.batman.note_proven(at(now), mac(relay), 0);
+                } else {
+                    self.source.batman.note_exempt(mac(relay), 0);
+                }
+                let mut buf = [0u8; 1024];
+                self.source
+                    .handle_frame(at(now), 0, frame, &mut buf, &mut ());
+            }
+        }
+
+        fn next_hop(&self, now: u64) -> Option<Mac> {
+            self.source.batman.next_hop(at(now), mac(4))
+        }
+
+        /// Lose enough through the better relay for the alarm, at 15 s.
+        fn lose_through_the_better_one(&mut self) {
+            for second in 1..=15 {
+                self.advert(second * 1_000, &[3, 2]);
+                if second == 5 {
+                    assert_eq!(self.next_hop(5_000), Some(mac(2)));
+                    for _ in 0..16 {
+                        send(&mut self.source, 5_000, mac(4)).expect("sent");
+                    }
+                }
+            }
+            drain(&mut self.source, 15_000);
+        }
+    }
+
+    /// Design 71 §3. Staying silent until its path is gone does not clear a
+    /// relay, because the ledger outlives the path.
+    #[test]
+    fn a_failing_hop_is_left_until_its_alarm_clears() {
+        let mut mesh = TwoRelays::new(true);
+        mesh.lose_through_the_better_one();
+        assert_eq!(mesh.next_hop(15_000), Some(mac(3)));
+
+        for second in 16..=40 {
+            mesh.advert(second * 1_000, &[3]);
+        }
+        mesh.source.batman.purge_stale(at(40_000));
+        let paths = |mesh: &TwoRelays| mesh.source.originator_table().next().unwrap().paths.len();
+        assert_eq!(paths(&mesh), 1, "the relay's path is gone");
+        mesh.advert(41_000, &[3, 2]);
+        assert_eq!(paths(&mesh), 2);
+        assert_eq!(mesh.next_hop(41_000), Some(mac(3)));
+
+        for second in 42..=200 {
+            mesh.advert(second * 1_000, &[3, 2]);
+        }
+        drain(&mut mesh.source, 200_000);
+        assert_eq!(mesh.next_hop(200_000), Some(mac(2)), "the alarm has faded");
+    }
+
+    /// Anybody can forge a report on an open mesh, or keep one from arriving.
+    #[test]
+    fn an_open_mesh_does_not_route_by_delivery() {
+        let mut mesh = TwoRelays::new(false);
+        mesh.lose_through_the_better_one();
+        let failing = mesh.source.sent_ledger.failing_hops(mac(4));
+        assert_eq!(failing.collect::<Vec<_>>(), [mac(2)]);
+        assert_eq!(mesh.next_hop(15_000), Some(mac(2)));
     }
 }

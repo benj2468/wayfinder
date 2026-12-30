@@ -27,6 +27,8 @@ mod echo_ratio_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
+mod failing_hop_tests;
+#[cfg(test)]
 mod late_path_tests;
 #[cfg(test)]
 mod long_path_tests;
@@ -882,6 +884,10 @@ pub struct OriginatorRecord {
     /// one neighbour could use up the wait with copies of a single number: its
     /// path need not show that it brought one, since a record holds only four.
     pub last_withheld: u32,
+    /// The [`paths`](Self::paths) whose neighbor data to this originator is not
+    /// arriving through, one bit per slot (design 71). A copy of what the router
+    /// knows, set by [`BatmanEngine::note_failing`].
+    pub failing: u8,
     /// Highest OGM sequence number seen from this originator, compared under
     /// [`SeqnoBands::OGM`] so the counter's wrap past `u32::MAX` reads as a
     /// small step forward rather than a plunge backwards.
@@ -951,6 +957,35 @@ impl OriginatorRecord {
     /// brought it.
     pub(crate) fn owes_reflood(&self, seqno: u32) -> bool {
         self.last_seqno.wrapping_sub(seqno) < u32::from(self.unflooded)
+    }
+
+    /// Whether data to this originator is [not arriving](Self::failing) through
+    /// `neighbor`.
+    fn is_failing(&self, neighbor: Mac) -> bool {
+        self.failing != 0
+            && self
+                .paths
+                .iter()
+                .position(|p| p.neighbor_ident == neighbor)
+                .is_some_and(|slot| self.failing >> slot & 1 == 1)
+    }
+
+    /// Drop every path that `keep` refuses, and what [`failing`](Self::failing)
+    /// says of it. Paths are only ever dropped here, or the bits left would
+    /// describe their neighbors.
+    fn retain_paths(&mut self, keep: &dyn Fn(&NeighborStats) -> bool) {
+        let was = self.failing;
+        let (mut slot, mut kept) = (0, 0);
+        self.failing = 0;
+        self.paths.retain(|p| {
+            let stays = keep(p);
+            if stays {
+                self.failing |= (was >> slot & 1) << kept;
+                kept += 1;
+            }
+            slot += 1;
+            stays
+        });
     }
 }
 

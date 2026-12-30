@@ -18,7 +18,7 @@ Split out whichever are worth doing; scrap the rest.
 - [x] **Self path** (`libs/batman/src/engine.rs:1570`): an OGM whose link source is our own MAC is learned as a path through ourselves. `handle_keepalive` has the check.
 - [x] **Ping loss** (`libs/wayfinder/src/ping.rs:552`): with more than 16 probes in flight, the oldest is counted lost before its reply can arrive.
 - [x] **Revocation purge** (`settle_auth_changes` in `libs/wayfinder/src/lib.rs`): the over-the-air path does not drop the revoked node's link-quality rows. Call `purge_revoked`.
-- [ ] **Unpinned CI code** (`.github/`): `cachix/install-nix-action@v31`, the docker actions and `wrangler@4` run by movable tag in jobs that hold publishing secrets.
+- [x] **Unpinned CI code** (`.github/`): `cachix/install-nix-action@v31`, the docker actions and `wrangler@4` run by movable tag in jobs that hold publishing secrets. The images those jobs pull by tag are wf-ppn5.
 - [ ] **`just ci` gap** (`justfile`, `test-workspace`): it omits CI's `-p wayfinder-server --features embedded` run.
 - [ ] **Dead script**: `scripts/ci-nix-record-built.sh` has no reference in the tree.
 - [ ] **Dead enum**: `rylr998::EmcCertificationMode` is used nowhere.

@@ -42,6 +42,7 @@ on:
       - "www/**"
       - "assets/logo/**"
       - "scripts/build-site.sh"
+      - "scripts/render-site.py"
       - ".github/workflows/site.yml"
       # What the simulation lab's results are computed from — kept in step
       # with scripts/sim-inputs-hash.py, which decides whether to regenerate.
@@ -72,7 +73,7 @@ jobs:
       name: site
       url: https://wayfndr.dev
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Are the simulation lab's results current?
         id: sim
         run: |
@@ -115,7 +116,9 @@ jobs:
           # the live page stale with nothing red to say so.
           : "${CLOUDFLARE_API_TOKEN:?secret CLOUDFLARE_API_TOKEN is not set}"
           : "${CLOUDFLARE_ACCOUNT_ID:?variable CLOUDFLARE_ACCOUNT_ID is not set}"
-          npx --yes wrangler@4 pages deploy dist/site \
+          # From the nixpkgs that `flake.lock` pins, not npm's newest release:
+          # this step holds the token.
+          nix shell --inputs-from . nixpkgs#wrangler --command wrangler pages deploy dist/site \
             --project-name "$PROJECT" \
             --branch main \
             --commit-hash "$GITHUB_SHA"

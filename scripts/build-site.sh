@@ -28,6 +28,15 @@ cp "$root/assets/logo/wayfinder-icon.svg" "$out/favicon.svg"
 cp "$root/assets/logo/wayfinder-mark.svg" "$out/wayfinder-mark.svg"
 cp "$root/assets/logo/wayfinder-mark-mono.svg" "$out/wayfinder-mark-mono.svg"
 
+# The landing page's words live in www/content.md, apart from its markup, so
+# the copy can be edited without touching HTML. The renderer fails on any
+# mismatch between the two (a placeholder with no copy, or copy the page never
+# shows), so a typo stops the build instead of shipping a hole. Neither source
+# file is published.
+python3 "$root/scripts/render-site.py" \
+  "$root/www/content.md" "$root/www/index.template.html" "$out/index.html"
+rm -f "$out/content.md" "$out/index.template.html"
+
 # The simulation lab's results must have been computed from the router this
 # tree holds. `just sim-export` stamps www/sim/data/inputs.sha256 with a hash of
 # every input that can move a result; if the tree no longer hashes to it, the

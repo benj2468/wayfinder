@@ -6,6 +6,10 @@ first hop, and nothing acts on them. This is the sweep its §3.6 asks for before
 anyone proposes that something should: **the factor is computed and not
 applied**. The routers run as they are.
 
+**Since design 71 the router applies the `failing` rule itself.** Every figure
+below is from routers before that. Run today, `Row.delivered` is what the rule
+gives, and the `failing` rows show only what it still leaves to move.
+
 **Setup.** `compromised_sweep.py`'s fields, placement and onset, on a signed
 mesh with tracking on: `insiders` busiest relays, `FLOWS` streams between the
 others at `RATE_HZ`. Each field runs once per arm of `ARMS`, on the same flows

@@ -377,6 +377,10 @@ site-serve: site-build
     @echo "wayfndr.dev preview -> http://127.0.0.1:8899"
     cd dist/site && python3 -m http.server 8899
 
+[doc("Serve the landing page at http://127.0.0.1:8899, rebuilding and reloading on every save.")]
+site-dev port="8899":
+    ./scripts/site-dev.py {{port}}
+
 # The simulation lab (`www/sim/`) draws JSON the scenario scripts export, so
 # refreshing its numbers is re-running them — never hand-editing the data. The
 # sim's compiled router does not rebuild itself (it is a Python extension), so
@@ -431,7 +435,7 @@ sandbox-wasm out="dist/sandbox":
 
 [doc("Deploy the landing page to Cloudflare Pages (needs CLOUDFLARE_API_TOKEN).")]
 site-deploy branch="main": site-build
-    npx --yes wrangler@4 pages deploy dist/site \
+    nix shell --inputs-from . nixpkgs#wrangler --command wrangler pages deploy dist/site \
         --project-name wayfinder-site \
         --branch {{ branch }} \
         --commit-dirty=true

@@ -33,12 +33,13 @@ def test_run_records_each_routers_candidates_and_its_own_pick() -> None:
         assert len(r.tq) == len(r.neighbors)
         assert all(0.0 <= q <= 1.0 for q in r.tq)
         assert 1 <= r.t_s <= 20
-    # Every directed pair carries its noiseless delivery for every second.
+    # Every directed pair carries the share of frames it delivers, noise
+    # included, for every second.
     for a in field.names:
         for b in field.names:
             if a != b:
                 assert episode.delivery[(a, b)][7] == pytest.approx(
-                    field.delivery_at(a, b, 7)
+                    field.average_delivery(a, b, 7)
                 )
 
 
@@ -65,6 +66,16 @@ def test_report_prints_one_line_per_policy_and_horizon() -> None:
     assert "| bypassed |" in text
     # The same rows ranked under each path metric (wf-13uq).
     for name in path_metric.METRICS:
+        assert f"| {name} |" in text
+    # And under the router's own TQs, with an echo ratio that is new or old,
+    # counted or not.
+    for name in (
+        path_metric.OWN_TQ,
+        path_metric.OWN_TQ_NOW,
+        path_metric.OWN_TQ_COUNTED,
+        path_metric.OWN_TQ_AGED,
+        path_metric.OWN_TQ_WINDOW,
+    ):
         assert f"| {name} |" in text
     # How far the settled model's TQ sits from the router's, by candidate.
     assert "| direct |" in text

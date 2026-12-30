@@ -16,14 +16,21 @@ from wayfinder_ml.hop_choice import Route, choices
 from wayfinder_ml.link_trend import LinkSeries
 from wayfinder_ml.path_metric import (
     BARE_PRODUCT,
+    CLAMP,
     DESIGN_41,
+    ECHO_WINDOW_S,
     METRICS,
+    OWN_TQ,
+    OWN_TQ_AGED,
+    OWN_TQ_COUNTED,
+    OWN_TQ_NOW,
+    OWN_TQ_WINDOW,
     PRODUCT,
     PRODUCT_41,
-    TODAY,
     links_at,
     metric_picks,
     model_gap,
+    own_tq_picks,
     path_values,
 )
 
@@ -56,16 +63,16 @@ def _pick(metric: str, links) -> str:
 # --- the metrics --------------------------------------------------------------
 
 
-def test_today_takes_the_advertised_tq_less_a_hop_capped_at_the_link() -> None:
+def test_clamp_takes_the_advertised_tq_less_a_hop_capped_at_the_link() -> None:
     """`min(onward - 10/255, quality)`, as `BatmanEngine` clamps it."""
-    step = METRICS[TODAY]
+    step = METRICS[CLAMP]
     assert step(1.0, 0.63, 0.88) == pytest.approx(0.63)
     assert step(0.5, 0.9, 1.0) == pytest.approx(0.5 - HOP)
     # Saturating, as the router's `saturating_sub` is.
     assert step(0.01, 0.9, 1.0) == 0.0
 
 
-def test_design_41_scales_todays_tq_by_the_links_one_way_delivery() -> None:
+def test_design_41_scales_the_clamped_tq_by_the_links_one_way_delivery() -> None:
     """Design 41 §3.3: `last_tq * sqrt(echo ratio)`. The echo ratio is the
     round trip, so its root is the one-way delivery on a symmetric link,
     which is what the step is handed."""
@@ -90,7 +97,7 @@ def test_bare_product_multiplies_with_no_hop_factor() -> None:
 
 
 def test_metrics_are_named_in_report_order() -> None:
-    assert tuple(METRICS) == (TODAY, DESIGN_41, BARE_PRODUCT, PRODUCT, PRODUCT_41)
+    assert tuple(METRICS) == (CLAMP, DESIGN_41, BARE_PRODUCT, PRODUCT, PRODUCT_41)
 
 
 # --- path_values --------------------------------------------------------------
@@ -98,7 +105,7 @@ def test_metrics_are_named_in_report_order() -> None:
 
 def test_path_values_give_each_node_its_best_path_to_the_destination() -> None:
     links = _bypass_links()
-    values = path_values(links, "d", METRICS[TODAY])
+    values = path_values(links, "d", METRICS[CLAMP])
     assert values["d"] == 1.0
     assert values["b"] == pytest.approx(0.9)
     # Direct: min(1 - HOP, 0.63) = 0.63; via b: min(0.9 - HOP, 0.65) = 0.65.
@@ -107,7 +114,7 @@ def test_path_values_give_each_node_its_best_path_to_the_destination() -> None:
 
 def test_path_values_follow_a_longer_path_when_it_ranks_higher() -> None:
     """`a`-`d` reads 0.3; `a`-`b`-`c`-`d` reads 0.9 throughout, which is
-    worth 0.9 - 2 HOP under today's metric. The search must settle `c` and
+    worth 0.9 - 2 HOP under the clamp. The search must settle `c` and
     `b` before it can settle `a`."""
     links = {
         ("a", "d"): (0.3, 1.0),
@@ -115,24 +122,24 @@ def test_path_values_follow_a_longer_path_when_it_ranks_higher() -> None:
         ("b", "c"): (0.9, 1.0),
         ("c", "d"): (0.9, 1.0),
     }
-    values = path_values(links, "d", METRICS[TODAY])
+    values = path_values(links, "d", METRICS[CLAMP])
     assert values["c"] == pytest.approx(0.9)
     assert values["b"] == pytest.approx(0.9 - HOP)
     assert values["a"] == pytest.approx(0.9 - 2 * HOP)
 
 
 def test_path_values_leave_out_a_node_with_no_path() -> None:
-    values = path_values({("a", "b"): (0.9, 1.0)}, "d", METRICS[TODAY])
+    values = path_values({("a", "b"): (0.9, 1.0)}, "d", METRICS[CLAMP])
     assert values == {"d": 1.0}
 
 
 # --- the bypass ---------------------------------------------------------------
 
 
-def test_today_takes_the_relay_whose_link_reads_stronger() -> None:
+def test_clamp_takes_the_relay_whose_link_reads_stronger() -> None:
     """The bypass itself: a whole hop costs 10/255, and the relay's link
     reads 0.02 stronger, so the relay ranks 0.65 against the direct 0.63."""
-    assert _pick(TODAY, _bypass_links()) == "b"
+    assert _pick(CLAMP, _bypass_links()) == "b"
 
 
 def test_design_41_keeps_the_relay_while_its_link_delivers_more() -> None:
@@ -219,7 +226,7 @@ def test_metric_picks_rank_each_rows_candidates_under_each_metric() -> None:
     assert len(rows) == 1
     got = metric_picks(rows, series, delivery)
     assert list(got) == list(METRICS)
-    assert got[TODAY].tolist() == [0]  # b
+    assert got[CLAMP].tolist() == [0]  # b
     assert got[PRODUCT].tolist() == [1]  # d
 
 
@@ -239,7 +246,7 @@ def test_metric_picks_never_take_a_candidate_with_no_path_onward() -> None:
 
 
 def test_model_gap_is_the_models_value_less_the_routers_split_by_direct() -> None:
-    """Signed, `/ 255`: the model's `today` value for each candidate minus
+    """Signed, `/ 255`: the model's value for each candidate minus
     the TQ the router held for it. At second 3 the model values the relay
     `b` at min(0.9 - HOP, 0.65) = 0.65 and the direct link at 0.63; the
     router held 0.60 and 0.65."""
@@ -262,6 +269,98 @@ def test_model_gap_leaves_out_a_candidate_the_model_has_no_path_through() -> Non
     direct, relay = model_gap(rows, series, delivery)
     assert len(direct) == 1
     assert len(relay) == 0
+
+
+def test_model_gap_lets_a_relay_advertise_its_echo_scaled_value() -> None:
+    """A node advertises the TQ it ranks by, so what `a` holds through `b` is
+    already scaled by `b`'s echo ratio to `d`, but not by `a`'s own to `b`.
+    With `b`-`d` delivering half each way, `b` offers 0.9 x 0.5 = 0.45."""
+    series, delivery = _episode()
+    for edge in (("b", "d"), ("d", "b")):
+        delivery[edge] = np.full(N, 0.5)
+    route = Route(
+        t_s=3, node="a", dest="d", neighbors=("b", "d"), tq=(0.40, 0.63), router="d"
+    )
+    rows = choices([route], series, delivery, horizon_s=2, history_s=1)
+    _, relay = model_gap(rows, series, delivery)
+    assert relay.tolist() == pytest.approx([(0.45 - HOP - 0.40) * 255])
+
+
+def test_own_tq_picks_scale_the_routers_tqs_by_an_echo_ratio_new_or_old() -> None:
+    """The relay's link dies at second 30. Its raw TQ still reads higher. An
+    echo ratio of that second, perfect or counted, drops it at once; one
+    averaged over the last 24 s, counted or not, still holds the seconds it
+    delivered, and keeps it."""
+    t = 32
+    n = t + 10
+    relay = np.where(np.arange(n) < 30, 1.0, 0.0)
+    delivery = {
+        ("a", "b"): relay,
+        ("b", "a"): relay,
+        ("a", "d"): np.full(n, 0.5),
+        ("d", "a"): np.full(n, 0.5),
+        ("b", "d"): np.full(n, 1.0),
+        ("d", "b"): np.full(n, 1.0),
+    }
+    series = [
+        LinkSeries(
+            node=a,
+            neighbor=b,
+            quality=np.full(n, 0.9),
+            tq=np.full(n, 0.9),
+            frames=np.arange(n, dtype=float),
+            delivery=delivery[(a, b)],
+        )
+        for a, b in (("a", "b"), ("a", "d"))
+    ]
+    route = Route(
+        t_s=t, node="a", dest="d", neighbors=("b", "d"), tq=(0.9, 0.8), router="b"
+    )
+    rows = choices([route], series, delivery, horizon_s=2, history_s=1)
+    got = own_tq_picks(rows, delivery, np.random.default_rng(0))
+    assert ECHO_WINDOW_S == 24
+    assert {k: v.tolist() for k, v in got.items()} == {
+        OWN_TQ: [0],
+        OWN_TQ_NOW: [1],
+        OWN_TQ_COUNTED: [1],
+        OWN_TQ_AGED: [0],
+        OWN_TQ_WINDOW: [0],
+    }
+
+
+def test_own_tq_picks_on_links_that_hold_still_differ_only_by_counting() -> None:
+    """With constant links the age of the ratio costs nothing: only the two
+    counted ones ever leave the better link, whose lead 16 counts cannot
+    resolve."""
+    n = 60
+    delivery = {
+        edge: np.full(n, p)
+        for (a, b), p in {("a", "b"): 0.8, ("a", "d"): 0.75, ("b", "d"): 1.0}.items()
+        for edge in ((a, b), (b, a))
+    }
+    series = [
+        LinkSeries(
+            node="a",
+            neighbor=b,
+            quality=np.full(n, 0.9),
+            tq=np.full(n, 0.9),
+            frames=np.arange(n, dtype=float),
+            delivery=delivery[("a", b)],
+        )
+        for b in ("b", "d")
+    ]
+    routes = [
+        Route(
+            t_s=t, node="a", dest="d", neighbors=("b", "d"), tq=(0.9, 0.9), router="b"
+        )
+        for t in range(1, 50)
+    ]
+    rows = choices(routes, series, delivery, horizon_s=2, history_s=1)
+    got = own_tq_picks(rows, delivery, np.random.default_rng(0))
+    assert not got[OWN_TQ_NOW].any()
+    assert not got[OWN_TQ_AGED].any()
+    assert got[OWN_TQ_COUNTED].any()
+    assert got[OWN_TQ_WINDOW].any()
 
 
 def test_module_has_no_simulator_dependency() -> None:

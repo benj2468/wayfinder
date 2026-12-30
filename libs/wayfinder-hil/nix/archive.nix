@@ -55,6 +55,9 @@
   # `nix/default.nix`'s crane arguments: the filtered source and the build
   # inputs every workspace package shares.
   commonArgs,
+  # `commonArgs.src` without the crates outside the root workspace, for the
+  # dependency build alone (`nix/default.nix`'s `depsSrc`).
+  depsSrc ? commonArgs.src,
   # The build identity to compile in, from flake metadata; `null` for none.
   buildVersion ? null,
   buildCommit ? null,
@@ -75,6 +78,7 @@ let
     commonArgs
     // profileArgs
     // {
+      src = depsSrc;
       pname = "wayfinder-hil"; # crane names it `wayfinder-hil-deps`
       doCheck = false;
       buildPhaseCargoCommand = ''

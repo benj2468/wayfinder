@@ -1,5 +1,7 @@
 {
   pkgs,
+  # The whole repository, from `lib.cleanSource`. Narrowed below, before
+  # anything is built from it.
   src,
   # The build identity to stamp on each binary, from flake metadata. Optional
   # so a plain `callPackage ./nix {}` still works: `null` stamps nothing, and
@@ -9,9 +11,31 @@
   # The full commit, alongside the above — see `flake.nix` for why both.
   buildCommit ? null,
   ...
-}:
+}@inputs:
 with pkgs.craneLib;
 let
+  # The top-level entries the crates and board images are built from. The
+  # filters below pick files by extension, so without this a commit to
+  # `.gitleaks.toml` or `www/index.html` recompiles every package. `assets` is
+  # `wayfinder-web`'s logo, and `.config` is nextest's, for the HIL archive.
+  crateRoots = [
+    "Cargo.lock"
+    "Cargo.toml"
+    ".config"
+    "assets"
+    "bins"
+    "libs"
+  ];
+  src = pkgs.lib.cleanSourceWith {
+    inherit (inputs) src;
+    filter =
+      path: _type:
+      let
+        relative = pkgs.lib.removePrefix "${toString inputs.src.origSrc}/" path;
+      in
+      builtins.elem (builtins.head (pkgs.lib.splitString "/" relative)) crateRoots;
+  };
+
   # The pinned stable release, for the packages below that need more than
   # nixpkgs' rustc has (a wasm32 or musl `rust-std`). See `./rust-manifest.nix`.
   rustManifest = import ./rust-manifest.nix;
@@ -26,7 +50,6 @@ let
   # HIL archive does not compile without them.
   fixtureFilter = path: type: builtins.match ".*/libs/wayfinder-hil/fixtures/.*" path != null;
   commonArgs = {
-    # We should add more filters here... we only need cargo files, protos, and rust files. No need for nix files.
     src = pkgs.lib.cleanSourceWith {
       inherit src;
       filter =
@@ -49,7 +72,27 @@ let
     ];
   };
 
-  cargoArtifacts = buildDepsOnly commonArgs;
+  # The source of the host packages' dependency builds: `commonArgs.src`
+  # without the crates outside the root workspace (the boards, the fuzz
+  # targets, `wayfinder-py`). Crane keeps every manifest it finds there, so
+  # editing one of theirs would recompile every third-party crate (wf-ldt9).
+  # The packages themselves keep them: `wayfinder-hil`'s tests read the boards'.
+  rootMembers =
+    (builtins.fromTOML (builtins.readFile "${inputs.src.origSrc}/Cargo.toml")).workspace.members;
+  depsSrc = pkgs.lib.cleanSourceWith {
+    inherit (commonArgs) src;
+    filter =
+      path: type:
+      type != "directory"
+      || !(builtins.pathExists "${path}/Cargo.toml")
+      || builtins.elem (pkgs.lib.removePrefix "${toString inputs.src.origSrc}/" path) rootMembers;
+    name = "wayfinder-deps-src";
+  };
+  depsArgs = commonArgs // {
+    src = depsSrc;
+  };
+
+  cargoArtifacts = buildDepsOnly depsArgs;
 
   # The build identity goes on at runtime, never into a compile. A
   # revision-dependent variable on any cargo derivation changes its hash on
@@ -183,7 +226,7 @@ let
       args
       // {
         # Deliberately built from `args`, which carries no identity.
-        cargoArtifacts = craneLibStatic.buildDepsOnly args;
+        cargoArtifacts = craneLibStatic.buildDepsOnly (args // { src = depsSrc; });
       }
       // pkgs.lib.optionalAttrs (buildVersion != null) {
         WAYFINDER_BUILD_VERSION = buildVersion;
@@ -225,6 +268,7 @@ let
     inherit
       pkgs
       commonArgs
+      depsSrc
       buildVersion
       buildCommit
       ;
@@ -234,8 +278,8 @@ let
   # The Wireshark/tshark Lua dissector (`libs/wayfinder-shark`), packaged as a
   # plugin *directory* rather than a bare file, so anything that scans one
   # finds it. Nothing but the `.lua` lands in the output; the build input is
-  # the whole filtered source, so this re-copies its one file on any repo
-  # change, which costs a second.
+  # all of `src`, so this re-copies its one file on any change to a crate,
+  # which costs a second.
   wayfinder-shark = pkgs.runCommandLocal "wayfinder-shark" { } ''
     install -Dm444 ${src}/libs/wayfinder-shark/wayfinder.lua \
       $out/lib/wireshark/plugins/wayfinder.lua
@@ -344,7 +388,7 @@ let
         # different toolchain and for the host target only, so they are of no use
         # to the wasm half and cannot be reused across toolchains anyway.
         cargoArtifacts = craneLibWeb.buildDepsOnly (
-          commonArgs
+          depsArgs
           // {
             pname = "wayfinder-web-deps";
             cargoExtraArgs = "-p wayfinder-web --features ssr";

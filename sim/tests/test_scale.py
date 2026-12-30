@@ -100,3 +100,34 @@ def test_the_page_refuses_to_call_a_storm_flat():
 
     with pytest.raises(RuntimeError, match="control traffic"):
         showcase(_runs(past_frames=163.0))
+
+
+def test_the_page_quotes_the_range_over_the_schedules_not_one_run():
+    """Delivery past the edge depends on the OGM schedule, so the page gives
+    the median run and the range, one point per size."""
+    from dataclasses import replace
+
+    from scale import showcase
+    from wayfinder_sim.showcase import showcase_dict
+
+    runs = _runs(past_frames=25.9)
+    runs += [replace(r, from_hq=r.from_hq - 0.02, converged_s=3.0) for r in runs[-3:]]
+    runs += [replace(r, from_hq=r.from_hq + 0.02) for r in runs[2:5]]
+    data = showcase_dict(showcase(runs))
+    edge, past, _ = data["headlines"]
+    assert "within 3 s" in edge["detail"]
+    assert past["value"] == "80%"
+    assert "78%–82%" in past["detail"]
+    assert data["charts"][0]["series"][0]["x"] == [25, 121, 128, 132, 144]
+
+
+def test_one_bad_schedule_inside_the_table_stops_the_page():
+    """The healthy side's claim is for every run, not the median one."""
+    from dataclasses import replace
+
+    from scale import showcase
+
+    runs = _runs(past_frames=25.9)
+    bad = replace(runs[1], to_hq=0.5)
+    with pytest.raises(RuntimeError, match="121 nodes"):
+        showcase([*runs, runs[1], bad])

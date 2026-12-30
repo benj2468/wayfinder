@@ -80,21 +80,30 @@ def run_over(
     return results, [item for item, r in zip(todo, each) if r is None]
 
 
+def median_by(runs: Sequence[R], key: Callable[[R], float]) -> R:
+    """The run with the median `key`: a real run rather than an average of
+    runs, so its other figures still belong together. Of an even number, the
+    better of the middle two."""
+    return sorted(runs, key=key)[len(runs) // 2]
+
+
 def arguments(
-    doc: str | None, *, seeds: int, export: bool = True
+    doc: str | None, *, seeds: int, export: bool = True, mac_offset: bool = True
 ) -> argparse.ArgumentParser:
     """The command line of a sweep script, described by the first line of its
-    docstring `doc`: `--seeds` (default `seeds`), `--mac-offset`, `--jobs`, and
-    `--export` unless the sweep has no results page. A script adds its own
-    arguments to the parser returned."""
+    docstring `doc`: `--seeds` (default `seeds`), `--jobs`, `--mac-offset`
+    unless the script cannot move the schedule on its own, and `--export`
+    unless the sweep has no results page. A script adds its own arguments to
+    the parser returned."""
     parser = argparse.ArgumentParser(description=doc and doc.splitlines()[0])
     parser.add_argument("--seeds", type=int, default=seeds, help="how many to run")
-    parser.add_argument(
-        "--mac-offset",
-        type=int,
-        default=0,
-        help="draw every seed's OGM schedule from seed + this, with the rest unchanged",
-    )
+    if mac_offset:
+        parser.add_argument(
+            "--mac-offset",
+            type=int,
+            default=0,
+            help="draw every seed's OGM schedule from seed + this, with the rest unchanged",
+        )
     parser.add_argument(
         "--jobs",
         type=int,

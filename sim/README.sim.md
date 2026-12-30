@@ -131,6 +131,8 @@ the geometry: working, missing, over a weak (grey-zone) link, over a gone link
 (a neighbour out of earshot), a dead end or a loop. Gone links, dead ends and
 loops together are what movement costs: nothing measurable on the default
 fields, and on the deep ones mostly gone links (figures in its docstring).
+`sim/scenarios/moving_delivery.py` counts packets on fields where every radio
+moves and where none does, and compares two builds of the router field by field.
 Terrain and a contended medium are not drawn yet.
 
 ### A seed picks the OGM schedule too
@@ -155,7 +157,7 @@ only the last three drawn bytes and the number, so there are 2^24 schedules.
 
 Do not quote one schedule as a result: on a grid of 132 radios, delivery to HQ was
 99.5% on the fixed MACs and 90 to 96% on five drawn schedules
-(`scale.py`), and in `pulse_jam_sweep.py` one cost read 13.6 points and is 8 to
+(`scale.py`, before wf-4s5x's fix; at least 99% on five schedules since), and in `pulse_jam_sweep.py` one cost read 13.6 points and is 8 to
 9.
 
 Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
@@ -751,9 +753,11 @@ for i, heard in enumerate(tap.by_source(sim.mac("relay"))):
 packet a second time: nothing on the mesh removes duplicates of directed data
 (`wf-7yh3`).
 
-`sim/scenarios/delivery_rank_shadow.py` asks what routing by delivery reports
-(design 46) would do about it, on the real router without changing it: which next
-hop each source would pick, and what the route from there would deliver. It also
+With tracking on, a signed source leaves such a radio once its delivery reports
+say that most of its data is lost (design 71).
+`sim/scenarios/delivery_rank_shadow.py` asked what that would be worth before the
+router did it: which next hop each source would pick, and what the route from there
+would deliver. It also
 runs `ReportDropper`, an insider that drops the reports of flows it does not
 carry, so that honest next hops look bad and it looks good.
 
@@ -1139,6 +1143,19 @@ results page (`www/sim/`, wayfndr.dev/sim) draws — see
 `www/sim/data`. Each has a `sim/tests/test_<name>.py` pinning the claims its
 page states (for `scale.py`, the healthy side only: the collapse past the
 table takes minutes to simulate).
+
+`crowded_lora.py` and `mountain_relay.py` (15 seeds) and `scale.py` and
+`satellite_relay.py` (5) publish the median run and the range, because one
+run's headline depends on the OGM schedule it draws. They take `--seeds` and
+`--jobs`. On `main` at 8e1fdd1:
+
+- A mixed relay placement beats the summits on 4 of 15 mountain flights, though
+  its median is a point lower (75.6% against 76.6%).
+- The longest satellite gap reads 26 or 44 minutes, by the flight.
+- LoRa capacity at 30-minute adverts, the most sensors at which half the
+  networks deliver 95%, is 14 on each of three sets of 15 networks (seeds 0-14,
+  15-29 and 30-44). 10, 11 and 9 of the 15 deliver there. The count for three
+  networks in four read 8, 2 and 6, so the page does not quote it.
 
 `mountain_relay.py` and `satellite_relay.py` take `--export DIR` too, for the
 page's range-and-terrain section; with it they write the JSON and skip their

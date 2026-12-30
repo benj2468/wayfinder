@@ -15,7 +15,8 @@ reconsider — not before.
 
 | File                        | What it is                                                                                            |
 | --------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `index.html`                | The whole page. One document, sectioned by comment banners.                                           |
+| `content.md`                | **Every word on the landing page.** Edit this, not the HTML. See "Editing the copy" below.            |
+| `index.template.html`       | The landing page's markup, with a placeholder for each piece of copy in `content.md`.                 |
 | `styles.css`                | All styling, driven by the token block at the top.                                                    |
 | `mesh.js`                   | The hero diagram, plus two small page behaviours. No dependencies.                                    |
 | `og.html`                   | 1200×630 source for the social card. **Not published** — the build script deletes it from the output. |
@@ -39,9 +40,37 @@ subset of these families ever covered. A character outside the range falls
 back to the system font, so copy in another script needs its subset added
 here first. The CSP's `font-src 'self'` would block any other host anyway.
 
+## Editing the copy
+
+The landing page's prose lives in `content.md`, apart from its markup, so the
+words can be changed without opening HTML. `scripts/render-site.py` (standard
+library only) joins it to `index.template.html` at build time; the header
+comment in `content.md` explains the format for the editor, and the script's
+docstring the template syntax. Neither source file is published.
+
+The renderer fails the build on any mismatch in either direction: a
+placeholder with no copy behind it, or copy that no placeholder shows. So a
+typo'd key in `content.md` stops the build rather than silently disappearing
+from the page. `scripts/tests/test_render_site.py` covers the renderer and
+renders the real page, so CI's pytest job catches a mismatch before merge.
+
+The other pages (`sim/`, `404.html`) are still hand-written HTML.
+
+**`just site-dev` is the editing loop**: leave the page open, save
+`content.md`, and the tab reloads with the result. A build error keeps the last
+good page up and shows the error in a banner. The reload hook is injected by
+`scripts/site-dev.py` only, never written into the built site, whose CSP would
+refuse an inline script anyway.
+
+**The landing page has no top bar**, on purpose: the hero carries the name, and
+the simulation lab and sandbox are small links in the footer (the sandbox also
+has its own call to action). The lab and sandbox pages keep their bar, since a
+long results page needs a way home.
+
 ## Working on it
 
 ```bash
+just site-dev        # serve at http://127.0.0.1:8899, rebuild + reload on every save
 just site-build      # assemble into dist/site
 just site-serve      # assemble and serve at http://127.0.0.1:8899
 nix fmt              # prettier formats www/*.{html,css,js}; treefmt owns the rest
@@ -53,15 +82,19 @@ a 404.
 
 ## Design notes
 
-The palette is the logo's, not a new one — warm paper, near-black ink, and the
-mark's red used only as an accent. Three consequences worth knowing before
-editing:
+The palette is the logo's: near-black ink, warm paper, and the mark's red as
+the one accent. Rhythm comes from full-bleed bands that alternate dark and
+paper (`.section--ink` re-points the shared tokens rather than overriding every
+descendant rule), with one red band for the call to action. The landing page
+is mostly dark; the simulation lab stays on paper, because its chart palette
+was validated against that surface. The nav and footer are dark everywhere,
+which is what ties the two together.
 
-- **The page commits to one light theme.** A dashboard has to follow the
-  operator's environment; a landing page has one job and is better for choosing
-  a look. Rhythm comes from alternating paper and ink _sections_
-  (`.section--ink` re-points the shared tokens rather than overriding every
-  descendant rule), not from a colour-scheme toggle. Don't add one.
+Scroll animations (reveal, stagger, the Network wire drawing in, the Security
+checks ticking) are progressive enhancement: `mesh.js` marks `<html>` before
+anything is hidden, so with JavaScript off every word is visible, and
+`prefers-reduced-motion` shows everything settled at once.
+
 - **The footer mark is a CSS `mask`, not an `<img>`.** `wayfinder-mark-mono.svg`
   is `fill="currentColor"`, which does not resolve through a referenced SVG —
   as an `<img>` it renders black on the black footer. `assets/logo/README.md`
@@ -206,7 +239,7 @@ satellite constellation, relay coverage, battery life, a crowded LoRa channel
 and scale. Every chart is drawn by `sim/lab.js` from
 `sim/data/<slug>.json`, which the scenario scripts write
 (`wayfinder_sim.showcase`); no result on the page is typed in by hand. (The
-"What it found" cards in `index.html` are prose about the router fixes, with
+"What it found" cards in `sim/index.html` are prose about the router fixes, with
 the figures measured while making them — the 40-copy storm and the 33 s
 convergence are in the tests' doc comments that pin each fix.)
 
@@ -257,8 +290,7 @@ The page points people at the **open-source repository**
 (`github.com/benj2468/wayfinder`) — the nav, the closing card and the footer all
 link there. A few things should be changed deliberately, not left to rot:
 
-- **`info@wayfndr.dev`** appears in three places in `index.html` (the Start
-  section's third step, the closing card and the footer). It needs a mailbox behind it; Cloudflare Email Routing will
+- **`info@wayfndr.dev`** is `footer.email` in `content.md`. It needs a mailbox behind it; Cloudflare Email Routing will
   forward it to a real address without hosting mail.
 - **No claims on the landing page carry numbers.** (The simulation lab does,
   because each comes with its model, parameters and the command that

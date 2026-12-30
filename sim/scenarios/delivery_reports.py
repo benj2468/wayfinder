@@ -36,6 +36,10 @@ about 1,905 windows were low, on 13 and 10 of 39 fields; the reference alarmed
 on 6 and 7 and the router on 8 and 7 (design 46: 4). No field that delivered at
 least 90% was alarmed by either, on either draw.
 
+The tables below are from routers that did not act on reports. Since design 71 the
+source leaves a hop its reports call failing, so more is delivered, and the other
+way it then takes is flagged too if that also crosses the captured relay.
+
 Junk gains the relay nothing over dropping, on the same four draws (40 runs of
 each arm, this signed grid only). The source's router put the captured hop under
 the alarm threshold on every run:

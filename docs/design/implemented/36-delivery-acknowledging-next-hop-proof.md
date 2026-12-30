@@ -722,6 +722,12 @@ All on the four-hop chain of §1 unless noted, with the harness of `sim/scenario
 300 s, seeds 0-9. Before the check, delivery during the attack was 0%. "At the end" is the
 last quarter of the run.
 
+These seeds ran the members on one advert schedule, since it follows from their
+keys and the mesh root was fixed. The battery's cases were run again with a schedule
+drawn for each seed (wf-chj7), seeds 0-9. Every verdict is the same on every seed,
+and delivery over the whole run is within 4 points of the range given here. The case
+with lossy links is judged over ten seeds at once, and is covered below.
+
 | the tunnel carries | members repeated | holds the route | delivery | at the end |
 |---|---|---|---|---|
 | no data | 1 | 3-6% of the time | 94-97% | 94-100% |
@@ -770,9 +776,11 @@ the rule in `select_path`:
 **The second row was a GAP in the battery**
 (`attack_wormhole_beside_lossy_links`, wf-7acx). It allows the tunnel 12% of the
 time, and asks for 85% of what arrives without a tunnel. Seeds 5 and 9 of 0-9
-missed that, and 6 of 60. The rule in `select_path` caused most of this: without
-it, it was 1 of 60. Since a number is passed on only when a neighbour that can
-carry data brings it (design 29 §8), it is 1 of 60 with the rule too (seed 40).
+missed that, and 6 of 60. With an advert schedule drawn for each seed (wf-chj7) it
+was seed 6, and 5 of 60, with the route held 7% of the time on average and 13% at
+worst. The rule in `select_path` caused most of this: without it, it was 1 of 60.
+Since a number is passed on only when a neighbour that can carry data brings it
+(design 29 §8), it is 1 of 60 with the rule too (seed 40, measured before wf-chj7).
 The tunnel then holds the route 6.6% of the time and 12% at worst, and the case
 is HELD. Why it improved was not traced.
 

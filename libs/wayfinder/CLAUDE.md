@@ -85,7 +85,11 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   of 0 unless the profile names one, and nothing is tracked until
   `set_boot_epoch`, which only `wayfinder-tap` calls. After that, `track_data` decides
   per link, so `handle_local` settles the link itself and names it in
-  `LocalFrame::egress`; a shell must send the frame there, not look again.
+  `LocalFrame::egress`; a shell must send the frame there, not look again. On an
+  authenticated mesh each change of a delivery alarm is told to the engine
+  (`note_failing`), which ranks that next hop last for that destination, and
+  again after each OGM, since a path can age out while its verdict stands
+  (`docs/design/implemented/71-route-around-failing-hops.md`).
 - `router_ops.rs` (`RouterOps`, `RouterAuthOps`, `OgmAuthOps`) —
   `CentralRouter`'s **driver surface with the thirteen capacities erased**, so
   code that merely *drives* a router writes `R: RouterOps` instead of
@@ -224,6 +228,10 @@ mutations near a structurally valid cert/signature reach much deeper into
   `OgmAuth::answer_challenge` and `OgmAuth::verify_challenge_response`, and
   asserts that only the genuine answer proves the neighbour. No seed corpus: it
   patches a genuine response itself.
+- `fit_relayed_ogm` — fuzzes `fit_relayed_ogm`, which shortens a relayed OGM
+  for a small link, over raw bytes and over a patched genuine OGM. The result
+  must fit, keep what was signed, and be untouched when it is refused. No seed
+  corpus, as above.
 - To add another target: `cargo fuzz add <name>` from `fuzz/`, then add a
   `seeds/<name>/` directory if a valid-structured seed would meaningfully
   help (it isn't required to get started).

@@ -3528,7 +3528,7 @@ def _wormhole_run(
             *(pair(n, "eve_b", PerfectWire()) for n in heard_by),
         ],
         seed=seed,
-        mesh=mesh(),
+        mesh=mesh(seed),
     )
     sim.wormhole("eve_a", "eve_b", passes=passes(sim), at_s=WORMHOLE_ONSET_S)
     before = sim.stream("field", "hq", rate_hz=10.0, start_s=25.0, duration_s=2.0)
@@ -4642,16 +4642,15 @@ JAMMED_REVOCATION_LORA_SEEDS = range(20)
 """The seeds each jammed LoRa case is judged on. Which of the neighbour's tries
 get through this busy channel is chance, so one seed says little."""
 
-JAMMED_REVOCATION_LORA_MAX_LATE = 5
+JAMMED_REVOCATION_LORA_MAX_LATE = 1
 """How many of `JAMMED_REVOCATION_LORA_SEEDS` may still lack the revocation
 125 s after the jam before a case reads GAP.
 
-It claims that the repair works, not that it is always quick. The neighbour
-waits twice as long after each try, so a few losses in a row leave the victim
-without the order for minutes (wf-rwt8): 8.5% of 20,000 seeds were late. At that
-share a sound build is over the limit on one set of 20 seeds in 190. With the
-repair taken out of the router, 19 of these 20 are late. In between it is a
-blunt test: were a quarter late, it would read HELD six times in ten."""
+The neighbour's tries can be lost on this busy channel, so a few victims are
+late on a sound build: 6 of 1,200 seeds. At that share it is over the limit on
+one set of 20 seeds in about 220. With the repair taken out of the router all of these
+20 are late, and with the waits it had before wf-rwt8 (7% of 1,000 seeds late) 2
+are. That second catch is partly luck: at 7%, six sets of 20 in ten pass."""
 
 
 def _jammed_revocation_run(
@@ -4727,7 +4726,7 @@ def _jammed_revocation_run(
             ("rogue", "victim"),
         ]
     ]
-    sim = Simulation(nodes, links, mesh=mesh(), seed=seed)
+    sim = Simulation(nodes, links, mesh=mesh(seed), seed=seed)
     sim.compromise("rogue")
     sim.run(until_s=revoke_at_s)
     if "rogue" not in sim.admitted("victim"):
@@ -4982,11 +4981,11 @@ def attack_reactively_jammed_revocation_flood_on_lora() -> Finding:
     window. It would have to go on for as long as the neighbours offer the
     record, which is until the victim has it.
 
-    Judged on 20 seeds, of which at most 5 may still lack the order 125 s after
-    the jam. The repair always came in the end, but 8.5% of victims waited longer
-    than that, because the neighbour's tries grow further apart (wf-rwt8). The
-    limit lets that share pass and fails a router with no repair, which leaves 19
-    of the 20 without the order (`JAMMED_REVOCATION_LORA_MAX_LATE`).
+    Judged on 20 seeds, of which at most 1 may still lack the order 125 s after
+    the jam. About one victim in 200 waits longer than that, because the
+    neighbour's tries are lost too. The limit lets that share pass and fails a
+    router with no repair, which leaves all 20 without the order
+    (`JAMMED_REVOCATION_LORA_MAX_LATE`).
 
     The control run on the same LoRa links, with no jammer, must show the
     victim learning the order, and the victim must have lost receptions to
@@ -5034,7 +5033,7 @@ def attack_pulse_jammed_revocation_flood_on_lora() -> Finding:
     The control run with no jammer must show the victim learning the order,
     and the victim must lose receptions to the jammer, or the verdict would
     credit the jammer with a flood that never reached it. Judged on 20 seeds with
-    at most 5 late, for the reactive case's reasons.
+    at most 1 late, for the reactive case's reasons.
     """
     period_s, on_s = JAMMED_REVOCATION_LORA_PULSE
     return _judge_jammed_lora(
@@ -5068,7 +5067,7 @@ def attack_spread_jammed_revocation_flood_on_hopping_lora() -> Finding:
     The case raises rather than returning a verdict when the hopping control
     does not deliver the revocation to the victim, when the flood never gets
     past `hq`, or when the victim lost no receptions to the jammer. It is
-    judged on 20 seeds with at most 5 late, for the reactive case's reasons. Hopping is modelled in perfect step
+    judged on 20 seeds with at most 1 late, for the reactive case's reasons. Hopping is modelled in perfect step
     with no rendezvous cost (`wayfinder_sim.hopping`), so this is the most
     hopping could do. What holds is the repair after the jam (design 68).
     """
@@ -5265,8 +5264,9 @@ def attack_insider_selective_forwarding(seed: int | None = None) -> Finding:
     beside it the whole time, and the mesh never moves to it.
 
     What sees it is `hq`'s own reports of what arrived: `field` raises an alarm
-    that names the relay. Design 46 detects and does not avoid, so the traffic
-    is lost all the same and this stays a gap. Design 71 proposes the rest.
+    that names the relay (design 46), and design 71 ranks the relay last while
+    that alarm is up, so `field` moves to the honest path. The outage before the
+    alarm is the attacker's gain, and this is held.
     """
     return _judge_dropper(
         "A captured member relays adverts and drops data",

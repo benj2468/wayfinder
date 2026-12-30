@@ -104,7 +104,10 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    not missed its keep-alives, then a path that is not late (two rounds missed while another path
    delivered them, `docs/design/implemented/34-late-path-ranking.md`; or silent
    for `SINK_AFTER_OGMS` of its intervals while another path holds a newer
-   number, `docs/design/62-fading-silent-routes-and-links.md`), then the
+   number, `docs/design/62-fading-silent-routes-and-links.md`), then one the
+   router does not call failing (`note_failing`, a bit per slot of `paths`, so
+   drop paths only through `OriginatorRecord::retain_paths`;
+   `docs/design/implemented/71-route-around-failing-hops.md`), then the
    highest effective TQ, then, only where that is 0, the highest TTL its OGM
    arrived with, which is the shortest path
    (`docs/design/implemented/66-long-paths-by-hop-count.md`), a tie keeping the
@@ -112,15 +115,17 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    router refuses for not delivering (`note_refused`, design 36) goes behind
    every route in good order, but before one that is late or that another node
    offers as a last resort (TQ 0 after too few hops to explain it): taking one
-   of those can close a loop. Its own numbers make another path late only if
-   that path's neighbour has gone quiet. Once this node has re-flooded a seqno,
-   and until it re-floods a newer one
+   of those can close a loop. Its own numbers, like those of a neighbour this
+   node sends no data to, make another path late only if that path's neighbour
+   has gone quiet. Once this node has re-flooded a seqno, and until it re-floods
+   a newer one
    (`note_reflooded`, called by the router when the frame leaves), it only
    moves to a neighbour that offered more for that seqno than it advertised
    (TQ, or TTL where both are 0), or a loop can close that nobody hears about
    (`docs/design/implemented/47-loop-free-selection.md` §11). A refused next hop
    that still brings the newest number any usable neighbour has holds it to the same, and before the
-   re-flood it yields only to an offer of that number (design 36 §11.1). One selection
+   re-flood it yields only to an offer of that number (design 36 §11.1). So does
+   a failing one, but by rank: an older offer goes behind it. One selection
    serves both forwarding (`next_hop`) and the reported `best_next_hop`/
    `max_tq` cache; a second rule for either lets a node report a route its
    traffic does not take (#117).

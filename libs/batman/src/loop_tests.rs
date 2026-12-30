@@ -60,6 +60,7 @@ fn relay(paths: &[(u8, u8)]) -> Engine {
         withheld: 0,
         unflooded: 0,
         last_withheld: 0,
+        failing: 0,
         idle_rounds: crate::NEVER_USED,
     };
     engine.originator_table.insert(mac(DEST), record).unwrap();

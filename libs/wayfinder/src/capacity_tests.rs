@@ -377,12 +377,14 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// place, and the count of loops met.
 /// Plus 64 for the newest advert held back for each originator (design 36
 /// §11.1): 4 B per originator slot, so repeats of it count once.
+/// Plus 64 for which paths are failing (design 71): one byte per originator
+/// slot, which no longer fits beside the re-flood counts and costs a word.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 17_032,
-        "a board-sized router is {size} B, up from 17,032 B; if that growth is \
+        size <= 17_096,
+        "a board-sized router is {size} B, up from 17,096 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

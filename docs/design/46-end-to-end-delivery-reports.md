@@ -819,7 +819,7 @@ hop the §5 alarm would name costs them nothing measurable: with the four busies
 relays dropping data, a prototype router delivers 46% instead of 35%. wf-6u6g
 carries the numbers. **The proposal is design 71**, which measures the
 report-path dropper, relay failure, mobility and loops, and needs neither the
-factor nor the map above.
+factor nor the map above. It is built (`wf-mg58`).
 
 ### 3.7 Who handles which packet type
 

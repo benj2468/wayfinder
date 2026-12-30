@@ -10,12 +10,13 @@ unless `--ranges default`, read once per simulated second
 seeds' links, exactly as in `link_trend_baseline`, and then rank the
 candidate next hops on the held-out seeds (`hop_choice.choices`). The routing
 itself is untouched: each policy is scored on the same routes, against the
-noiseless delivery map, so this measures the pick a forecast would make and
+average-delivery map, so this measures the pick a forecast would make and
 not the traffic it would then attract. `hop_choice` holds the numpy-only half.
 
 The fourth table re-ranks the same rows under each `path_metric` metric
 (wf-13uq): which change to the router's path metric stops it bypassing a
-direct link. The sixth splits every one of the router's misses by kind and
+direct link. It also ranks them by the router's own TQs, with an echo ratio that
+is perfect, counted, old, or both (`path_metric.own_tq_picks`). The sixth splits every one of the router's misses by kind and
 by how long ago its pick last fit (`hop_choice.misses`, wf-4n88): which part
 of the router's loss is lag behind a moving field and which is standing.
 
@@ -99,7 +100,7 @@ class Episode:
     routes: list[Route]
     """Every router's paths toward every originator it held, per second."""
     delivery: dict[Edge, np.ndarray]
-    """Each directed pair's noiseless delivery per whole second."""
+    """Each directed pair's average delivery per whole second."""
 
 
 def _routes(t: int, snap: RouterSnapshot) -> list[Route]:
@@ -128,7 +129,7 @@ def run(
     field: FieldDraw, *, duration_s: int = DURATION_S, gnss: Gnss = CONSUMER_GNSS
 ) -> Episode:
     """Run `field` for `duration_s` seconds, recording each router's links,
-    its routes with a next hop, and the field's noiseless delivery map."""
+    its routes with a next hop, and the field's average-delivery map."""
     routes: list[Route] = []
     series = collect(
         field,
@@ -138,7 +139,7 @@ def run(
     )
     seconds = range(duration_s + 1)
     delivery = {
-        (a, b): np.array([field.delivery_at(a, b, t) for t in seconds])
+        (a, b): np.array([field.average_delivery(a, b, t) for t in seconds])
         for a in field.names
         for b in field.names
         if a != b
@@ -186,9 +187,10 @@ def report(
     all that changed the pick. The third splits the router's misses now by
     whether it bypassed the destination (`hop_choice.bypasses`), at the
     first horizon's rows. The fourth re-ranks those same rows under each
-    `path_metric` metric and splits each one's misses the same way. The
-    fifth is how far that table's `today` model sits from the router's own
-    TQs, signed, for direct and relay candidates. The sixth splits the
+    `path_metric` metric and under the router's own TQs
+    (`path_metric.own_tq_picks`), and splits each one's misses the same way.
+    The fifth is how far the settled model of the shipped metric sits from the
+    router's own TQs, signed, for direct and relay candidates. The sixth splits the
     router's misses at the first horizon's rows by kind and age
     (`_miss_table`)."""
     unit = COSTS[cost]
@@ -206,11 +208,20 @@ def report(
     missed: list[hop_choice.Bypasses] = []
     # The same, per path metric, and how many of its picks match the router's.
     by_metric: dict[str, list[hop_choice.Bypasses]] = {
-        n: [] for n in path_metric.METRICS
+        n: []
+        for n in (
+            *path_metric.METRICS,
+            path_metric.OWN_TQ,
+            path_metric.OWN_TQ_NOW,
+            path_metric.OWN_TQ_COUNTED,
+            path_metric.OWN_TQ_AGED,
+            path_metric.OWN_TQ_WINDOW,
+        )
     }
-    agree: dict[str, int] = dict.fromkeys(path_metric.METRICS, 0)
+    agree: dict[str, int] = dict.fromkeys(by_metric, 0)
+    rng = np.random.default_rng(0)
     scored = 0
-    # How far the `today` model's TQ sits from the router's own, by candidate.
+    # How far the settled model's TQ sits from the router's own, by candidate.
     gaps: list[tuple[np.ndarray, np.ndarray]] = []
     # Every miss of the router's, classified and dated (wf-4n88).
     kinds: list[hop_choice.Miss] = []
@@ -239,9 +250,9 @@ def report(
                 )
                 scored += len(rows)
                 gaps.append(path_metric.model_gap(rows, e.series, e.delivery))
-                for name, pick in path_metric.metric_picks(
-                    rows, e.series, e.delivery
-                ).items():
+                ranked = path_metric.metric_picks(rows, e.series, e.delivery)
+                ranked |= path_metric.own_tq_picks(rows, e.delivery, rng)
+                for name, pick in ranked.items():
                     agree[name] += sum(int(r.router == i) for r, i in zip(rows, pick))
                     by_metric[name].append(
                         hop_choice.bypasses(
@@ -379,7 +390,7 @@ def _metric_table(
 
 
 def _gap_table(parts: Sequence[tuple[np.ndarray, np.ndarray]]) -> str:
-    """The `today` model's TQ less the router's own for the same candidate,
+    """The settled model's TQ less the router's own for the same candidate,
     `/ 255`, signed (`path_metric.model_gap`): its quantiles for candidates
     that are the destination itself and for relays. A positive median means
     the model values that kind of candidate higher than the router did."""
@@ -416,7 +427,7 @@ def _miss_table(parts: Sequence[hop_choice.Miss]) -> str:
     """One row per `hop_choice.MISS_KINDS` and one for all misses: each kind's
     share of the misses and of their regret, then within the kind the share
     by age (`AGE_BINS_S`, then `Miss.standing`, then a miss that never fit
-    but whose look-back the run's start cut short), by the noiseless delivery of the
+    but whose look-back the run's start cut short), by the average delivery of the
     link to the router's pick, by whether the cheapest candidate's own first
     hop is strong while the pick's is not (`WEAK_FIRST_HOP`: wf-227's shape),
     and with the router's TQ through its pick strictly higher than through

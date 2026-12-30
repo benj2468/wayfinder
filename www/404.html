@@ -5,38 +5,43 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Page not found — Wayfinder</title>
     <meta name="robots" content="noindex" />
-    <meta name="theme-color" content="#E9E7E2" />
+    <meta name="theme-color" content="#0b1013" />
 
     <!-- Served at whatever address missed, at any depth: every URL here has to
          start with "/", section links included. -->
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
-  <body>
+  <body class="home">
     <a class="skip" href="#main">Skip to content</a>
 
     <header class="nav" id="nav">
-      <div class="wrap nav__inner">
+      <div class="wrap wrap--wide nav__inner">
         <a class="nav__brand" href="/" aria-label="Wayfinder home">
-          <img
-            src="/wayfinder-mark.svg"
-            alt=""
-            width="66"
-            height="45"
+          <svg
             class="nav__mark"
-          />
+            viewBox="0 0 775 530"
+            width="40"
+            height="27"
+            aria-hidden="true"
+          >
+            <path
+              fill="currentColor"
+              d="M0 30H72L213 433 354 30H420L561 432 673 116A86 86 0 0 0 736 135L597 530H528L387 126 245 530H178Z"
+            />
+            <circle fill="#d43735" cx="725.5" cy="49" r="49.5" />
+          </svg>
           <span class="nav__word">Wayfinder</span>
         </a>
         <nav class="nav__links" aria-label="Primary">
-          <a href="/#uses">Use cases</a>
-          <a href="/#how">How it works</a>
-          <a href="/#deploy">Deployment</a>
-          <a href="/#operating">Operating it</a>
+          <a href="/#network">Network</a>
+          <a href="/#security">Security</a>
+          <a href="/#applications">Applications</a>
           <a href="/sim/">Simulation lab</a>
           <a href="/sim/sandbox/">Sandbox</a>
         </nav>
         <a
-          class="btn btn--sm btn--primary nav__cta"
+          class="btn btn--sm btn--line nav__cta"
           href="https://github.com/benj2468/wayfinder"
           >GitHub</a
         >
@@ -44,34 +49,33 @@
     </header>
 
     <main id="main">
-      <section class="start">
-        <div class="wrap">
-          <p class="eyebrow">Error 404</p>
-          <h1 class="start__title">There is no page at this address.</h1>
+      <section class="band band--night lost">
+        <div class="wrap wrap--wide">
+          <p class="kicker">Error 404</p>
+          <h1 class="band__title">There is no page at this address.</h1>
           <p class="lede">
             The link may be mistyped, or the page may have moved. Everything on
             this site starts from the home page.
           </p>
           <div class="hero__actions">
-            <a class="btn btn--primary" href="/">Go to the home page</a>
-            <a class="btn btn--ghost" href="/sim/sandbox/">Open the sandbox</a>
-            <a class="btn btn--ghost" href="/sim/">Read the lab</a>
+            <a class="btn btn--red" href="/">Go to the home page</a>
+            <a class="btn btn--line" href="/sim/sandbox/">Open the sandbox</a>
+            <a class="btn btn--line" href="/sim/">Read the lab</a>
           </div>
         </div>
       </section>
     </main>
 
     <footer class="foot">
-      <div class="wrap foot__inner">
+      <div class="wrap wrap--wide foot__inner">
         <div class="foot__brand">
           <span class="foot__mark" role="img" aria-label="Wayfinder"></span>
           <p class="foot__tag">Mesh routing for the edge of the network.</p>
         </div>
         <nav class="foot__links" aria-label="Footer">
-          <a href="/#uses">Use cases</a>
-          <a href="/#how">How it works</a>
-          <a href="/#deploy">Deployment</a>
-          <a href="/#operating">Operating it</a>
+          <a href="/#network">Network</a>
+          <a href="/#security">Security</a>
+          <a href="/#applications">Applications</a>
           <a href="/sim/">Simulation lab</a>
           <a href="/sim/sandbox/">Sandbox</a>
           <a href="https://github.com/benj2468/wayfinder">GitHub</a>

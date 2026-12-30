@@ -200,6 +200,8 @@ macro_rules! router_for {
 pub mod config;
 
 pub mod auth;
+/// A frame's traffic class (design 72 §3.1), read from its application's mark.
+pub mod class;
 pub mod delivery;
 /// Per-link participation features ([`features::LinkFeatures`]), in the
 /// allocation-free core so the router can gate traffic on every deployment.
@@ -1063,7 +1065,7 @@ impl<
     ///
     /// A re-flood describes the route this node has now, not the one it had when the
     /// OGM arrived, and is dropped if that route is gone. The interface's
-    /// `tx_ogm` gate has been consulted.
+    /// transmit gate ([`link_may_tx`](Self::link_may_tx)) has been consulted.
     pub fn poll_reflood<'tx>(
         &mut self,
         now: Duration,
@@ -1075,7 +1077,7 @@ impl<
         }
         while let Some(due) = self.refloods.due(now) {
             let (reflood::Due::Reflood(_, idx) | reflood::Due::Echo(_, idx)) = due;
-            // An echo is gated by the same `tx_ogm`.
+            // An echo is gated as a re-flood is.
             if !self.link_may_tx(idx, Some(BatmanPacketType::Ogm)) {
                 self.refloods.sent(due);
                 continue;
@@ -1143,7 +1145,7 @@ impl<
             }
             Some(BatmanPacketType::OgmEcho) => {
                 // The re-flood only answers where it will be sent.
-                let reflooded = self.link_features(iface_idx).tx_ogm
+                let reflooded = self.link_may_tx(iface_idx, Some(BatmanPacketType::Ogm))
                     && batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
                         .is_ok_and(|(ogm, _)| self.refloods.absorb(ogm));
                 // An echo goes out everywhere: one that comes back on another
@@ -1189,7 +1191,11 @@ impl<
 
     /// Whether interface `idx`'s features permit **transmitting** an outgoing
     /// BATMAN frame of sub-type `packet_type` onto it.  OGM re-floods require
-    /// [`tx_ogm`]; data-plane frames (flooded broadcasts and directed
+    /// and their `OgmEcho` answers require [`tx_ogm`] and [`rx_data`]: a
+    /// re-flood offers a route through this node, and either one shows the
+    /// sender that this node hears it there, which verifies the link for the
+    /// sender's own route to this node (design 30). Where this node takes no
+    /// data in it can honour neither.  Data-plane frames (flooded broadcasts and directed
     /// unicast/multicast) require [`tx_data`]; any other sub-type (notably the
     /// lazy-cert control packets, which carry their own signature) is always
     /// permitted, as is `None` — a non-BATMAN frame or a sub-type this build
@@ -1198,12 +1204,16 @@ impl<
     /// suppressed class on the wire.
     ///
     /// [`tx_ogm`]: crate::features::LinkFeatures::tx_ogm
+    /// [`rx_data`]: crate::features::LinkFeatures::rx_data
     /// [`tx_data`]: crate::features::LinkFeatures::tx_data
     pub fn link_may_tx(&self, idx: usize, packet_type: Option<BatmanPacketType>) -> bool {
         let f = self.link_features(idx);
         match packet_type {
             // The echo is the answer an OGM re-flood would otherwise give.
-            Some(BatmanPacketType::Ogm) | Some(BatmanPacketType::OgmEcho) => f.tx_ogm,
+            // Either verifies a route into this node, which a link that takes
+            // no data in could not honour (wf-a4z6). This node's own OGM is
+            // emitted per link and is not gated here.
+            Some(BatmanPacketType::Ogm) | Some(BatmanPacketType::OgmEcho) => f.tx_ogm && f.rx_data,
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
             | Some(BatmanPacketType::UnicastTracked)
@@ -1215,16 +1225,19 @@ impl<
             Some(BatmanPacketType::DeliveryReport) | Some(BatmanPacketType::DeliveryReportOpen) => {
                 f.tx_data
             }
-            // Next-hop proof rides the data gate: proof exists to decide which
-            // neighbor may *carry data*, so on a link that never transmits data
-            // it buys nothing and costs a challenge per unproven neighbor per
+            // A next-hop challenge rides the data gate: proof exists to decide
+            // which neighbor may *carry data*, so on a link that never transmits
+            // data it buys nothing and costs a challenge per unproven neighbor per
             // refresh interval — on a duty-cycle-limited link an operator
             // explicitly asked to stay quiet. Named rather than left to the
             // catch-all below, so adding a packet type is a decision instead of
             // a default.
-            Some(BatmanPacketType::NextHopChallenge) | Some(BatmanPacketType::NextHopResponse) => {
-                f.tx_data
-            }
+            Some(BatmanPacketType::NextHopChallenge) => f.tx_data,
+            // The response proves this node to the challenger, for the
+            // challenger's data *into* it over this link, so it rides the
+            // receive gate: a link that takes no data in drops that data
+            // (wf-69ls), while one that only sends none still takes it.
+            Some(BatmanPacketType::NextHopResponse) => f.rx_data,
             // A reachability probe rides the data gate for the plainest of
             // reasons: it exists to prove the data path. On a link that carries
             // no data it proves nothing, while still spending airtime an
@@ -1749,11 +1762,11 @@ impl<
     /// counter, rather than restarting it or proving nothing until it reboots
     /// (design 51 §4.3).
     fn drop_auth(&mut self) {
-        self.forget_deliveries();
         if let Some(mut auth) = self.auth.take() {
             self.dropped_revocations_generation = auth.revocations_generation();
             self.nonce_session = auth.take_session();
         }
+        self.forget_deliveries();
     }
 
     /// Seed the node's next-hop nonce session with this boot's entropy.
@@ -2256,6 +2269,9 @@ impl<
             .batman
             .handle_rx(now, frame, local_quality, &mut reply, out);
         self.report_full_table();
+        if packet_type == Some(BatmanPacketType::Ogm) {
+            self.mark_failing_paths(now, &frame.payload);
+        }
         trace!(
             reply_dst = ?reply.dst,
             reply_protocol = %format_args!("0x{:04x}", reply.protocol),
@@ -2394,6 +2410,12 @@ impl<
             return RxOutcome::empty();
         }
         if packet_type == BatmanPacketType::NextHopChallenge {
+            // The answer goes out pinned, which dispatch does not re-gate, so
+            // the link's gate is read here (wf-69ls).
+            if !self.link_may_tx(iface_idx, Some(BatmanPacketType::NextHopResponse)) {
+                trace!(src = ?frame.src, "drop: next-hop challenge on a link we answer none on");
+                return RxOutcome::empty();
+            }
             let body = Self::inner_body(&frame.payload);
             return RxOutcome {
                 forward: self
@@ -8263,8 +8285,9 @@ mod link_features_tests {
              airtime on a link an operator asked to stay quiet"
         );
         assert!(
-            !r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)),
-            "tx_data gates a next-hop response for the same reason"
+            r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)),
+            "tx_data does not gate a next-hop response: it proves this node \
+             for data sent into it, which rx_data gates"
         );
         for ty in DELIVERY_TYPES {
             assert!(
@@ -8331,6 +8354,43 @@ mod link_features_tests {
         );
         assert!(!r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
         assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
+    }
+
+    /// A re-flood offers a route through this node, and an echo verifies the
+    /// link for one (design 30), so a link that takes no data in carries
+    /// neither.
+    #[test]
+    fn rx_data_off_withholds_refloods_and_echoes() {
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+        );
+        assert!(!r.link_may_tx(0, Some(BatmanPacketType::Ogm)));
+        assert!(!r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
+        assert!(r.link_may_tx(1, Some(BatmanPacketType::Ogm)));
+        assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
+    }
+
+    /// A next-hop response proves to the challenger that it may send data
+    /// through this node over the link, so a link that takes no data in sends
+    /// none (wf-69ls). This node may still challenge there: it sends data out.
+    #[test]
+    fn rx_data_off_withholds_the_next_hop_response() {
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+        );
+        assert!(!r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)));
+        assert!(r.link_may_tx(0, Some(BatmanPacketType::NextHopChallenge)));
+        assert!(r.link_may_tx(1, Some(BatmanPacketType::NextHopResponse)));
     }
 
     /// Egress goes to an interface the neighbor has shown it hears, however

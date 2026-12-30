@@ -6,6 +6,7 @@ as the stem of the **i**, topped by a red dot.
 | File | Artboard | Use |
 | --- | --- | --- |
 | `wayfinder-mark.svg` | `775 × 530`, tight to the mark | Primary. README headers, docs, the web UI. |
+| `wayfinder-mark-dark.svg` | `775 × 530` | The mark recoloured for a dark background (`#F2F2F2` ink, `#E8483F` dot, the icon's dark-scheme colours). For `<img>`/`<picture>` on a page that cannot inline SVG, such as the repo README. `scripts/tests/test_logo_variants.py` pins its geometry to `wayfinder-mark.svg`. |
 | `wayfinder-mark-mono.svg` | `775 × 530` | Single-colour, `fill="currentColor"`. Dark backgrounds, one-ink printing, tinting. |
 | `wayfinder-icon.svg` | `1000 × 1000` square | Favicon / app icon. Same geometry, centred with padding. **Adapts to the viewer's colour scheme** — see below. |
 

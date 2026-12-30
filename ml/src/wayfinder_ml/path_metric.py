@@ -3,12 +3,13 @@
 
 wf-u1k6 found that nearly all of the router's next-hop regret is one case: the
 destination is a direct neighbour and the cheapest candidate, and the router
-goes through a relay. Two changes are on the table for it: design 41 (scale a
-path's TQ by how much of what we send its neighbour hears), and a product
-metric (BATMAN IV multiplies TQs, so a hop costs a fraction of the path, not a
-fixed 10/255). This module re-ranks the rows `hop_choice.choices` already
-prices under each, so the two can be compared on the same choices, against the
-same noiseless map, before either is built.
+goes through a relay. Two changes were on the table for it: design 41 (scale a
+path's TQ by how much of what we send its neighbour hears), and a product metric
+(BATMAN IV multiplies TQs, so a hop costs a fraction of the path, not a fixed
+10/255). Design 41 has been in the router since #502; the product was measured
+and dropped (#430). This module re-ranks the rows `hop_choice.choices` already
+prices under each, so they are compared on the same choices, against the same
+average-delivery map.
 
 A metric is a `Step`: what a path through a neighbour is worth, given the
 neighbour's own best value toward the destination (`onward`), the router's
@@ -19,12 +20,12 @@ metric makes in a **settled** mesh. It is not a simulation of the change: it
 leaves out the transient after a link moves, and the traffic a different pick
 would then attract.
 
-The delivery a step is handed is the noiseless map's, as the root of the
+The delivery a step is handed is the average-delivery map's, as the root of the
 round trip (design 41 §3.3 counts echoes of our own OGMs). That is an
 infinitely long, collision-free echo window, so it is the best that design
-41's 16-emission ratio could read. `TODAY` is a model of the router's own
-metric: how often its pick agrees with the router's is how far to trust the
-others.
+41's 16-emission ratio could read. `own_tq_picks` measures what that leaves
+out: it keeps the TQs the router really held and changes only the echo ratio they
+are scaled by: how old it is, and whether it is counted.
 
 numpy only, like `hop_choice`.
 """
@@ -52,11 +53,13 @@ quality to it, and the link's one-way delivery. All `/ 255` or in 0..1.
 Must not exceed `onward` and must not decrease as it grows, which is what
 lets `path_values` settle each node once."""
 
-TODAY = "today"
-"""`min(onward - 10/255, quality)`: the router's clamp."""
+CLAMP = "clamp"
+"""`min(onward - 10/255, quality)`: the TQ the router stores for a path, and all
+it ranked by until design 41 shipped."""
 
 DESIGN_41 = "design 41"
-"""Today's value times the link's one-way delivery (design 41 §3.3)."""
+"""`CLAMP` times the link's one-way delivery (design 41 §3.3): what the
+router ranks by and advertises, if its echo ratio were perfect."""
 
 BARE_PRODUCT = "bare product"
 """`onward x quality`: the product's composition with no hop factor, so
@@ -70,7 +73,7 @@ PRODUCT_41 = "product + 41"
 """`PRODUCT` times the link's one-way delivery."""
 
 
-def _today(onward: float, quality: float, delivery: float) -> float:
+def _clamp(onward: float, quality: float, delivery: float) -> float:
     return max(min(onward - HOP_PENALTY, quality), 0.0)
 
 
@@ -79,8 +82,8 @@ def _product(onward: float, quality: float, delivery: float) -> float:
 
 
 METRICS: Mapping[str, Step] = {
-    TODAY: _today,
-    DESIGN_41: lambda o, q, d: _today(o, q, d) * d,
+    CLAMP: _clamp,
+    DESIGN_41: lambda o, q, d: _clamp(o, q, d) * d,
     BARE_PRODUCT: lambda o, q, d: o * q,
     PRODUCT: _product,
     PRODUCT_41: lambda o, q, d: _product(o, q, d) * d,
@@ -119,7 +122,7 @@ def links_at(
     series: Sequence[LinkSeries], delivery: Mapping[Edge, np.ndarray], t: int
 ) -> dict[Edge, tuple[float, float]]:
     """Every link a router held a row for at second `t`, with its quality
-    and the root of its round-trip delivery on the noiseless map. A link
+    and the root of its round-trip delivery on the average-delivery map. A link
     with no reverse entry in `delivery` reads 0."""
     out = {}
     for s in series:
@@ -173,17 +176,16 @@ def model_gap(
     rows: Sequence[Choice],
     series: Sequence[LinkSeries],
     delivery: Mapping[Edge, np.ndarray],
-    step: Step = METRICS[TODAY],
 ) -> tuple[np.ndarray, np.ndarray]:
     """How far the settled model sits from the router, signed and `/ 255`:
-    for every candidate of every row, `step`'s settled value through it
-    less the TQ the router held for it (`Choice.tq`). Returned as
-    `(direct, relay)`: candidates that are the destination itself, then
-    the rest. A candidate with no link row or no path onward under the
-    model is left out.
+    for every candidate of every row, the TQ the model stores for it less the
+    TQ the router held (`Choice.tq`). Returned as `(direct, relay)`:
+    candidates that are the destination itself, then the rest. A candidate
+    with no link row or no path onward under the model is left out.
 
-    With the default `step` this is how far `TODAY` reproduces the
-    router's own numbers, and in which direction it errs."""
+    A relay advertises the value it ranks by, so the onward part settles under
+    `DESIGN_41`. The stored TQ is that, clamped, before this node's own echo
+    ratio scales it."""
     by_second: dict[int, dict[Edge, tuple[float, float]]] = {}
     cache: dict[tuple[int, str], dict[str, float]] = {}
     direct: list[float] = []
@@ -194,11 +196,89 @@ def model_gap(
         links = by_second[r.t_s]
         key = (r.t_s, r.dest)
         if key not in cache:
-            cache[key] = path_values(links, r.dest, step)
+            cache[key] = path_values(links, r.dest, METRICS[DESIGN_41])
         values = cache[key]
         for i, k in enumerate(r.neighbors):
             if k not in values or (r.node, k) not in links:
                 continue
-            gap = (step(values[k], *links[(r.node, k)]) - float(r.tq[i])) * 255
+            gap = (_clamp(values[k], *links[(r.node, k)]) - float(r.tq[i])) * 255
             (direct if k == r.dest else relay).append(gap)
     return np.array(direct, dtype=float), np.array(relay, dtype=float)
+
+
+OWN_TQ = "router's TQ"
+"""The highest TQ the router held, with no echo ratio."""
+
+OWN_TQ_NOW = "router's TQ, echo now"
+"""The router's TQs, each scaled by the root of its link's round trip that
+second: a perfect, instant echo ratio."""
+
+OWN_TQ_COUNTED = "router's TQ, 16 echoes now"
+"""`OWN_TQ_NOW` with the noise of counting and no age: the share of `ECHOES`
+draws that came back, all at that second's round trip."""
+
+OWN_TQ_AGED = "router's TQ, 24 s mean"
+"""`OWN_TQ_NOW` with age and no counting: the round trip averaged over the last
+`ECHO_WINDOW_S`."""
+
+OWN_TQ_WINDOW = "router's TQ, echo window"
+"""Both: the share of `ECHOES` draws that came back over the last
+`ECHO_WINDOW_S`. It has the length and the count of the router's own window, but
+it is not the router's window: see `own_tq_picks`."""
+
+ECHOES = 16
+"""How many of its own OGMs the router counts echoes of
+(`batman::MAX_MISSED_ECHOES`)."""
+
+ECHO_WINDOW_S = 24
+"""How long `ECHOES` OGMs take on the default schedule: 24 s at the median, 22 to
+26 s from the 10th to the 90th percentile, on eight `MOBILE` fields."""
+
+
+def own_tq_picks(
+    rows: Sequence[Choice],
+    delivery: Mapping[Edge, np.ndarray],
+    rng: np.random.Generator,
+) -> dict[str, np.ndarray]:
+    """The candidate each row's own TQs rank first, as `metric_picks` returns
+    it, under `OWN_TQ`, `OWN_TQ_NOW`, `OWN_TQ_COUNTED`, `OWN_TQ_AGED` and
+    `OWN_TQ_WINDOW`. Only the echo ratio differs between them, so the last four
+    tell what its age costs from what its counting costs.
+
+    `rng` draws the counted echoes afresh each second. The router's window
+    keeps 15 of its 16 from one emission to the next, so this gives the right
+    average over rows and not the right sequence for one link, and it cannot
+    be expected to name the router's pick row by row. The router also puts
+    late, looping and unfit paths last whatever their TQ, and settles a tie for
+    the hop in use, neither of which is here."""
+    now: dict[Edge, np.ndarray] = {}
+    counted: dict[Edge, np.ndarray] = {}
+    aged: dict[Edge, np.ndarray] = {}
+    window: dict[Edge, np.ndarray] = {}
+    for (a, b), p in delivery.items():
+        trip = p * delivery[(b, a)]
+        total = np.concatenate([[0.0], np.cumsum(trip)])
+        end = np.arange(1, len(trip) + 1)
+        start = np.maximum(end - ECHO_WINDOW_S, 0)
+        mean = np.clip((total[end] - total[start]) / (end - start), 0.0, 1.0)
+        now[(a, b)] = np.sqrt(trip)
+        counted[(a, b)] = np.sqrt(rng.binomial(ECHOES, trip) / ECHOES)
+        aged[(a, b)] = np.sqrt(mean)
+        window[(a, b)] = np.sqrt(rng.binomial(ECHOES, mean) / ECHOES)
+
+    def ranked(scale: Mapping[Edge, np.ndarray]) -> np.ndarray:
+        return np.array(
+            [
+                int(np.argmax(r.tq * [scale[(r.node, k)][r.t_s] for k in r.neighbors]))
+                for r in rows
+            ],
+            dtype=int,
+        )
+
+    return {
+        OWN_TQ: np.array([int(np.argmax(r.tq)) for r in rows], dtype=int),
+        OWN_TQ_NOW: ranked(now),
+        OWN_TQ_COUNTED: ranked(counted),
+        OWN_TQ_AGED: ranked(aged),
+        OWN_TQ_WINDOW: ranked(window),
+    }

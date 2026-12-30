@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Once;
@@ -1690,15 +1691,20 @@ fn tx_data_off_link_is_not_readvertised_to_peers() {
 ///          ───────── relay ───────
 /// ```
 fn a_listen_only_link_beside_a_relay() -> TestHarness {
+    a_partial_link_beside_a_relay(LinkFeatures {
+        tx_data: false,
+        ..Default::default()
+    })
+}
+
+/// The same shape, with `front`'s link to `origin` set to `features`.
+fn a_partial_link_beside_a_relay(features: LinkFeatures) -> TestHarness {
     let mut config = TestConfig::default();
     for sw in ["radio", "near", "far", "lan"] {
         config.switches.push(TestSwitchConfig::shared(sw));
     }
     let listen_only = LinkConfig {
-        features: LinkFeatures {
-            tx_data: false,
-            ..Default::default()
-        },
+        features,
         ..LinkConfig::test("radio")
     };
     let machine = |name: &str, links: Vec<LinkConfig>| TestMachineConfig {
@@ -1761,6 +1767,149 @@ fn a_route_around_a_link_that_sends_no_data_is_advertised_and_works() {
         .send_local(origin, b"from the station");
     harness.settle();
     assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
+}
+
+/// A link that takes no data in (`rx_data` off) carries no offer of a route
+/// through this node: `origin` reaches `station` through `relay`, not over
+/// `front`'s radio link, where `front` would drop it (wf-a4z6).
+#[test]
+fn a_link_that_accepts_no_data_advertises_no_route_through_it() {
+    setup();
+    let mut harness = a_partial_link_beside_a_relay(LinkFeatures {
+        rx_data: false,
+        ..Default::default()
+    });
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let station = harness.get_machine("station").ident;
+    let relay = harness.get_machine("relay").ident;
+    assert_eq!(best_hop(&harness, "origin", "station"), Some(relay));
+    harness
+        .get_machine_mut("origin")
+        .send_local(station, b"from the origin");
+    harness.settle();
+    assert_eq!(harness.get_machine("station").local_deliveries().len(), 1);
+}
+
+/// The same holds for `front` itself, by link symmetry (design 30): `front`
+/// re-floods and echoes nothing on the link, so `origin` never learns there that
+/// `front` hears it, and takes `relay`. `front` still sends to `origin` over
+/// the link where it hears `origin`'s OGMs there. What `origin` sees of it: one
+/// neighbour heard but not verified, no echo ratio, and no alarm.
+#[test]
+fn a_link_that_accepts_no_data_is_routed_around_to_its_node_and_still_sends() {
+    setup();
+    for (features, back_direct) in [
+        (
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+            true,
+        ),
+        // An `OgmEcho` answers instead of a re-flood here, and must not
+        // verify the link either. `front` learns no route over it.
+        (
+            LinkFeatures {
+                rx_data: false,
+                rx_ogm: false,
+                ..Default::default()
+            },
+            false,
+        ),
+    ] {
+        let mut harness = a_partial_link_beside_a_relay(features);
+        harness.advance_trickle(Duration::from_secs(60));
+
+        let origin = harness.get_machine("origin").ident;
+        let front = harness.get_machine("front").ident;
+        let relay = harness.get_machine("relay").ident;
+        assert_eq!(
+            best_hop(&harness, "origin", "front"),
+            Some(relay),
+            "{features:?}"
+        );
+        assert_eq!(
+            best_hop(&harness, "front", "origin"),
+            Some(if back_direct { origin } else { relay }),
+            "{features:?}"
+        );
+        let at_origin = harness.get_machine("origin").router();
+        assert_eq!(at_origin.unverified_neighbor_count(), 1, "{features:?}");
+        assert_eq!(at_origin.echo_ratio(front), None, "{features:?}");
+        let alarms = harness.get_machine("origin").alarms();
+        assert!(alarms.is_empty(), "{features:?}: {alarms:?}");
+
+        harness
+            .get_machine_mut("origin")
+            .send_local(front, b"to the front");
+        harness
+            .get_machine_mut("front")
+            .send_local(origin, b"to the origin");
+        harness.settle();
+        assert_eq!(
+            harness.get_machine("front").local_deliveries().len(),
+            1,
+            "{features:?}"
+        );
+        assert_eq!(
+            harness.get_machine("origin").local_deliveries().len(),
+            1,
+            "{features:?}"
+        );
+    }
+}
+
+/// On an authenticated mesh the route into a node is proven by the next-hop
+/// challenge, not by the echo, so `front` must not answer one on a link that
+/// takes no data in: `origin` then proves `relay` and its data arrives
+/// (wf-69ls). A link that only sends no data still takes it in, so there
+/// `front` answers and `origin` keeps the direct route.
+#[test]
+fn an_authenticated_link_that_accepts_no_data_proves_no_route_into_its_node() {
+    setup();
+    for (features, direct) in [
+        (
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            LinkFeatures {
+                tx_data: false,
+                ..Default::default()
+            },
+            true,
+        ),
+    ] {
+        let mut harness = a_partial_link_beside_a_relay(features);
+        let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+        for (i, name) in ["origin", "front", "relay", "station"].iter().enumerate() {
+            enable_auth(harness.get_machine_mut(name), &authority, i);
+        }
+        for _ in 0..6 {
+            harness.advance_trickle(Duration::from_secs(40));
+        }
+
+        let front = harness.get_machine("front").ident;
+        let relay = harness.get_machine("relay").ident;
+        assert_eq!(
+            best_hop(&harness, "origin", "front"),
+            Some(if direct { front } else { relay }),
+            "{features:?}"
+        );
+        harness
+            .get_machine_mut("origin")
+            .send_local(front, b"to the front");
+        harness.settle();
+        assert_eq!(
+            harness.get_machine("front").local_deliveries().len(),
+            1,
+            "{features:?}"
+        );
+    }
 }
 
 /// Turning `tx_data` off on a running node moves its traffic at once, in the
@@ -5301,6 +5450,164 @@ fn best_hop(h: &TestHarness, at: &str, dest: &str) -> Option<Mac> {
         .originator_table()
         .find(|r| r.neighbor_ident == dest)
         .and_then(|r| r.best_next_hop)
+}
+
+/// Track the data machine `name` sends, on all of its links.
+fn track_data(h: &mut TestHarness, name: &str) {
+    let router = h.get_machine_mut(name).router_mut();
+    router.set_boot_epoch(1).unwrap();
+    for idx in 0..router.num_interfaces() {
+        router.set_link_features(
+            idx,
+            LinkFeatures {
+                track_data: true,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+/// Run the mesh from `from` to `to` seconds in steps of 20 ms, short enough for
+/// packets to be under way while an advert spreads. Each of `senders` sends
+/// `dest` one packet every 200 ms, and they take turns.
+fn stream(h: &mut TestHarness, senders: &[&str], dest: &str, from: u64, to: u64) {
+    let dest = h.get_machine(dest).ident;
+    for step in from * 50..to * 50 {
+        for (i, sender) in senders.iter().enumerate() {
+            if step % 10 == i as u64 * 2 {
+                h.get_machine_mut(sender)
+                    .send_local(dest, &step.to_be_bytes());
+            }
+        }
+        h.poll_due(Duration::from_millis(step * 20));
+        h.settle();
+    }
+}
+
+/// Design 71 test 9: relay `n` passes on every advert and drops the data. The
+/// source moves to the longer way round, and the data arrives again.
+#[test]
+fn a_source_routes_around_a_relay_that_drops_its_data() {
+    setup();
+    let mut harness = authenticated_cables(
+        &["s", "n", "m1", "m2", "d"],
+        &[
+            ("s", "n"),
+            ("n", "d"),
+            ("s", "m1"),
+            ("m1", "m2"),
+            ("m2", "d"),
+        ],
+    );
+    track_data(&mut harness, "s");
+    harness.advance_trickle(Duration::from_secs(60));
+    let ident = |h: &TestHarness, name: &str| h.get_machine(name).ident;
+    assert_eq!(best_hop(&harness, "s", "d"), Some(ident(&harness, "n")));
+
+    // It still counts what the source hands it, so the source's own check of
+    // its next hop (design 36) finds nothing wrong.
+    harness.get_machine_mut("n").router_mut().set_link_features(
+        0,
+        LinkFeatures {
+            rx_data: false,
+            ..Default::default()
+        },
+    );
+    stream(&mut harness, &["s"], "d", 61, 91);
+    assert_eq!(best_hop(&harness, "s", "d"), Some(ident(&harness, "m1")));
+
+    let before = harness.get_machine("d").local_deliveries().len();
+    stream(&mut harness, &["s"], "d", 91, 101);
+    let arrived = harness.get_machine("d").local_deliveries().len() - before;
+    assert_eq!(arrived, 50);
+}
+
+/// Design 71 test 11: five nodes hear each other and share one relay, and no
+/// delivery report comes back. All five find the relay failing at about the same
+/// time, and none may take another's offer that was built on it.
+#[test]
+fn nodes_that_share_a_failing_relay_do_not_loop() {
+    setup();
+    const SENDERS: [&str; 5] = ["a", "b", "c", "e", "f"];
+    let mut config = TestConfig::default();
+    for name in ["air", "cable"] {
+        config.switches.push(TestSwitchConfig::shared(name));
+    }
+    let machine = |name: &str, links: &[&str]| TestMachineConfig {
+        name: name.into(),
+        wayfinder: Config {
+            links: links
+                .iter()
+                .map(|link| LinkConfig {
+                    // Many adverts in a short run.
+                    ogm: TrickleConfig {
+                        i_min_ms: 1_000,
+                        i_max_ms: 2_000,
+                    },
+                    ..LinkConfig::test(*link)
+                })
+                .collect(),
+            ..Default::default()
+        },
+    };
+    for name in SENDERS {
+        config.machines.push(machine(name, &["air"]));
+    }
+    config.machines.push(machine("n", &["air", "cable"]));
+    config.machines.push(machine("d", &["cable"]));
+    let mut harness = config.validate().unwrap();
+    let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+    for (i, name) in SENDERS.iter().chain(&["n", "d"]).enumerate() {
+        enable_auth(harness.get_machine_mut(name), &authority, i);
+    }
+    for name in SENDERS {
+        track_data(&mut harness, name);
+    }
+    harness.advance_trickle(Duration::from_secs(60));
+
+    // `[dst:6][src:6][proto:2][type:1][version:1][ttl:1][dest:6][orig:6][epoch:4][seqno:4]`
+    const PACKET: std::ops::Range<usize> = 23..37;
+    let sent = Arc::new(Mutex::new(HashMap::<Vec<u8>, usize>::new()));
+    let cable = harness.switches.get_mut("cable").unwrap();
+    for port in cable.port_ids() {
+        let spoil = TapConfig::new(|meta| {
+            if meta.data.get(14) == Some(&BatmanPacketType::DeliveryReport.as_u8()) {
+                meta.data[14] = 0xff;
+            }
+            true
+        });
+        cable.add_tap(port, spoil).unwrap();
+    }
+    let air = harness.switches.get_mut("air").unwrap();
+    for port in air.port_ids() {
+        let sent = sent.clone();
+        let count = TapConfig::new(move |meta| {
+            if meta.direction == Direction::ToSwitch
+                && meta.data.get(14) == Some(&BatmanPacketType::UnicastTracked.as_u8())
+            {
+                let mut visit = meta.data[6..12].to_vec();
+                visit.extend_from_slice(&meta.data[PACKET]);
+                *sent.lock().unwrap().entry(visit).or_default() += 1;
+            }
+            true
+        });
+        air.add_tap(port, count).unwrap();
+    }
+
+    stream(&mut harness, &SENDERS, "d", 61, 111);
+    let alarmed = harness
+        .get_machine("a")
+        .alarms()
+        .iter()
+        .any(|a| a.kind == wayfinder_alarm::AlarmKind::DataNotDelivered);
+    assert!(alarmed, "the relay never looked bad");
+    let sent = sent.lock().unwrap();
+    let looped = sent.values().filter(|&&times| times > 1).count();
+    assert_eq!(looped, 0, "of {} sent", sent.len());
+    assert_eq!(
+        harness.get_machine("d").local_deliveries().len(),
+        SENDERS.len() * 50 * 5
+    );
 }
 
 /// #120: `field` hears `hq` directly but `hq` cannot hear `field`. `field`
