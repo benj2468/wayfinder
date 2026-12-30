@@ -41,6 +41,7 @@ def hashed_paths(step):
         ("python", "libs/wayfinder-sandbox/tests/parity"),
         ("python", ".github/gitleaks-report.tmpl"),
         ("python", ".github/workflows/secret-scan.yml"),
+        ("python", "containers/Dockerfile"),
         ("web", "assets/logo"),
     ],
 )

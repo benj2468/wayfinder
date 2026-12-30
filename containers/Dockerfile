@@ -43,21 +43,78 @@
 # (Building with no --target stops at `web`, the last stage.)
 
 # ---------------------------------------------------------------------------
-# sccache: the compiler cache the two build stages below run cargo through.
+# tools: the prebuilt programs the build stages below run.
 # ---------------------------------------------------------------------------
 #
-# A static (musl) release binary for the build host, pinned by checksum. Both
-# architectures are fetched because `ADD --checksum` cannot be made conditional
-# on BUILDARCH; the one that matches is kept. It is only *used* when the build
-# is given the cache's credentials as a secret — see containers/with-sccache.sh.
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS sccache
+# Each is one pinned release for the build host, checked against its hash
+# before it is unpacked. Fetched with curl rather than `ADD --checksum`, which
+# gives up on the first 503: GitHub serves those now and then, and one is
+# enough to lose a deploy. To bump one, change its version and both hashes.
+#
+# `sccache` is only *used* when the build is given the cache's credentials as a
+# secret — see containers/with-sccache.sh.
+#
+# `wasm-bindgen` and `wasm-opt` are what `cargo-leptos` runs. It uses the ones
+# on PATH, and would otherwise download its own with no retry and no hash.
+# `wasm-bindgen` must be the version Cargo.lock has
+# (scripts/tests/test_container_tools.py); `wasm-opt` is cargo-leptos' default.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS tools
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        xz-utils \
+    && rm -rf /var/lib/apt/lists/*
 ARG BUILDARCH
-ADD --checksum=sha256:45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89 \
-    https://github.com/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-x86_64-unknown-linux-musl.tar.gz /tmp/sccache-amd64.tar.gz
-ADD --checksum=sha256:2b3284d5da3b46a47dc4229e75bb7b88ac4aa99c8d754fb7d2f84997e5a4354a \
-    https://github.com/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-aarch64-unknown-linux-musl.tar.gz /tmp/sccache-arm64.tar.gz
-RUN tar -xzf "/tmp/sccache-$BUILDARCH.tar.gz" -C /tmp \
-    && mv /tmp/sccache-v0.18.0-*/sccache /usr/local/bin/sccache
+RUN <<'EOF'
+set -eu
+
+archive=$(mktemp)
+fetch() { # <sha256> <url>
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 8 --retry-all-errors -o "$archive" "$2"
+    echo "$1  $archive" | sha256sum -c -
+}
+install_bin() { # <name>: that one file of the archive, whatever directory it is in
+    tar -xf "$archive" -C /usr/local/bin --no-same-owner --transform='s,.*/,,' --wildcards "*/$1"
+}
+
+case "$BUILDARCH" in
+amd64)
+    arch=x86_64
+    sccache=45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89
+    leptos=6e8491db0b740068368cffe06c7e0eac58aa2c7fafff28f2736087b60336affa
+    bindgen=064948d58e2d6c0a745216477a639ba696216d6309aaa902939d1b865b1d869d
+    binaryen=e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
+    zig=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
+    ;;
+arm64)
+    arch=aarch64
+    sccache=2b3284d5da3b46a47dc4229e75bb7b88ac4aa99c8d754fb7d2f84997e5a4354a
+    leptos=fb84ba5bc2cfa918beb46bf6bc39d328b7fe183d3a74fccf93028534c01ca4ce
+    bindgen=2245120254a9f6c9a9adf3601f3d52bb31309219e9ceab7696e74e24885c440a
+    binaryen=4b6bd61ba6cd3b18c993b4657d93426c782f9b91b74be0d38018cd8be1319376
+    zig=f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b
+    ;;
+*)
+    echo "unsupported BUILDARCH: $BUILDARCH" >&2
+    exit 1
+    ;;
+esac
+
+github=https://github.com
+fetch "$sccache" "$github/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-$arch-unknown-linux-musl.tar.gz"
+install_bin sccache
+fetch "$leptos" "$github/leptos-rs/cargo-leptos/releases/download/v0.3.14/cargo-leptos-$arch-unknown-linux-musl.tar.gz"
+install_bin cargo-leptos
+fetch "$bindgen" "$github/wasm-bindgen/wasm-bindgen/releases/download/0.2.126/wasm-bindgen-0.2.126-$arch-unknown-linux-musl.tar.gz"
+install_bin wasm-bindgen
+fetch "$binaryen" "$github/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-$arch-linux.tar.gz"
+install_bin wasm-opt
+fetch "$zig" "https://ziglang.org/download/0.14.1/zig-$arch-linux-0.14.1.tar.xz"
+mkdir /opt/zig
+tar -xf "$archive" -C /opt/zig --strip-components=1
+rm "$archive"
+EOF
 COPY containers/with-sccache.sh /usr/local/bin/with-sccache
 
 # ---------------------------------------------------------------------------
@@ -96,7 +153,7 @@ RUN dpkg --add-architecture arm64 \
         libdbus-1-dev:arm64 \
     && rm -rf /var/lib/apt/lists/*
 ENV PROTOC=/usr/bin/protoc
-COPY --from=sccache /usr/local/bin/sccache /usr/local/bin/with-sccache /usr/local/bin/
+COPY --from=tools /usr/local/bin/sccache /usr/local/bin/with-sccache /usr/local/bin/
 
 ARG TARGETARCH
 
@@ -218,33 +275,19 @@ RUN --mount=type=secret,id=sccache,required=false \
 FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-bookworm AS site
 
 # protoc for wayfinder-protos' build.rs — the browser deserializes the same
-# proto types the server encodes, so the wasm build generates them too. curl is
-# only here to fetch cargo-binstall.
+# proto types the server encodes, so the wasm build generates them too.
 #
 # No cross toolchain and no libdbus: the hydrate feature graph reaches neither a
 # foreign target nor libs/blue.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        protobuf-compiler \
-        curl \
+    && apt-get install -y --no-install-recommends protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 ENV PROTOC=/usr/bin/protoc
 
 RUN rustup target add wasm32-unknown-unknown
-COPY --from=sccache /usr/local/bin/sccache /usr/local/bin/with-sccache /usr/local/bin/
+COPY --from=tools /usr/local/bin/sccache /usr/local/bin/with-sccache /usr/local/bin/
 
-# cargo-binstall pulls prebuilt binaries instead of compiling cargo-leptos from
-# source, the same trick containers/testenv.Dockerfile uses.
-#
-# wasm-bindgen-cli is deliberately NOT installed alongside it: cargo-leptos
-# reads the `wasm-bindgen` version out of Cargo.lock and fetches exactly that
-# CLI (it refuses to run on a mismatch), so leaving it to do so keeps this file
-# out of the version-pin triple that bins/wayfinder-web/CLAUDE.md tracks. It
-# fetches its own wasm-opt from Binaryen the same way.
-RUN curl -L --proto '=https' --tlsv1.2 -sSf \
-    https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
-    | bash \
-    && cargo binstall -y cargo-leptos
+COPY --from=tools /usr/local/bin/cargo-leptos /usr/local/bin/wasm-bindgen /usr/local/bin/wasm-opt /usr/local/bin/
 
 WORKDIR /app
 
@@ -287,20 +330,12 @@ RUN --mount=type=secret,id=sccache,required=false \
 FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-bookworm AS builder-static
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends protobuf-compiler xz-utils \
+    && apt-get install -y --no-install-recommends protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 ENV PROTOC=/usr/bin/protoc
-COPY --from=sccache /usr/local/bin/sccache /usr/local/bin/with-sccache /usr/local/bin/
+COPY --from=tools /usr/local/bin/sccache /usr/local/bin/with-sccache /usr/local/bin/
 
-# Both build-host archs fetched for the same reason as sccache's above.
-ARG BUILDARCH
-ADD --checksum=sha256:24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c \
-    https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz /tmp/zig-amd64.tar.xz
-ADD --checksum=sha256:f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b \
-    https://ziglang.org/download/0.14.1/zig-aarch64-linux-0.14.1.tar.xz /tmp/zig-arm64.tar.xz
-RUN mkdir /opt/zig \
-    && tar -xJf "/tmp/zig-$BUILDARCH.tar.xz" -C /opt/zig --strip-components=1 \
-    && rm /tmp/zig-*.tar.xz
+COPY --from=tools /opt/zig /opt/zig
 ENV PATH=/opt/zig:$PATH
 
 # Upstream publishes a prebuilt cargo-zigbuild for x86_64 only, so it is

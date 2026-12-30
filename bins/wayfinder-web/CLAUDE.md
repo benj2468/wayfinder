@@ -132,12 +132,13 @@ the same defect.
 ### Version pins that move together
 
 `wasm-bindgen` refuses to run when the CLI generating the JS glue differs from
-the crate compiled into the wasm. Three places carry the same version and must
+the crate compiled into the wasm. Four places carry the same version and must
 be bumped as one:
 
 - `wasm-bindgen = "=0.2.126"` in this crate's `Cargo.toml`
 - `wasm-bindgen-cli_0_2_126` in the repo's `flake.nix` devShell
-- `wasm-bindgen-cli@0.2.126` in `containers/testenv.Dockerfile`
+- the `wasm-bindgen` release and its hash in `containers/testenv.Dockerfile`
+- the same, with a hash for each architecture, in `containers/Dockerfile`
 
 ## Layout
 
