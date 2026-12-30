@@ -421,6 +421,7 @@ class FieldDraw:
         mac_seed: MacSeed = None,
         track_data: bool = False,
         mesh: Mesh | None = None,
+        timing: str = "tick",
     ) -> Simulation:
         """A fresh `Simulation` of this field, seeded with the draw's seed,
         with each insider's misbehaviour and each stream already scheduled
@@ -436,7 +437,8 @@ class FieldDraw:
         jitter (likewise `Simulation`'s); left unset, that too comes from the
         draw's seed. `mesh` signs the field: every radio, a captured one
         included, is enrolled in it. A signed radio's MAC comes from its key,
-        so then the mesh's root draws the jitter and `mac_seed` does nothing."""
+        so then the mesh's root draws the jitter and `mac_seed` does nothing.
+        `timing` is when a radio puts a frame on the air (`Simulation`'s)."""
         nodes = [
             Node(
                 n,
@@ -455,6 +457,7 @@ class FieldDraw:
             mesh=mesh,
             delivery_seed=delivery_seed,
             mac_seed=mac_seed,
+            timing=timing,
         )
         for i in self.insiders:
             sim.misbehave(i.node, i.insider, at_s=i.at_s)
