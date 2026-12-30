@@ -6950,6 +6950,30 @@ mod tests {
         }
     }
 
+    /// A neighbour we send no data to can bring every number first, as a
+    /// wormhole does, and must not make the honest path late beside it either:
+    /// that put the refused one ahead of it (wf-jcoh). Once the honest
+    /// neighbour has fallen silent it is late again.
+    #[test]
+    fn a_neighbour_that_gets_no_data_makes_only_a_silent_one_late() {
+        for (alive, expected) in [(true, 3), (false, 2)] {
+            let mut engine = engine_refusing_2_for_3();
+            engine.set_sends_data(1, false);
+            engine.note_proven(core::time::Duration::ZERO, mac(5), 1);
+            feed(&mut engine, 10, &ogm_via(4, 5, 2, 255));
+            if alive {
+                feed(&mut engine, 18, &ogm_via(3, 3, 1, 255));
+            }
+            feed(&mut engine, 20, &ogm_via(4, 5, 3, 255));
+            let now = core::time::Duration::from_secs(20);
+            assert_eq!(
+                engine.next_hop(now, mac(4)),
+                Some(mac(expected)),
+                "alive: {alive}"
+            );
+        }
+    }
+
     /// Four refused neighbours fill the record. They must not keep out one that
     /// delivers, or this node would never leave them.
     #[test]
