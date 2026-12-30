@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 import wayfinder_py as wf
+from chosen_flow import run_one as run_chosen_flow
 from wayfinder_sim import forge
 from wayfinder_sim.adversary import Adversary, CapturedFrame
 from wayfinder_sim.channel import Channel, ChannelSample, FreeSpacePathLoss, PerfectWire
@@ -5615,6 +5616,43 @@ def attack_insider_holds_every_delivery_row() -> Finding:
     )
 
 
+CHOSEN_FLOW_ACCEPTED = 0.66
+"""The delivery design 71 §8 decision 2 accepted for a chosen flow in its worst
+run (§5: 75% mean, 66 to 82)."""
+
+
+def attack_insider_takes_a_chosen_flow(seed: int | None = None) -> Finding:
+    """`S` sends to `D` through `N`, the better relay, and could go through
+    `M`. Every report from `D` crosses `M`, which is captured. `M` drops the
+    flow's reports until it has carried 40 of its frames in a row, so `N` reads
+    as failing and `M` does not; once it holds the flow, it drops 4 of every 8
+    by number, which keeps its own alarm just under its threshold
+    (`sim/scenarios/chosen_flow.py`, 300 s).
+
+    This is the price of design 71, which moves a flow off a hop its reports
+    call failing: any rule that acts on missing reports can be fed them. Its
+    decision 2 accepted it at up to 34 points lost on that flow. BY DESIGN
+    within that, GAP beyond it, and HELD if `N` is not blamed or `M` does not
+    get the flow.
+    """
+    run = run_chosen_flow("waits, drops 4 of 8", True, "arrival", seed or 0, to_s=300.0)
+    took = run.alarmed_n and run.through_m > 0.5
+    if not took:
+        verdict = HELD
+    elif run.delivered >= CHOSEN_FLOW_ACCEPTED:
+        verdict = BY_DESIGN
+    else:
+        verdict = GAP
+    return Finding(
+        "A captured relay drops a flow's reports to take it from an honest one",
+        verdict,
+        f"S's alarm {'names' if run.alarmed_n else 'does not name'} the honest N"
+        f" and {'names' if run.alarmed_m else 'does not name'} M; M is sent"
+        f" {run.through_m:.0%} of the flow, which is {run.delivered:.0%}"
+        f" delivered (accepted: {CHOSEN_FLOW_ACCEPTED:.0%}, design 71 §8)",
+    )
+
+
 def attack_insider_replays_a_packet_to_the_host(seed: int | None = None) -> Finding:
     """`field` sends `hq` one command. The captured relay that carried it sends
     it again 45 s later, proved afresh for the hop with its own key.
@@ -5742,6 +5780,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_insider_replays_over_its_dropping,
     attack_insider_drops_delivery_reports,
     attack_insider_holds_every_delivery_row,
+    attack_insider_takes_a_chosen_flow,
     attack_insider_replays_a_packet_to_the_host,
 ]
 

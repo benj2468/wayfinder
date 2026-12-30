@@ -21,8 +21,8 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 75 attacks and reports **61 held, 7 by
-design, 7 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
+**Where the red team stands.** It runs 76 attacks and reports **61 held, 7 by
+design, 8 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
 gap, measured as a blackhole, and design 36 holds it except where the honest way
 reads TQ 0 after few hops: because one of its links is poor, because the
 outsider forges an advert that says so, or because both her radios hear relays of
@@ -42,7 +42,11 @@ and design 71 now moves the route off it. Where nothing is tracked, nothing name
 it, and that is the sixth gap. The fifth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
 passes it too, and nothing in the mesh measures latency. The seventh is that
-member repeating a recorded packet to the destination's host (§8.16, wf-7yh3). The same
+member repeating a recorded packet to the destination's host (§8.16, wf-7yh3).
+The eighth is the price of design 71's move: a captured relay that all of a
+flow's reports cross drops them to take the flow, then drops part of it, and
+the built router loses more of that flow than design 71 accepted (§8.16,
+wf-c8vn). The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
 held since the fetch stopped restarting on a fingerprint change. The seven "by
 design" verdicts are not gaps in waiting: they are properties this mesh
@@ -2225,6 +2229,7 @@ the battery's own schedule and on three drawn ones.
 | drops only the reports of a flow it does not carry | `BY DESIGN` | the honest `good` is blamed after 7.2 s; all data arrives, route unmoved |
 | replays old data to hold all 32 of `hq`'s rows | `BY DESIGN` | a member that starts then blames the honest `good` after 8.0 s; all data arrives, route unmoved |
 | sends a recorded packet again, 45 s later | `GAP` | `hq`'s host is handed it a second time, tracked or not |
+| drops a flow's reports to take it, then drops 4 of every 8 | `GAP` | the honest `N` is blamed and the flow moves to the attacker; 60% delivered over 300 s, where design 71 accepted 66% |
 
 **What it cannot do** is drop data and have it read as delivered. That takes the
 end-to-end key, which only the two ends hold.
@@ -2235,6 +2240,19 @@ is all they cost: both cases turn to `GAP` if the route leaves `good` or a
 packet is lost. **So a change that routes by this signal (design 71) meets them
 here**, and has to answer them.
 
+**The chosen flow** is the case design 71 §5 found, and its decision 2
+accepted at about 25 points lost on that flow, 34 in the worst run. `S` has two
+relays to `D`; every report crosses `M`, the captured one. `M` passes the flow's
+reports only once it has carried 40 of its frames in a row, so the honest `N`
+reads as failing and the flow moves to `M`, which then drops the first 4 of
+every 8 by number. That keeps `M`'s own alarm just under its threshold. On the
+built router (#652) the flow is 60% delivered over 300 s, on seeds 0 to 3 alike,
+and 61 to 69% over 730 s, so it costs more than was accepted: `GAP`, wf-c8vn.
+The verdict reads `BY DESIGN` at 66% or more, and `HELD` if `N` is not blamed
+or `M` is not given the flow. It needs a layout where all of `D`'s reports cross
+the attacker, and tracking on; on design 71 §4's random fields the same
+dropper costs about a point.
+
 **The repeated packet** is open: wf-7yh3 asks whether the destination should
 refuse it. The attacker needs a member's keys, and can repeat only what it
 carried, but at a time of its choosing. The verdict follows that decision.
@@ -2242,8 +2260,11 @@ carried, but at a time of its choosing. The verdict follows that decision.
 Reproduced by `attack_insider_forwards_junk`,
 `attack_insider_replays_over_its_dropping`,
 `attack_insider_drops_delivery_reports`,
-`attack_insider_holds_every_delivery_row` and
-`attack_insider_replays_a_packet_to_the_host`.
+`attack_insider_holds_every_delivery_row`,
+`attack_insider_takes_a_chosen_flow` (which runs `sim/scenarios/chosen_flow.py`)
+and `attack_insider_replays_a_packet_to_the_host`.
+`test_a_chosen_flow_is_by_design_within_what_design_71_accepted` pins where that
+verdict turns.
 `test_nobody_is_blamed_while_the_relay_is_honest` is the control for the false
 alarms.
 

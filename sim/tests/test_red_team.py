@@ -38,8 +38,10 @@ def _load_scenario():
     package, so there is no module path to import them by. The module goes into
     ``sys.modules`` before it is executed because ``@dataclasses.dataclass``
     resolves a class's annotations through its own module entry, which does not
-    exist yet for a module loaded this way.
+    exist yet for a module loaded this way. Its directory goes on the path
+    because it imports a sibling scenario (`chosen_flow`).
     """
+    sys.path.insert(0, str(_SCENARIO.parent))
     spec = importlib.util.spec_from_file_location("red_team_scenario", _SCENARIO)
     assert spec is not None and spec.loader is not None, _SCENARIO
     module = importlib.util.module_from_spec(spec)
