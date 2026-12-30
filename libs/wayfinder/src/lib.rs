@@ -8307,6 +8307,104 @@ mod link_features_tests {
         assert!(r.link_may_tx(1, Some(BatmanPacketType::Unicast)));
     }
 
+    /// A link set to `urgent` sends urgent data, control and what always
+    /// passes, and nothing else (design 72 §3.2). `tx_data` still stops it all.
+    #[test]
+    fn tx_priority_min_sends_only_its_class_and_up() {
+        use crate::class::Classified;
+        use crate::class::TrafficClass::*;
+        let c = |class, always_passes| Classified {
+            class,
+            always_passes,
+        };
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                tx_priority_min: Some(Urgent),
+                ..Default::default()
+            },
+        );
+        let unicast = Some(BatmanPacketType::Unicast);
+        assert!(r.link_may_tx(0, unicast, c(Urgent, false)));
+        assert!(!r.link_may_tx(0, unicast, c(Normal, false)), "unmarked");
+        assert!(!r.link_may_tx(0, unicast, c(Bulk, false)));
+        assert!(
+            r.link_may_tx(0, Some(BatmanPacketType::Bcast), c(Normal, true)),
+            "a relayed ARP request is normal and still passes"
+        );
+        assert!(r.link_may_tx(0, Some(BatmanPacketType::Ogm), Classified::CONTROL));
+
+        r.set_link_features(
+            1,
+            LinkFeatures {
+                tx_data: false,
+                tx_priority_min: Some(Bulk),
+                ..Default::default()
+            },
+        );
+        assert!(!r.link_may_tx(1, unicast, c(Urgent, false)));
+        assert!(!r.link_may_tx(1, unicast, c(Normal, true)));
+    }
+
+    /// Unset, the lowest class is `normal` on a slow link and `bulk` elsewhere
+    /// (design 72 §3.2); a set one wins on any link.
+    #[test]
+    fn tx_priority_min_defaults_by_link_speed() {
+        use crate::class::TrafficClass::*;
+        use crate::link::LinkSpeed;
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_speed(0, LinkSpeed::Slow);
+        r.set_link_speed(1, LinkSpeed::Fast);
+        assert_eq!(r.tx_priority_min(0), Normal);
+        assert_eq!(r.tx_priority_min(1), Bulk);
+        assert_eq!(r.tx_priority_min(2), Bulk, "an undeclared link is medium");
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                tx_priority_min: Some(Bulk),
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.tx_priority_min(0), Bulk);
+    }
+
+    /// A broadcast is this node's own when it names this node as its origin;
+    /// any other is relayed, and so at most normal (design 72 §3.1).
+    #[test]
+    fn classify_reads_a_broadcast_by_its_origin() {
+        use crate::class::TrafficClass;
+        let ef = {
+            let mut f = vec![0xff; 6];
+            f.extend_from_slice(mac(1).as_bytes());
+            f.extend_from_slice(&0x0800u16.to_be_bytes());
+            let mut ip = [0u8; 20];
+            ip[0] = 0x45;
+            ip[1] = 46 << 2;
+            f.extend_from_slice(&ip);
+            f
+        };
+        let bcast = |orig: Mac| {
+            let h = BatmanBroadcastPacket {
+                packet_type: BatmanPacketType::Bcast.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 50,
+                seqno: 1u32.to_be(),
+                orig,
+            };
+            [h.as_bytes(), &ef].concat()
+        };
+        let r = CentralRouter::new(mac(1));
+        assert_eq!(r.classify(&bcast(mac(1))).class, TrafficClass::Urgent);
+        assert_eq!(r.classify(&bcast(mac(9))).class, TrafficClass::Normal);
+        let mut unicast = BatmanUnicastPacket::new_zeroed();
+        unicast.packet_type = BatmanPacketType::Unicast.as_u8();
+        assert_eq!(
+            r.classify(&[unicast.as_bytes(), &ef].concat()).class,
+            TrafficClass::Urgent
+        );
+    }
+
     /// `apply_runtime_link_features` overrides a registered interface, marks the
     /// router as running a runtime override, and takes effect immediately; an
     /// out-of-range index is rejected without marking the override active.

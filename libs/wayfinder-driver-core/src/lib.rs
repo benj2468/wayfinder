@@ -4448,6 +4448,62 @@ mod tests {
         assert_eq!(view.inner, b"INNER");
     }
 
+    /// A merged multicast is not checked again in `plan_dispatch`, so a link's
+    /// lowest class (design 72 §3.2) is checked before the merge. An unmarked
+    /// frame is not merged onto an `urgent` link; its directed copies take the
+    /// gate in `plan_dispatch` instead.
+    #[test]
+    fn an_unmarked_multicast_is_not_merged_onto_an_urgent_link() {
+        let mut router = CentralRouter::new(mac(1));
+        router.set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_priority_min: Some(wayfinder::class::TrafficClass::Urgent),
+                ..Default::default()
+            },
+        );
+        for orig in [mac(2), mac(3)] {
+            let ogm = bare_ogm_bytes(orig, 1, 50);
+            let link = frame_bytes(mac(1), orig, DEFAULT_BATMAN_ETHER_TYPE, &ogm);
+            let mut tx = [0u8; 512];
+            let mut sink = CaptureSink::default();
+            handle_mesh_frame(
+                Duration::ZERO,
+                &mut router,
+                0,
+                LinkFrame::ref_from_bytes(&link).unwrap(),
+                LinkMetrics::default(),
+                &mut tx,
+                &[],
+                &mut sink,
+            );
+        }
+        let mut a: HVec<Mac, MAX_MCAST_DESTS> = HVec::new();
+        let _ = a.push(mac(2));
+        let mut b: HVec<Mac, MAX_MCAST_DESTS> = HVec::new();
+        let _ = b.push(mac(3));
+        let groups = [(mac(2), a), (mac(3), b)];
+
+        let mut tx = [0u8; 512];
+        let mut sink = CaptureSink::default();
+        flush_mcast_groups(
+            &mut router,
+            Duration::ZERO,
+            &groups,
+            49,
+            b"INNER",
+            &[Some(fan_out(
+                2,
+                wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN,
+            ))],
+            &mut tx,
+            &mut sink,
+        );
+
+        assert_eq!(sink.mesh.len(), 2, "one directed copy per group");
+        assert!(sink.mesh.iter().all(|f| f.dst != Mac::BROADCAST));
+    }
+
     /// Below the medium's crossover a single group is *not* collapsed: one
     /// directed copy is both cheaper and more precise than waking every peer.
     #[test]

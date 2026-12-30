@@ -326,6 +326,12 @@ impl TestRouter {
         self.driver.queue_local_send(dest, &eth);
     }
 
+    /// Inject a whole host Ethernet frame `eth`, headers included, for
+    /// `dest`: for a test whose frame's own type or marking matters.
+    pub fn send_local_eth(&mut self, dest: Mac, eth: &[u8]) {
+        self.driver.queue_local_send(dest, eth);
+    }
+
     /// Feed one crafted wire frame to the router with explicit [`LinkMetrics`],
     /// as if the radio had reported that RSSI/SNR on interface `iface_idx`.
     ///
