@@ -103,7 +103,7 @@ def collect(
     `(node, neighbor)` order.
 
     Second 0 is read before the clock starts, so its router columns are NaN.
-    `delivery` is `field.delivery_at`, the noiseless map. `offset` and
+    `delivery` is `field.average_delivery`, per-frame noise included. `offset` and
     `velocity` are the pair's relative geometry as each radio's `gnss` fix
     reports it, deterministic for the field's seed.
     """
@@ -143,7 +143,7 @@ def collect(
             quality=cols["quality"],
             tq=cols["tq"],
             frames=cols["frames"],
-            delivery=np.array([field.delivery_at(a, b, t) for t in range(n)]),
+            delivery=np.array([field.average_delivery(a, b, t) for t in range(n)]),
             offset=position[b] - position[a],
             velocity=velocity[b] - velocity[a],
         )

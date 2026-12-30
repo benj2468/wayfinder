@@ -13,9 +13,9 @@ are what the node holds for that neighbor at t, plus how each changed over
 the previous `history_s` seconds (`FEATURES`). Keeping that history is the one
 thing a node does not do today: a forecaster that turns out to need it would
 need the router to store it, which is a design doc, not this module. The label
-is the link's noiseless delivery probability at `t + horizon_s`
-(`FieldDraw.delivery_at`), with the per-frame fading left out, because that
-is the quantity a route choice is betting on.
+is the share of frames the link delivers at `t + horizon_s`, averaged over
+the per-frame noise (`FieldDraw.average_delivery`), because that is the
+quantity a route choice is betting on.
 
 Forecasters are binned conditional means (`BinnedForecaster`), not a trained
 network. They are nonparametric, numpy-only and fitted in one pass, so the
@@ -89,7 +89,7 @@ adds where on the delivery waterfall it starts, which `quality` reads only
 through the field's noise."""
 
 MOVING = 0.1
-"""How far a link's noiseless delivery has to change over the horizon for its
+"""How far a link's average delivery has to change over the horizon for its
 row to count as moving (`score`)."""
 
 
@@ -113,7 +113,7 @@ class LinkSeries:
     frames: np.ndarray
     """Cumulative frames heard from the neighbor (`sample_count`)."""
     delivery: np.ndarray
-    """The link's noiseless delivery probability."""
+    """The share of frames the link delivers, averaged over the noise."""
     offset: np.ndarray | None = None
     """`[n, 3]`: the neighbor's position minus the node's, in metres, as the
     two radios' GNSS would report it. `None` for a series without geometry."""
@@ -134,9 +134,9 @@ class Windows:
     features: np.ndarray
     """`[rows, len(FEATURES)]`."""
     target: np.ndarray
-    """Noiseless delivery at `t + horizon_s`."""
+    """Average delivery at `t + horizon_s`."""
     present: np.ndarray
-    """Noiseless delivery at `t`: what a perfect estimate of the present
+    """Average delivery at `t`: what a perfect estimate of the present
     would forecast."""
     t_s: np.ndarray
     """The second each row was read at."""
@@ -322,7 +322,7 @@ def evaluate(
     moving: float = MOVING,
 ) -> dict[str, Score]:
     """Fit each of `FORECASTERS` on `train`'s rows and score it on `test`'s,
-    next to `"present truth"`: the link's own noiseless delivery at `t`.
+    next to `"present truth"`: the link's own average delivery at `t`.
 
     `"present truth"` is unfitted persistence from a perfect reading of the
     present, not a ceiling: a fitted forecaster regresses towards the mean
