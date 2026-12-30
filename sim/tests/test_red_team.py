@@ -475,27 +475,33 @@ def test_nobody_is_blamed_while_the_relay_is_honest():
     assert honest.way_back == ("hq", "relay", "field")
 
 
-def test_a_chosen_flow_is_by_design_within_what_design_71_accepted(monkeypatch):
-    """Design 71 §8 decision 2 accepted the chosen flow at up to 34 points lost
-    in the worst run. The case is a gap only beyond that, so it reads BY DESIGN
-    once the router pays no more than was accepted (wf-c8vn), and GAP again if
-    the honest relay is no longer what the alarm names."""
+def test_a_chosen_flow_is_judged_on_delivery_against_design_71s_mean(monkeypatch):
+    """Design 71 §8 decision 2 accepted the chosen flow at 75% delivered on
+    average over 730 s runs (§5). The case takes the same mean, so it reads BY
+    DESIGN once the router pays no more than was accepted (wf-c8vn) and GAP
+    below it. HELD means the flow was not lost (tracking off delivers 99.9% or
+    more here), not that `M` carried little of it: §5's own run sent `M` 51%
+    and lost 25 points."""
     real = red_team.run_chosen_flow
 
-    def at(delivered, alarmed_n=True):
+    def at(delivered, through_m=0.8):
         def run(*args, **kwargs):
             return dataclasses.replace(
-                real(*args, **kwargs), delivered=delivered, alarmed_n=alarmed_n
+                real(*args, **kwargs), delivered=delivered, through_m=through_m
             )
 
         return run
 
-    monkeypatch.setattr(red_team, "run_chosen_flow", at(0.70))
-    assert red_team.attack_insider_takes_a_chosen_flow().verdict == red_team.BY_DESIGN
-    monkeypatch.setattr(red_team, "run_chosen_flow", at(0.60))
-    assert red_team.attack_insider_takes_a_chosen_flow().verdict == red_team.GAP
-    monkeypatch.setattr(red_team, "run_chosen_flow", at(1.0, alarmed_n=False))
-    assert red_team.attack_insider_takes_a_chosen_flow().verdict == red_team.HELD
+    def verdict(delivered, through_m=0.8):
+        monkeypatch.setattr(red_team, "run_chosen_flow", at(delivered, through_m))
+        return red_team.attack_insider_takes_a_chosen_flow().verdict
+
+    assert verdict(0.76) == red_team.BY_DESIGN
+    assert verdict(0.76, through_m=0.49) == red_team.BY_DESIGN
+    assert verdict(0.74) == red_team.GAP
+    assert verdict(0.60, through_m=0.49) == red_team.GAP
+    assert verdict(0.995) == red_team.HELD
+    assert verdict(1.0, through_m=0.0) == red_team.HELD
 
 
 def test_junk_that_no_alarm_answers_is_a_gap(monkeypatch):
