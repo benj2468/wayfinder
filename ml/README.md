@@ -130,13 +130,9 @@ is not why: something else that merged since moved it. For the attacked fields
 that was traced to one router change (#563, "On attacked fields"). For the
 delivery reports it was not traced.
 
-**The link-forecast and next-hop-choice sections** use their own noiseless map
-(`FieldDraw.delivery_at`), not these labels. Scored with the noise counted
-instead, on the same runs, the policies and the path metrics keep their order
-on both splits, and the router's own regret moves by −2% to +16%. Among the
-forecasters only near ties swap. But those tables were measured on an older
-`main`, and today's gives different ones on either map. Whether the router or
-the sim's drawn OGM schedule moved them was not traced (wf-lob3).
+**The link-forecast and next-hop-choice sections** price links with the same
+average (`FieldDraw.average_delivery`), not with these labels. They were measured
+again on 2026-12-30, and "What moved these tables" there says what changed them.
 
 `--rows` is the last resort when a number looks wrong — it prints each
 candidate's features, its oracle `−ln p`, and which slot each policy picked:
@@ -289,8 +285,8 @@ uv run python -m wayfinder_ml.link_trend_baseline \
 **What it measures.** One row per directed link per simulated second: the
 link table's EWMA quality, the neighbour's one-hop TQ, frames heard per
 second, and how quality and TQ changed over the previous 10 s. The label
-is the link's noiseless delivery probability 5, 15 or 30 s later
-(`FieldDraw.delivery_at`). Forecasters are binned conditional means over
+is the share of frames the link delivers 5, 15 or 30 s later, averaged over
+the per-frame noise (`FieldDraw.average_delivery`). Forecasters are binned conditional means over
 some of those columns, fitted on the training seeds. They are
 nonparametric, so a missing gain means no signal in the columns rather
 than the wrong architecture. `quality` (present only) is the reactive
@@ -306,26 +302,29 @@ each, read from 10 s. Training and held-out seeds never share an episode.
 
 | horizon | moving | present truth | quality | quality + trend | all five |
 |---|---|---|---|---|---|
-| 5 s | 9.3% | 0.032 | 0.050 | 0.049 | 0.049 |
-| 15 s | 27.1% | 0.076 | 0.089 | 0.087 | 0.087 |
-| 30 s | 32.9% | 0.100 | 0.112 | 0.108 | 0.110 |
+| 5 s | 9.3% | 0.034 | 0.051 | 0.050 | 0.051 |
+| 15 s | 29.8% | 0.081 | 0.091 | 0.089 | 0.087 |
+| 30 s | 36.1% | 0.105 | 0.114 | 0.110 | 0.107 |
 
-- **History adds at most ~4%.** The quality trend lowers the error by
-  2.0%, 2.4% and 3.7% at 5, 15 and 30 s. On moving rows only it does
-  better at 5 s (0.150 → 0.135) and almost nothing at 30 s (0.196 →
-  0.193). TQ and frame rate add nothing on top. On a second split (trained
-  on 50–79, held out 80–99), the trend makes things 0.003–0.007 worse at 5
-  and 15 s, and all five columns gain 2% at 30 s.
+- **What the node already holds adds at most 6%.** The quality trend lowers
+  the error by 2.2%, 2.2% and 3.3% at 5, 15 and 30 s. On moving rows only it
+  does better at 5 s (0.145 → 0.129) and almost nothing at 30 s (0.188 →
+  0.185). With TQ and frame rate too, the gain is 4.8% at 15 s and 6.0% at
+  30 s, and the error is 0.8% higher at 5 s. That does not hold on a second
+  split (trained on 50–79, held out 80–99): all five columns are 0.003 to
+  0.010 worse at 5 and 15 s and gain 2% at 30 s, and the trend alone is worse
+  at 5 and 15 s.
 - **Estimating the present is the bigger gap.** At 5 s, `quality` misses
-  by 0.050 where the true present misses by 0.032, against 0.001 that history
+  by 0.051 where the true present misses by 0.034, against 0.001 that history
   recovers. That gap is mostly this sim's own draw: every field gets its
   own waterfall steepness, so one quality maps to a different delivery on
   each field. With steepness pinned (`--steepness 0.3`, a fixed radio type),
-  `quality` reaches 0.045 against the truth's 0.036, and the trend still
-  gains only 3.3%, 2.2% and 3.2%.
+  `quality` reaches 0.047 against the truth's 0.038, and the trend still
+  gains only 3.2%, 2.1% and 3.1%.
 - **On the default fields there is nothing to forecast.** With up to half
-  the radios at 1–15 m/s (`--ranges default`), 0.2% of links move by 0.1
-  within 5 s, and no forecaster beats `quality`.
+  the radios at 1–15 m/s (`--ranges default`), 0.1–0.2% of links move by 0.1
+  within 5 s. The trend changes the error by −0.8% to +1.3% on the first split
+  and makes it 4–5% worse on the second.
 
 So, for application (1), a node's own link history buys a few percent at
 best, and then only on fast-moving fields. A forecaster worth deploying
@@ -347,29 +346,30 @@ air could give.
 
 | horizon | quality | quality + trend | quality + loss ahead | gain over quality (moving rows) |
 |---|---|---|---|---|
-| 5 s | 0.050 | 0.049 | 0.037 | 25% (0.150 → 0.078, 48%) |
-| 15 s | 0.089 | 0.087 | 0.071 | 20% (0.188 → 0.139, 26%) |
-| 30 s | 0.112 | 0.108 | 0.104 | 7% (0.196 → 0.182, 7%) |
+| 5 s | 0.051 | 0.050 | 0.038 | 26% (0.145 → 0.073, 50%) |
+| 15 s | 0.091 | 0.089 | 0.073 | 20% (0.179 → 0.132, 26%) |
+| 30 s | 0.114 | 0.110 | 0.107 | 6% (0.188 → 0.174, 7%) |
 
 Same split and fields as the table above (held out 30–49). Adding
-`distance` as a third column changes these by at most 0.003.
+`distance` as a third column changes these by at most 0.002.
 
 - **Geometry sees what history cannot.** At 5 s the error on moving links
-  halves; history alone took 10% off it. By 30 s most of the gain is gone,
+  halves; history alone took 11% off it. By 30 s most of the gain is gone,
   because a radio on a waypoint route turns every few tens of seconds and a straight
   projection stops holding.
 - **GNSS error does not matter at this scale.** True geometry gives the
   same table to within 0.0001, and 10 m and 1 m/s per axis costs at most
-  0.0003. Links here are hundreds of metres long.
+  0.0004. Links here are hundreds of metres long.
 - **It does not fix the per-field calibration.** On the second split
   (trained on 50–79, held out 80–99), `quality` misses by 0.094 at 5 s
-  where the truth misses by 0.040, and geometry takes off only 0.4% overall
-  (14% on moving rows). With steepness pinned (`--steepness 0.3`), the gain
-  comes back on both splits: 39% and 18% at 5 s, 22% and 16% at 15 s, 6% and
+  where the truth misses by 0.041, and geometry takes off only 1.5% overall
+  (16% on moving rows). With steepness pinned (`--steepness 0.3`), the gain
+  comes back on both splits: 37% and 18% at 5 s, 21% and 16% at 15 s, 5% and
   4% at 30 s.
 - **On the default fields it buys little overall.** With `--ranges
-  default`, 0.2% of links move within 5 s, so the gain is 1–10% overall
-  even though moving rows drop by 31–39%.
+  default`, 0.1–0.2% of links move within 5 s. The gain is 1–11% overall on the
+  first split, and on the second the error is 0–7% higher, even though moving
+  rows drop by 30–43% and 15–41%.
 
 So on fast-moving fields, a neighbour's position is the signal a link
 forecast needs at 5–15 s ahead, and consumer GNSS is precise enough. That
@@ -383,8 +383,8 @@ it should come before a design doc for a position TVLV.
 `hop_choice_baseline` asks the question on the same fields. Every second,
 each node's candidate next hops toward each destination it holds more than
 one path to are priced in the oracle's units: the link's cost plus the
-cheapest onward cost from that neighbour, read off the noiseless map now and
-a horizon ahead (`hop_choice.choices`). A policy is scored by its **regret
+cheapest onward cost from that neighbour, read off the average-delivery map
+now and a horizon ahead (`hop_choice.choices`). A policy is scored by its **regret
 ahead**: what its pick costs over the cheapest candidate's cost at the
 horizon. The policies are:
 
@@ -414,37 +414,46 @@ uv run python -m wayfinder_ml.hop_choice_baseline   # train 0-29, held out 30-49
 
 MOBILE fields, 120 s episodes read from t = 10 s, 10 s of history, consumer
 GNSS. About 0.5 M choices per horizon, all with a route ahead. Regret ahead
-in `−ln p`, against a mean best path of 0.057 (split 1, 94.5% delivered) and
-0.169 (split 2, 84.5%):
+in `−ln p`, against a mean best path at 5 s of 0.054 (split 1, 94.7% delivered)
+and 0.155 (split 2, 85.6%):
 
 | split | horizon | router | present truth | quality | quality + trend | quality + loss ahead | picks geometry changes |
 |---|---|---|---|---|---|---|---|
-| 0–29 → 30–49 | 5 s | 0.040 | 0.007 | 0.059 | 0.056 | 0.052 | 9.4% |
-| | 15 s | 0.070 | 0.046 | 0.084 | 0.080 | 0.070 | 15.2% |
-| 50–79 → 80–99 | 5 s | 0.080 | 0.011 | 0.134 | 0.160 | 0.144 | 11.8% |
-| | 15 s | 0.128 | 0.069 | 0.195 | 0.193 | 0.178 | 12.5% |
+| 0–29 → 30–49 | 5 s | 0.0398 | 0.0074 | 0.0552 | 0.0530 | 0.0485 | 10.4% |
+| | 15 s | 0.0759 | 0.0486 | 0.0860 | 0.0834 | 0.0739 | 15.6% |
+| 50–79 → 80–99 | 5 s | 0.0700 | 0.0111 | 0.0920 | 0.0966 | 0.0875 | 8.9% |
+| | 15 s | 0.1327 | 0.0722 | 0.1523 | 0.1517 | 0.1445 | 9.8% |
 
-- **The future is not where the router loses** (this holds under ETX and
-  `−ln p`). A perfect reading of the present delivers 98.9–99.3% of what the
-  best pick 5 s ahead delivers, and 93–96% at 15 s. That is the most any
-  forecast, geometric or not, could add to a router that read the present
-  perfectly. The router's own pick delivers 96.1% and 92.3% of the best at
-  5 s: it loses five to eight times as much as the present truth does.
-- **Geometry moves picks without making a router of them.** The
-  neighbour's position changes 9–15% of the reactive forecaster's picks. At
-  5 s it saves 0.007 on split 1 and costs 0.010 on split 2. At 15 s it saves
-  0.014–0.017 on both, against the 0.046–0.069 a perfect reading of the
-  present still leaves there. That is the one place a geometric forecast
-  gains anything, and it does not make any forecaster rank better than the
-  router itself (the conclusion closes the next section).
-- **The forecast-ranked policies are a crude router.** Every forecaster
-  ranks worse than the router, by up to 0.08, except `+ loss ahead` at 15 s
-  on split 1, which ties it (0.0696 against 0.0698). Under ETX, the
-  pinned-steepness run (`--steepness 0.3`) narrowed that gap, which points to
-  the per-field calibration wf-w4ct found. That run was not repeated in
-  `−ln p`. `reclamp` also mixes a delivery forecast with a TQ on paths where
-  the clamp does not bind. Neither weakens the first point, which needs no
-  forecaster at all.
+These tables were measured again on 2026-12-30 (wf-lob3); "What moved these
+tables" below says what changed them.
+
+- **At 5 s the future is not where the router loses.** A perfect reading of
+  the present delivers 98.9–99.3% of what the best pick 5 s ahead delivers, and
+  93–95% at 15 s. That is the most any forecast, geometric or not, could add
+  to a router that read the present perfectly. The router's own pick delivers
+  96.1% and 93.2% of the best at 5 s: it loses five to six times as much as the
+  present truth does.
+- **Geometry improves the forecaster, by little.** The neighbour's position
+  changes 9–16% of the reactive forecaster's picks. It saves 0.005–0.007 at
+  5 s and 0.008–0.012 at 15 s, on 19 or 20 of the 20 held-out fields of each
+  split. The 0.049–0.072 a perfect reading of the present leaves at 15 s stays
+  mostly unclaimed.
+- **It beats the router in one case of four, and the other split does not
+  confirm it.** Regret of `+ loss ahead` less the router's, as the mean over
+  the 20 held-out fields and three OGM schedule draws, with a 95% bootstrap
+  over fields:
+
+  | split | 5 s | 15 s |
+  |---|---|---|
+  | 0–29 → 30–49 | +0.006 [+0.001, +0.010] | −0.006 [−0.012, −0.001], better on 9 of 20 |
+  | 50–79 → 80–99 | +0.013 [+0.002, +0.025] | +0.004 [−0.014, +0.024], better on 8 of 20 |
+
+  Pinning the steepness (`--steepness 0.3`, one draw) does not settle it:
+  −0.004 [−0.009, −0.000] and +0.005 [−0.003, +0.014] at 15 s.
+- **The forecast-ranked policies are a crude router.** They rank by the raw
+  TQ, without the echo ratio the router scales it by. `reclamp` also mixes a
+  delivery forecast with a TQ on paths where the clamp does not bind. Neither
+  weakens the first point, which needs no forecaster at all.
 
 #### Where the router's pick loses
 
@@ -457,10 +466,11 @@ fields and seeds as above, at the 5 s rows:
 
 | split | missed | bypassed, of missed | bypassed, of regret | relay TQ higher | quality, relay | quality, direct | delivery, relay | delivery, direct |
 |---|---|---|---|---|---|---|---|---|
-| 0–29 → 30–49 | 14.1% | 5.8% | 4.0% | 92.5% | 0.655 | 0.628 | 0.731 | 0.721 |
-| 50–79 → 80–99 | 20.0% | 11.0% | 5.6% | 91.7% | 0.640 | 0.614 | 0.703 | 0.683 |
+| 0–29 → 30–49 | 14.0% | 5.6% | 4.8% | 18.8% | 0.694 | 0.701 | 0.791 | 0.805 |
+| 50–79 → 80–99 | 22.3% | 9.2% | 7.5% | 16.7% | 0.701 | 0.710 | 0.784 | 0.800 |
 
-**Under ETX this table said the opposite, and ETX was wrong.** Scored in ETX
+**Under ETX this table said the opposite, and ETX was wrong.** (These figures
+are from the router as it was on 2026-12-20.) Scored in ETX
 (misses over 0.5 ETX), 41% and 39% of the router's rows were misses and
 93–99% of them were bypasses, carrying 81–97% of its regret. In those rows
 the relay's first hop delivered 0.946 against the direct link's 0.884. ETX
@@ -477,14 +487,14 @@ what ETX did not.
 
 #### What the rest of the misses are (wf-4n88)
 
-89–94% of the router's `−ln p` misses are not bypasses. The sixth table
+91–94% of the router's `−ln p` misses are not bypasses. The sixth table
 (`hop_choice.misses`) puts every miss in one of four kinds. A **bypass** is
 the case above. **Direct taken** is the reverse: the router sends straight to
 the destination while a relay delivers more. When both candidates are relays,
 the miss is put down to the **first hop** or to the path **onward** from the
 pick, whichever part of the regret is larger. Each miss is also dated: the
 seconds back to when the router's pick last came within the margin of the
-best among the same candidates, on the noiseless map. That dates the field
+best among the same candidates, on the average-delivery map. That dates the field
 moving under the pick, not the router choosing it, which may have been later.
 A miss with no such second in the full 30 s before it is **standing ≥ 30 s**.
 One with no such second but less than 30 s of run behind it (rows start at
@@ -494,160 +504,157 @@ fields, seeds and 5 s rows as above:
 
 | kind | of missed | of regret | 1–5 s | 6–15 s | 16–30 s | standing ≥ 30 s | unfit, < 30 s back | first hop < 0.10 | first hop 0.10–0.95 | weak over strong | TQ higher |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| bypass | 5.8% / 11.0% | 4.5% / 5.9% | 38.3% / 35.8% | 19.1% / 19.4% | 9.7% / 11.0% | 25.3% / 27.7% | 7.6% / 6.0% | 0.0% / 0.2% | 99.6% / 99.4% | 3.5% / 1.0% | 92.5% / 91.7% |
-| direct taken | 34.6% / 26.0% | 36.1% / 25.8% | 27.0% / 25.7% | 25.9% / 26.0% | 18.2% / 16.8% | 23.0% / 25.6% | 6.0% / 6.0% | 0.0% / 1.6% | 100.0% / 98.4% | 81.9% / 62.0% | 99.5% / 98.9% |
-| relay, first hop | 58.6% / 59.6% | 58.8% / 66.2% | 26.8% / 20.9% | 25.0% / 22.9% | 17.1% / 15.5% | 22.1% / 30.2% | 8.9% / 10.5% | 0.0% / 1.1% | 99.8% / 98.7% | 71.3% / 52.1% | 98.3% / 97.5% |
-| relay, onward | 0.9% / 3.3% | 0.6% / 2.0% | 44.8% / 36.6% | 16.5% / 21.1% | 9.6% / 10.5% | 24.8% / 23.8% | 4.3% / 7.9% | 0.0% / 0.1% | 97.2% / 97.4% | 6.1% / 4.8% | 96.4% / 93.9% |
-| all misses | 100% / 100% | 100% / 100% | 27.7% / 24.3% | 24.9% / 23.3% | 17.0% / 15.2% | 22.6% / 28.5% | 7.8% / 8.7% | 0.0% / 1.1% | 99.8% / 98.7% | 70.4% / 47.5% | 98.4% / 97.1% |
+| bypass | 5.6% / 9.2% | 6.1% / 8.6% | 47.5% / 48.3% | 28.1% / 29.9% | 7.8% / 8.2% | 12.5% / 9.9% | 4.0% / 3.7% | 0.0% / 0.0% | 97.0% / 96.0% | 14.4% / 8.9% | 18.8% / 16.7% |
+| direct taken | 7.5% / 9.7% | 7.1% / 8.6% | 53.0% / 44.3% | 31.6% / 33.3% | 8.0% / 10.2% | 5.0% / 8.3% | 2.5% / 3.9% | 0.0% / 0.0% | 100.0% / 100.0% | 77.0% / 44.7% | 77.0% / 83.8% |
+| relay, first hop | 84.3% / 73.3% | 84.5% / 75.8% | 42.8% / 35.7% | 35.3% / 36.9% | 10.5% / 12.4% | 8.5% / 10.0% | 2.9% / 4.9% | 0.0% / 0.0% | 99.6% / 99.8% | 72.8% / 52.7% | 83.3% / 83.2% |
+| relay, onward | 2.6% / 7.8% | 2.3% / 6.9% | 60.7% / 51.5% | 23.0% / 30.9% | 7.5% / 8.3% | 7.9% / 6.6% | 0.9% / 2.8% | 0.0% / 0.0% | 86.2% / 92.5% | 9.1% / 6.3% | 38.6% / 34.6% |
+| all misses | 100% / 100% | 100% / 100% | 44.3% / 38.9% | 34.3% / 35.4% | 10.1% / 11.5% | 8.4% / 9.6% | 2.9% / 4.5% | 0.0% / 0.0% | 99.2% / 98.9% | 68.2% / 44.3% | 78.1% / 73.3% |
 
 Each cell is split 0–29 → 30–49 / split 50–79 → 80–99. The first two columns
-are shares of all misses (about 75,000 and 103,000 of them). The rest are shares
-within the row's kind. The first-hop columns give the noiseless delivery of
+are shares of all misses (about 75,000 and 115,000 of them). The rest are shares
+within the row's kind. The first-hop columns give the average delivery of
 the link to the router's pick. **Weak over strong** means that link is under
 0.95 while the best candidate's first hop is at least 0.95. **TQ higher**
 means the router's path TQ through its pick read strictly higher than through
-the best candidate.
+the best candidate, before the echo ratio scales either.
 
 - **The misses are in the first hop, not onward.** Bypasses, direct sends and
-  first-hop relay misses together are 96.6–99.0% of the misses and 97.9–99.4%
-  of the regret. The router's onward view almost never puts it on the wrong
-  relay (0.9–3.3% of misses).
-- **The router reads its pick as better.** In 97–98% of misses its TQ through
-  the pick is strictly higher than through the best candidate, so these are
-  not ties. In 98.7–99.8% the pick's first hop delivers 0.10–0.95: a marginal
-  link, not a dead one. A dead first hop (under 0.10, wf-166's frozen TQ on a
-  relay that has gone) is at most 1.6% of any kind.
-- **About half pick a marginal link over a strong one.** In 47.5–70.4% of all
-  misses, and 52–82% of direct sends and first-hop relay misses, the pick's
-  first hop is under 0.95 and the best's is at least 0.95. That is the shape
-  wf-227 describes (a path's rank ignores how many OGMs it misses), measured
-  here on moving fields.
-- **Half the misses follow a recent move; about a quarter do not.** In
-  24–28% of misses the pick last fit within 5 s, and in 47–53% within 15 s:
-  the field moved under the pick that recently (not necessarily that the
-  router chose it then). In 23–29% the pick has been outside the margin of
-  noiseless truth for at least the whole 30 s looked back over. Another 8–9%
-  never fit but had under 30 s of run behind them, so their length is not
-  known. A standing miss is not evidence against lag: the router can hold a
-  stale path that long. A path ages out after six learned intervals, 8–11 s
-  in wf-166, but wf-227 records a lossy path with a learned interval of
-  5,950 ms, about 36 s of age-out, which is longer than this look-back. So a
-  30 s standing miss may be the router still ranking a path it last heard
-  well, which is wf-227's mechanism, as much as a ranking that is wrong on
-  fresh OGMs. This table does not tell those two apart.
-- **Direct taken outweighs bypass.** A direct send over a marginal link while
-  a relay delivers more is 26–35% of the misses and of the regret. That is 2
-  to 6 times the bypass share in misses and 4 to 8 times it in regret. It is
-  the opposite error to wf-13uq's, so a metric change aimed only at bypasses
-  would not touch it, and one that makes relays dearer would make it worse.
+  first-hop relay misses together are 92–97% of the misses and 93–98% of the
+  regret. Choosing the wrong one of two relays is 73–84% on its own.
+- **Most misses follow a recent move.** In 39–44% of misses the pick last fit
+  within 5 s, and in 74–79% within 15 s: the field moved under the pick that
+  recently. Only 8–10% have been wrong for the whole 30 s looked back over.
+  On the router of 2026-12-20 that was 23–29%.
+- **The pick is a marginal link, not a dead one.** In 99% its first hop
+  delivers 0.10–0.95, and in 44–68% the best candidate's first hop is at
+  least 0.95 while the pick's is not.
+- **The raw TQ favours the pick in 73–78% of misses.** In the rest something
+  else in the ranking chose it: the echo ratio, a late path, or the hop
+  already in use.
+- **Bypasses and their opposite are now about as common.** A direct send
+  while a relay delivers more is 7.5–9.7% of misses, a bypass 5.6–9.2%.
 
-What this does not settle: the kinds are read off the noiseless delivery map
-against the router's TQ. They say where the router's ranking disagrees with
-delivery, not which line of the router causes it. The misreading of marginal
-links could come from the TQ window, the missed-OGM accounting (wf-227) or
-the hop penalty. These are 5 s rows on MOBILE fields only. On still fields
-the transient share would be smaller and the standing share is not measured.
+These are 5 s rows on MOBILE fields only. On still fields the transient share
+would be smaller, and the standing share is not measured.
 
-So, under `−ln p` as under ETX, a position TVLV is not worth its bytes for
-**foresight** in next-hop choice on these fields, and wf-u1k6's answer
-stands. The present-truth row bounds what any forecast can add: 0.007–0.011
-at 5 s (98.9–99.3% delivered) and 0.046–0.069 at 15 s (93–96%). At 5 s
-geometry is inside that bound with nothing to spare: it saves 0.007 on one
-split and costs 0.010 on the other. At 15 s it saves 0.014–0.017 of the
-0.046–0.069, which is what `−ln p` adds to the ETX finding. That gain does
-not change the conclusion: no geometry-fed ranking beats the router at
-either horizon (`+ loss ahead` ties it at best), so there is no
-forecast-driven pick a node would take today. How the router's regret splits
-between present and future depends on the horizon. At 5 s it loses 5.7–7.3×
-more to reading the present than present truth leaves to the future, so
-there the present is where a change pays first. At 15 s the ratio is only
-1.5–1.9×: the future accounts for 54–66% of the router's regret (0.046 of
-0.070, 0.069 of 0.128), so a 15 s forecast is not ruled out by size, only by
-the lack of a forecaster that ranks better than the router. A design doc for a position TVLV would
-need a geometry-fed ranking that beats the router at 15 s; none here does.
-This does not show that position could not help a router read the *present*:
-a geometry-aware link metric is a different question from a forecast.
+So a position TVLV is still not worth its bytes for **foresight** in next-hop
+choice on these fields. At 5 s there is nothing to win: a perfect reading of the
+present is within 0.007–0.011 of the best, and every geometry-fed ranking is
+worse than the router. At 15 s the future is 54–64% of the router's regret, so
+a forecast is not ruled out by size. The one geometry-fed ranking that beats
+the router there does so on one split, by 0.006 (0.6% of what is delivered),
+and not on the other. A design doc for a position TVLV would need a
+ranking that beats the router at 15 s on both, and then delivers more in the
+sim. This does not show that position could not help a router read the
+*present*: a geometry-aware link metric is a different question from a forecast.
 
 #### Would another path metric close it? (wf-13uq)
 
 Two changes to the router's path metric were on the table. Design 41 scales a
-path's TQ by how much of what we send its neighbour hears. A product metric,
-BATMAN IV's shape, multiplies the onward TQ by the link's instead of clamping
-to the weaker of the two, and charges a hop as a fraction of the path instead
-of a flat 10/255. Those are two changes, so the product is measured with and
-without its hop factor. `hop_choice_baseline`'s fourth table re-ranks the
-same rows under each (`path_metric`):
+path's TQ by how much of what we send its neighbour hears; it has since shipped
+(#502). A product metric, BATMAN IV's shape, multiplies the onward TQ by the
+link's instead of clamping to the weaker of the two, and charges a hop as a
+fraction of the path instead of a flat 10/255. Those are two changes, so the
+product is measured with and without its hop factor. `hop_choice_baseline`'s
+fourth table re-ranks the same rows under each (`path_metric`):
 
-- **today**: `min(onward − 10/255, quality)`, a model of the router's clamp.
-- **design 41**: today's value × the link's one-way delivery (§3.3).
+- **clamp**: `min(onward − 10/255, quality)`, the router's whole metric until
+  design 41. This row was called `today`.
+- **design 41**: the clamp × the link's one-way delivery (§3.3). This is the
+  shipped metric, if its echo ratio were perfect.
 - **bare product**: `onward × quality`, the composition with no hop factor.
-- **product**: `onward × quality × (1 − 10/255)`, on today's signal-strength
-  quality.
+- **product**: `onward × quality × (1 − 10/255)`, on the router's
+  signal-strength quality.
 - **product + 41**: the product × the link's one-way delivery.
 
 Each metric is run to its fixed point over every link the routers held that
 second (`path_metric.path_values`). That is the pick it makes in a **settled**
 mesh, without the transient after a link moves or the traffic a new pick would
-attract. The delivery is the noiseless map's, as the root of the round trip:
-an idealised echo ratio, with none of the noise or 1/16 quantisation of design
-41's 16-emission window, which could flip a row either way. Same fields, seeds
-and rows as above, at the 5 s rows. Regret is against the cheapest candidate
-**now**, in `−ln p`; a miss delivers under 95% of the best:
+attract. The delivery is the map's, as the root of the round trip.
 
-| split | | router | today | design 41 | bare product | product | product + 41 |
-|---|---|---|---|---|---|---|---|
-| 0–29 → 30–49 | regret now | 0.031 | 0.007 | **0.002** | 0.054 | 0.063 | 0.022 |
-| | missed | 14.1% | 3.7% | 1.2% | 18.8% | 23.4% | 12.3% |
-| | bypassed, of missed | 5.8% | 31.5% | 31.7% | 0.3% | 0.0% | 0.0% |
-| | agrees with router | | 62.2% | 63.0% | 55.9% | 57.5% | 63.7% |
-| 50–79 → 80–99 | regret now | 0.065 | 0.021 | **0.006** | 0.087 | 0.096 | 0.029 |
-| | missed | 20.0% | 10.4% | 3.4% | 20.5% | 25.4% | 14.2% |
-| | bypassed, of missed | 11.0% | 41.0% | 42.8% | 0.6% | 0.1% | 0.0% |
-| | agrees with router | | 59.5% | 62.9% | 56.0% | 55.8% | 61.3% |
+The last three rows settle nothing. They rank by the TQs the router really held
+(`path_metric.own_tq_picks`) and change only the echo ratio those are scaled by:
 
-The fifth table is how far the `today` model's settled value for a candidate
-sits from the TQ the router itself held for it (`path_metric.model_gap`),
-signed, `/ 255`. It does not depend on the cost:
+- **router's TQ**: no echo ratio.
+- **echo now**: a perfect one, read that second.
+- **echo window**: one like the router's, 16 counted echoes spread over the last
+  24 s. That is how long 16 OGMs take on these fields (median; 22 to 26 s from
+  the 10th to the 90th percentile).
+
+Same fields, seeds and rows as above, at the 5 s rows. Regret is against the
+cheapest candidate **now**, in `−ln p`; a miss delivers under 95% of the best.
+Each cell is split 0–29 → 30–49 / split 50–79 → 80–99:
+
+| | regret now | missed | bypassed, of missed | agrees with router |
+|---|---|---|---|---|
+| router | 0.0249 / 0.0446 | 14.0% / 22.3% | 5.6% / 9.2% | |
+| clamp | 0.0078 / 0.0178 | 4.4% / 10.2% | 15.4% / 16.5% | 48.9% / 46.2% |
+| design 41 | **0.0036 / 0.0072** | 1.5% / 4.1% | 17.0% / 13.1% | 49.3% / 47.9% |
+| bare product | 0.0194 / 0.0329 | 10.2% / 13.7% | 0.5% / 0.7% | 40.9% / 40.5% |
+| product | 0.0236 / 0.0367 | 13.0% / 16.5% | 0.1% / 0.1% | 44.4% / 42.4% |
+| product + 41 | 0.0104 / 0.0172 | 6.3% / 9.9% | 0.0% / 0.0% | 47.3% / 45.4% |
+| router's TQ | 0.0273 / 0.0536 | 14.8% / 23.9% | 1.8% / 2.6% | 70.9% / 64.0% |
+| router's TQ, echo now | 0.0087 / 0.0144 | 4.7% / 8.3% | 7.3% / 8.8% | 68.1% / 61.3% |
+| router's TQ, echo window | 0.0219 / 0.0389 | 12.6% / 20.1% | 6.2% / 9.8% | 70.4% / 65.4% |
+
+- **A settled model leaves out how old the echo ratio is, and that is most of
+  the router's regret.** With the window's age and its 16 counts, the router's
+  own TQs give 87–88% of the regret the router has. With a perfect ratio they
+  give a third of it. So on fields where every radio moves at 10 to 25 m/s, the
+  router mostly picks the hop that *was* best over the last half minute. This is
+  a score on a map: whether a younger window would deliver more, with the
+  noise fewer counts bring, is a **hypothesis** to check in the sim with the
+  real router (wf-tq5p).
+- **The settled model did not predict what design 41 did here.** It says 54–60%
+  less regret than the clamp. When #502 landed, the router's regret on these
+  rows did not fall (next table). Design 41's own sweeps show it delivering
+  more on slower fields (its §11), and this is not evidence against that.
+- **The product is still no improvement.** It now scores a little better than
+  the router (0.0236 against 0.0249, 0.0367 against 0.0446), but a settled pick
+  against a router that is not settled is not a fair comparison. Against the
+  clamp, which is settled too, it has two to three times the regret, and the
+  hop factor makes it worse. Built, it lost delivery in the sim (#430).
+
+The fifth table is how far the settled model's TQ for a candidate sits from the
+TQ the router itself held for it (`path_metric.model_gap`), signed, `/ 255`. It
+does not depend on the cost. A relay advertises its echo-scaled value, so the
+model scales the onward part too; without that the relay medians are +5 and +12:
 
 | split | candidate | p10 | p25 | median | p75 | p90 | n |
 |---|---|---|---|---|---|---|---|
-| 0–29 → 30–49 | the destination | −9 | −4 | 0 | +3 | +9 | 474,125 |
-| | a relay | −4 | 0 | **+8** | +23 | +36 | 1,664,241 |
-| 50–79 → 80–99 | the destination | −9 | −4 | 0 | +3 | +9 | 425,807 |
-| | a relay | −4 | 0 | **+10** | +26 | +38 | 1,638,451 |
+| 0–29 → 30–49 | the destination | −10 | −4 | 0 | +2 | +7 | 251,238 |
+| | a relay | −8 | −2 | **+3** | +13 | +24 | 1,883,908 |
+| 50–79 → 80–99 | the destination | −10 | −4 | 0 | +2 | +7 | 254,986 |
+| | a relay | −12 | −3 | **+3** | +14 | +26 | 1,807,271 |
 
-- **The product does not close anything; it opens a gap.** It raises
-  regret over `today` from 0.007 to 0.063 and from 0.021 to 0.096, and over
-  the router from 0.031 to 0.063 and from 0.065 to 0.096. None of its
-  misses is a bypass, and it misses on more rows than the router does. The hop factor makes it worse, not
-  better (bare product 0.054 and 0.087). Under ETX the same table ranked the
-  product best (0.162 against the router's 0.401). The routing-engineer's
-  product-metric router lost delivery in the sim (#430), which this ranking
-  predicts.
-- **Design 41 scores best of the five.** It cuts `today`'s regret by 64%
-  and 73% (0.007 → 0.002, 0.021 → 0.006), and its misses are about 1% and
-  3% of rows. Under ETX it removed only 2–10%: in the rows ETX called
-  bypasses its delivery term favours the relay, whose first hop delivers
-  more, and ETX counted that against it. This is the settled pick on an ideal
-  echo ratio, not a run of design 41.
-- **The `today` model sits well below the router** (0.007 against 0.031,
-  0.021 against 0.065), the reverse of what ETX showed. The model values a
-  relay about one hop penalty above the router at the median (the fifth
-  table), and under `−ln p` the relay is more often the better path, so the
-  bias now helps the model. The rest of the gap may be the router's
-  transient (a mesh that has not settled after links move), which the model
-  leaves out by construction; that is a hypothesis, not a measurement here,
-  and wf-4n88 is to test it. Read each metric against `today` for its
-  effect, and against the router for the absolute numbers.
+**What moved these tables** (wf-lob3). Until 2026-12-30 this section showed the
+router of 2026-12-20. Two router changes moved it, each run on the same held-out
+fields with its parent commit and scored on the same map:
+
+| router | regret now | agrees with the clamp | picks its highest TQ | product's regret |
+|---|---|---|---|---|
+| f8995904, as first published | 0.0339 / 0.0630 | 62.2% / 59.5% | 100.0% / 99.3% | 0.0656 / 0.0892 |
+| before design 41 (#502) | 0.0331 / 0.0592 | 62.4% / 59.7% | 99.1% / 97.3% | 0.0656 / 0.0894 |
+| with it | 0.0347 / 0.0596 | 58.2% / 54.2% | 78.2% / 72.8% | 0.0668 / 0.0900 |
+| before the best four paths (#563) | 0.0331 / 0.0582 | 58.8% / 54.2% | 78.1% / 72.6% | 0.0656 / 0.0904 |
+| with them | 0.0249 / 0.0446 | 48.9% / 46.2% | 74.2% / 65.8% | 0.0236 / 0.0366 |
+| today (a6d0462b) | 0.0249 / 0.0446 | 48.9% / 46.2% | 74.2% / 65.8% | 0.0236 / 0.0367 |
+
+Keeping the best four paths of an originator, not the first four, cut the
+router's regret by about a quarter and the three products' by 41 to 65%. The
+poor candidates they used to pick are no longer in the record. Exact agreement
+falls because the candidates left are closer to each other. Neither the drawn
+OGM schedule (#551) nor anything since #563 moved the regret by more than 0.002,
+and two more schedule draws give the router 0.0246–0.0254 and 0.0447–0.0448.
 
 ```bash
-uv run python -m wayfinder_ml.hop_choice_baseline   # about 9 min per split, two at once
+uv run python -m wayfinder_ml.hop_choice_baseline   # about 7 min per split, two at once
 uv run python -m wayfinder_ml.hop_choice_baseline --train-seeds 50:80 --test-seeds 80:100
 ```
 
-The deliverable is these numbers, for the routing-engineer: the product
-metric should not be built, and design 41 is the one measured change that
-lowers the settled regret.
+The deliverable is these numbers, for the routing-engineer: the product metric
+should not be built, and on fields that move fast the thing to look at next is
+the age of the echo ratio, not the shape of the metric.
 
 ## Deployment
 

@@ -44,3 +44,21 @@ On random fields `argmax(tq)` picked the cheapest path held on 57.8% of rows the
 It is not a regression in what the pick is worth, on the oracle's prices: 81.4% to 84.6% delivered, against 86.6% to 90.3% for the best path held. Mean regret goes from 0.073 to 0.062 in `-ln p`, and the pick is within 5 points of the best on 80.6% and 80.1% of rows. So measure this task's loss in delivery, not in how often the exact best path is named.
 
 Conditions: `draw_field` seeds 180-219, one insider on the busiest relay from 20 s, 120 s sampled every 1 s after 10 s. At each commit, the held-out `argmax(tq)` columns of `uv run python -m wayfinder_ml.attack_baseline --seeds 120 --train-seeds 80 --first-seed 100` (needs torch) are these shares. For the fixed schedule pass `mac_seed=FIXED_MACS` to `build_simulation` in its `generate`. The full table is in `ml/README.md`, "What moved this table".
+
+## On fields that move fast, most of the loss is the age of the echo ratio
+
+🤖 **ml-engineer**: measured for wf-lob3, on `main` at a6d0462b. This is step 3's question on fast fields only.
+
+The router ranks a path by its TQ times the root of the share of its last 16 OGMs that the neighbour echoed (design 41). On `MOBILE` fields (every radio at 10 to 25 m/s, 2 s adverts at most) those 16 take 24 s. The router's own TQs, scaled by a different echo ratio, on the same rows (regret now in `-ln p`, held-out seeds 30-49 / 80-99):
+
+| echo ratio | regret |
+|---|---|
+| what the router picked | 0.0249 / 0.0446 |
+| 16 counted echoes over the last 24 s | 0.0219 / 0.0389 |
+| perfect, read that second | 0.0087 / 0.0144 |
+
+So the age and the counting of the window are most of the loss, and the TQ itself about a third. `uv run python -m wayfinder_ml.hop_choice_baseline` prints these rows, and `ml/README.md`, "Would another path metric close it?", has the conditions.
+
+It is a score on a delivery map, so a fix is a **hypothesis**. A shorter window reads newer links but counts fewer echoes, and still fields want the longer one.
+
+4. To do: build the router with a shorter window (`MAX_MISSED_ECHOES`, 16, in `libs/batman/src/lib.rs`; it also decides when a link counts as one-way) and compare delivery in `mobility_sweep.py` and `reroute_sweep.py`, still and moving. Do not commit the change: if it delivers more, it needs a design doc.

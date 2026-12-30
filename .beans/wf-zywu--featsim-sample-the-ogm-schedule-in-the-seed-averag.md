@@ -1,13 +1,13 @@
 ---
 # wf-zywu
 title: 'feat(sim): sample the ogm schedule in the seed-averaged sweeps, and re-measure what moves'
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - area::sim
 created_at: 2026-12-23T16:15:28Z
-updated_at: 2026-12-23T16:15:28Z
+updated_at: 2026-12-30T04:07:44Z
 ---
 
 🤖 **ml-engineer**: follow-up to wf-k9ff. `Simulation(mac_seed=...)` and the sandbox's optional `mac_seed` let a run's seed reach a router's Trickle jitter, but nothing passes it yet, so every published seed-averaged result still samples one OGM schedule per node.
@@ -34,4 +34,8 @@ Measured so far (README.sim.md, 'A seed picks the OGM schedule too'): over 200 s
 - Found on the way: past the originator table, delivery to HQ depends on the schedule (wf-4s5x).
 - Signed runs are done: `captured_device.mesh` draws the mesh root from the seed, and `captured_device.py`, `selective_forwarding.py` and `delivery_reports.py` take `--mac-offset`. Re-measured on four draws, with the numbers in each docstring: no conclusion moved. The red-team battery's outsider sweeps are wf-94t4.
 - The `ml` results computed from labels are re-measured on drawn schedules (wf-c02w).
-- Still to do: the link-forecast and next-hop-choice tables, which wf-lob3 re-runs.
+- The link-forecast and next-hop-choice tables are done (wf-lob3). The drawn schedule did not move them by more than 0.002 in regret; two router changes did.
+
+## Summary of Changes
+
+wf-lob3's pull request re-measured the last tables on this list. Every seed-averaged sweep, signed run and `ml` table is now measured on schedules drawn from the seed (`Simulation`'s `mac_seed` default, `sim/src/wayfinder_sim/scenario.py`). The lab pages' single-run headlines are wf-1s7d.

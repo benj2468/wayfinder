@@ -1,13 +1,13 @@
 ---
 # wf-lob3
 title: 'docs(ml): re-measure the link-forecast and next-hop-choice tables on today''s main'
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - area::ml
 created_at: 2026-12-29T21:24:32Z
-updated_at: 2026-12-29T21:24:32Z
+updated_at: 2026-12-30T04:07:44Z
 ---
 
 🤖 **ml-engineer**: found while checking wf-c02w.
@@ -32,3 +32,11 @@ To do:
 
 - Re-run both scripts with the README's commands, and correct the tables and conclusions.
 - Switch both from `FieldDraw.delivery_at` to `FieldDraw.average_delivery`, which counts the per-frame noise. On these runs that changes no order of policies or path metrics, and moves the router's regret by -2% to +16%.
+
+## Summary of Changes
+
+- `hop_choice_baseline.run` and `link_trend_baseline.collect` (`ml/src/wayfinder_ml/`) price links by `FieldDraw.average_delivery`.
+- Every table and conclusion in "Forecasting a link" and "Does the forecast change the next hop?" is measured again on `main` at a6d0462b, with the pinned-steepness, default-field and GNSS-error runs beside them.
+- What moved them: the best four paths (#563) cut the router's regret by a quarter and the products' by 41 to 65%. Design 41 (#502) made the router stop following its highest TQ. The drawn schedule did not.
+- The two conclusions in doubt: the product metric scores a little better than the router now, but two to three times worse than the clamp, its fair comparison. A geometry-fed ranking beats the router at 15 s on one split, by 0.006 [0.001, 0.012], and not on the other.
+- What `today` left out was design 41, on a node's own links and in what its neighbours advertise. The row is now `clamp`. Three new rows rank by the router's own TQs and show that the age of the echo ratio is most of the router's loss on fast fields. The check in the sim is step 4 of wf-tq5p.
