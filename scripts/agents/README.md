@@ -7,7 +7,7 @@ deny lists. The team itself (roles, lanes, models, budgets, labels,
 limits) is declared in [`.crew/crew.yaml`](../../.crew/crew.yaml), and crew's
 own docs describe the loop in depth.
 
-Nine roles are declared; during the hardware freeze (see Scheduling) six of them run:
+Ten roles are declared; during the hardware freeze (see Scheduling) seven of them run:
 
 | Role | Prompt | Lane | Model |
 |---|---|---|---|
@@ -17,6 +17,7 @@ Nine roles are declared; during the hardware freeze (see Scheduling) six of them
 | Firmware engineer (what runs on the boards; no hardware access) | [`firmware-engineer.md`](firmware-engineer.md) | the board binaries, `libs/wayfinder-nrf`, `libs/wayfinder-embedded-driver`, the radio drivers | Opus |
 | HIL engineer (the test rack; no hardware access) | [`hil-engineer.md`](hil-engineer.md) | `libs/wayfinder-hil`, `nix/machines/hil-rig`, `example.hil.toml`, `scripts/hil-rig-secrets.sh` | Opus |
 | Footprint engineer (evaluates flash, RAM, CPU and power; files beans, writes no code) | [`footprint-engineer.md`](footprint-engineer.md) | the `type::footprint` beans it files (its numbers are CI's `footprint` artifact) | Opus |
+| Penetration tester (attacks what it starts locally; files beans with a proof of concept, writes no code) | [`penetration-tester.md`](penetration-tester.md) | the `found-by::pentest` beans it files | Opus |
 | Marketing lead (the public site and what it claims) | [`marketing-lead.md`](marketing-lead.md) | `www/` except `www/sim/`, and `www/_headers` | Opus |
 | Infrastructure engineer (CI, Nix, the `justfile`, deployment, the agent team's setup) | [`infra-engineer.md`](infra-engineer.md) | `flake.nix`, `nix/` (except the HIL rig), the `justfile`, `scripts/`, `containers/`, `infra/`, `.github/`, `.crew/`, `scripts/agents/` | Opus |
 | Principal engineer | [`principal-engineer.md`](principal-engineer.md) | reviews everything; writes no code | Fable |
@@ -181,7 +182,7 @@ without a redeploy. Each author role runs hourly, staggered so they rarely meet:
 at :50. `footprint` runs every four hours at :10: it evaluates rather than
 builds, and `poke` still starts it when it is asked for a peer review.
 `marketing` runs every two hours at :30, and `infra` every two hours at :10,
-on the odd hours. `sweep` runs daily at 23:30, and
+on the odd hours. `pentest` runs every six hours at :50. `sweep` runs daily at 23:30, and
 `poke` every 3 minutes.
 
 **Hardware freeze, 2026-12-19 to 2027-01-02.** Ben has no boards, so the
