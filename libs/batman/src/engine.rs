@@ -283,16 +283,31 @@ impl<
                 return false;
             }
             bound.is_none_or(|advertised| {
+                if self.v(16) && p.last_seqno == record.reflooded_seqno() {
+                    let sent = record.advertised_mark;
+                    if marked(p.given_up) {
+                        return p.given_up < sent && marked(sent);
+                    }
+                    if marked(sent) && p.given_up == GOOD {
+                        return true;
+                    }
+                    // Could be built on a marked offer by way of an old relay.
+                    if self.v(32) && sent != SILENT && p.given_up == SILENT && p.last_tq == 0 {
+                        return false;
+                    }
+                }
                 // Trial: a good offer of the number this node gave up cannot
                 // have been built on what this node said.
-                if v(1)
+                if self.v(1)
+                    && !self.v(16)
                     && record.advertised_mark != 0
                     && p.last_seqno == record.reflooded_seqno()
                     && (p.given_up == 0 || self.yields_to(p))
                 {
                     return true;
                 }
-                if v(1)
+                if self.v(1)
+                    && !self.v(16)
                     && record.advertised_mark == 0
                     && p.given_up != 0
                     && p.last_seqno == record.reflooded_seqno()
@@ -424,7 +439,7 @@ impl<
             u8::from(alive)
         } else if alive && no_loop && on_time && self.yields_to(path) {
             2
-        } else if alive && no_loop && on_time && !Self::gave_up(path) {
+        } else if alive && no_loop && on_time && !self.gave_up(path) {
             3
         } else {
             0
@@ -446,8 +461,12 @@ impl<
     /// offered it as a last resort: at TQ 0, after too few hops for the hop
     /// penalty to explain that. The node's next hop is [unfit](Self::unfit). A
     /// poor link under a short path reads the same.
-    fn gave_up(path: &NeighborStats) -> bool {
-        if v(1) {
+    fn gave_up(&self, path: &NeighborStats) -> bool {
+        if self.v(16) {
+            marked(path.given_up)
+                || (path.given_up == SILENT
+                    && Self::offered_as_last_resort(path.last_tq, path.last_ttl))
+        } else if self.v(1) {
             path.given_up != 0
         } else {
             Self::offered_as_last_resort(path.last_tq, path.last_ttl)
@@ -457,23 +476,66 @@ impl<
     /// Trial: whether this node may route over a given-up offer rather than its
     /// own refused hop, by who gave it up.
     fn yields_to(&self, path: &NeighborStats) -> bool {
-        path.given_up != 0
+        marked(path.given_up)
             && !self.refused(path.neighbor_ident)
-            && ((v(4) && path.given_up < self.mark_id())
-                || (v(8) && path.given_up != self.mark_id()))
+            && ((self.v(4) && path.given_up < self.mark_id())
+                || (self.v(8) && path.given_up != self.mark_id()))
     }
 
     fn mark_id(&self) -> u8 {
         0x80 | self.self_ident.as_bytes()[5]
     }
 
-    /// What a re-flood over `via` says: who gave the route up, or 0.
-    fn mark_for(&self, now: core::time::Duration, via: &NeighborStats) -> u8 {
-        if self.unfit(now, via.neighbor_ident) {
-            self.mark_id()
+    /// What a re-flood of `seqno` over `via` says. `copy` is the mark to fall
+    /// back on when `via` itself was not given up, or 0.
+    fn mark_for(&self, now: core::time::Duration, via: &NeighborStats, seqno: u32, copy: u8) -> u8 {
+        if self.v(32) && via.given_up == SILENT && via.last_tq == 0 {
+            return SILENT;
+        }
+        let m = if self.unfit(now, via.neighbor_ident) {
+            if self.v(16) {
+                self.mark_id().max(via.given_up)
+            } else {
+                self.mark_id()
+            }
         } else {
             via.given_up
+        };
+        if marked(m) {
+            m
+        } else if marked(copy) {
+            copy
+        } else if self.v(16) && m == GOOD && via.last_seqno == seqno {
+            GOOD
+        } else {
+            SILENT
         }
+    }
+
+    /// Trial: the switches this node runs with; none on an old relay.
+    fn v(&self, bit: u8) -> bool {
+        if FIXED != 0 {
+            return v(bit);
+        }
+        let old = OLD.load(core::sync::atomic::Ordering::Relaxed);
+        old >> (self.self_ident.as_bytes()[5] % 32) & 1 == 0 && v(bit)
+    }
+
+    /// The trial's mark: the `version` of the `PrevSender` record.
+    fn mark_of(&self, tail: &[u8]) -> u8 {
+        let none = if self.v(16) { SILENT } else { 0 };
+        let mut at = 0;
+        while let Some([kind, version, hi, lo]) = tail.get(at..at + 4) {
+            if *kind == 0x84 {
+                return match *version {
+                    m if marked(m) && self.v(1) => m,
+                    GOOD if self.v(16) => GOOD,
+                    _ => none,
+                };
+            }
+            at += 4 + usize::from(u16::from_be_bytes([*hi, *lo]));
+        }
+        if self.v(16) { GOOD } else { 0 }
     }
 
     fn offered_as_last_resort(tq: u8, ttl: u8) -> bool {
@@ -2394,6 +2456,9 @@ impl<
             Some(local) => computed_tq.min(local),
             None => computed_tq,
         };
+        let marks = self.v(1);
+        let copy_mark = self.mark_of(ogm_tail);
+        let computed_tq = if marked(copy_mark) { 0 } else { computed_tq };
 
         // `orig_ident` is now guaranteed present: either it already existed
         // (`is_new_orig` false) or the block above just inserted it (eviction,
@@ -2503,7 +2568,6 @@ impl<
             self.ogm_refloods_suppressed = self.ogm_refloods_suppressed.saturating_add(1);
         }
 
-        let copy_mark = if v(1) { mark_of(ogm_tail) } else { 0 };
         // Judged per path, in wrapping arithmetic: a neighbor with no path
         // yet, or a number newer than the last one it brought, is news about
         // that path even when another path has already delivered a later one.
@@ -2530,11 +2594,9 @@ impl<
         // A copy that may have to wait for a better one is only passed on once
         // the selection below has shown which route is in use.
         let doubtful = from_refused
-            || if v(1) {
-                copy_mark != 0
-            } else {
-                Self::offered_as_last_resort(computed_tq, ogm.ttl)
-            };
+            || marked(copy_mark)
+            || ((!marks || copy_mark == SILENT)
+                && Self::offered_as_last_resort(computed_tq, ogm.ttl));
         if owed && !doubtful {
             // Before the selection, which the old offer no longer binds.
             record.pass_on(incoming_seqno);
@@ -2709,7 +2771,16 @@ impl<
                             p.neighbor_ident,
                             self.effective_tq(now, p),
                             p.last_ttl,
-                            self.mark_for(now, p),
+                            self.mark_for(
+                                now,
+                                p,
+                                incoming_seqno,
+                                if from_refused {
+                                    self.mark_id()
+                                } else {
+                                    copy_mark
+                                },
+                            ),
                         )
                     })
                 else {
@@ -2722,13 +2793,6 @@ impl<
                     return RoutingAction::Consumed;
                 };
 
-                let out_mark = if via_mark != 0 {
-                    via_mark
-                } else if from_refused {
-                    self.mark_id()
-                } else {
-                    copy_mark
-                };
                 let mut outbound_ogm = ogm;
                 outbound_ogm.ttl -= 1;
                 // If no better copy came for `SINK_AFTER_OGMS` numbers, the route in use may be this node's
@@ -2794,8 +2858,8 @@ impl<
                     reply.dst = Mac::BROADCAST;
                     reply.protocol = ETH_P_BATMAN;
                     reply.payload[..size].copy_from_slice(&outbound_ogm.as_bytes()[..size]);
-                    if v(1) && out_mark != 0 {
-                        reply.payload[size + usize::from(wire_len) - 9] = out_mark;
+                    if marks {
+                        reply.payload[size + usize::from(wire_len) - 9] = via_mark;
                     }
                 } else {
                     self.note_relay_oversize_drop("ogm_reflood", needed, reply.payload.len());
@@ -2834,8 +2898,8 @@ impl<
         let better_in_use = self.offered_path(now, record).is_some_and(|via| {
             !self.unfit(now, via.neighbor_ident)
                 && (from_refused
-                    || if v(1) {
-                        via.given_up == 0
+                    || if self.v(1) && via.given_up != SILENT {
+                        !marked(via.given_up)
                     } else {
                         self.effective_tq(now, via) > 0
                     })
@@ -2890,10 +2954,13 @@ impl<
         } else {
             ogm.tq.min(via_tq)
         };
-        let mark = match self.mark_for(now, path) {
-            0 if path.last_seqno != u32::from_be(ogm.seqno) => mark_of(tail),
-            m => m,
+        let seqno = u32::from_be(ogm.seqno);
+        let copy = if path.last_seqno == seqno {
+            0
+        } else {
+            self.mark_of(tail)
         };
+        let mark = self.mark_for(now, path, seqno, copy);
         Self::cap_ttl(&mut ogm, path.last_ttl);
         if ogm.ttl == 0 {
             return None;
@@ -2903,7 +2970,7 @@ impl<
             crate::wire::stamp_prev_sender(tail, out.get_mut(size..)?, path.neighbor_ident)?;
         ogm.tvlv_len = u16::try_from(tail_len).ok()?.to_be();
         out.get_mut(..size)?.copy_from_slice(ogm.as_bytes());
-        if v(1) && mark != 0 {
+        if self.v(1) {
             *out.get_mut(size + tail_len - 9)? = mark;
         }
         Some(size + tail_len)
@@ -2931,14 +2998,17 @@ impl<
         // Forwarding may have moved since the cache was written. What was
         // stamped on this OGM is what must be held to.
         self.refresh_selection(now, ogm.orig);
+        let mark = self.mark_of(tail);
         if let Some(record) = self.originator_table.get_mut(&ogm.orig)
             && record.reflooded_seqno() == u32::from_be(ogm.seqno)
         {
             // Any good offer of this number counts, over any interface.
             record.advertised_mark = if record.advertised_tq.is_none() {
-                mark_of(tail)
+                mark
+            } else if mark == GOOD || record.advertised_mark == GOOD {
+                GOOD
             } else {
-                record.advertised_mark.min(mark_of(tail))
+                record.advertised_mark.min(mark)
             };
             record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
             record.advertised_ttl = record.advertised_ttl.max(ogm.ttl);
@@ -8492,21 +8562,33 @@ mod tests {
 }
 
 /// Trial switches: 1 the mark, 2 a path a packet came back by loses its mark, 4 yield
-/// to a lower node, 8 yield to any other node. 0 is the router without them.
+/// to a lower node, 8 yield to any other node, 16 the routing-engineer's four
+/// changes, 32 no offer that could hide a mark. 0 is the router without them.
 pub static VARIANT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
+/// Trial: which nodes are old relays, one bit for each last address byte.
+pub static OLD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Trial: `WF_FIXED=21` or `53` at build time fixes the switches, so that a
+/// board's image holds only the code it would really carry.
+const FIXED: u8 = match option_env!("WF_FIXED") {
+    Some(s) if s.as_bytes()[0] == b'2' => 21,
+    Some(_) => 53,
+    None => 0,
+};
+
 fn v(bit: u8) -> bool {
+    if FIXED != 0 {
+        return FIXED & bit != 0;
+    }
     VARIANT.load(core::sync::atomic::Ordering::Relaxed) & bit != 0
 }
 
-/// The trial's mark: the `version` of the `PrevSender` record.
-fn mark_of(tail: &[u8]) -> u8 {
-    let mut at = 0;
-    while let Some([kind, version, hi, lo]) = tail.get(at..at + 4) {
-        if *kind == 0x84 {
-            return if *version >= 0x80 { *version } else { 0 };
-        }
-        at += 4 + usize::from(u16::from_be_bytes([*hi, *lo]));
-    }
-    0
+/// `NeighborStats::given_up`: an older relay, which does not say.
+const SILENT: u8 = 1;
+/// The route is in good order.
+const GOOD: u8 = 2;
+
+fn marked(mark: u8) -> bool {
+    mark >= 0x80
 }

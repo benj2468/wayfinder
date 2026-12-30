@@ -34,6 +34,8 @@ mod long_path_tests;
 #[cfg(test)]
 mod loop_tests;
 #[cfg(test)]
+mod mark_loop_tests;
+#[cfg(test)]
 mod path_slot_tests;
 #[cfg(test)]
 mod silence_tests;

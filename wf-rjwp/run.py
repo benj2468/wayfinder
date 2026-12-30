@@ -60,7 +60,7 @@ def forged_mark(seed, by=0xFF, answer_s=None):
                 if answer_s is not None:
                     # Stands in for r3's authenticated answer that it has not
                     # given the route up: all it does is clear the mark.
-                    body[-9] = 1
+                    body[-9] = 2
                     sim.inject(
                         "eve_b",
                         fg.link_frame(wf.PyMac.BROADCAST, r3, bytes(body)),
@@ -151,7 +151,7 @@ def outsider(t, nodes, links, seed, how):
             return False
         body[15] = 200
         if body[-10] == 0x84:
-            body[-9] = 1
+            body[-9] = 2
             if how == "ahead":
                 body[-6:] = bytes(sim.mac("eve").bytes)
         if how == "lowmark":

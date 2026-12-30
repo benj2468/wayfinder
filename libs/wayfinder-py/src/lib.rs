@@ -39,6 +39,9 @@ fn wayfinder_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     if let Some(bits) = std::env::var("WF_TRIAL").ok().and_then(|v| v.parse().ok()) {
         wayfinder::batman::engine::VARIANT.store(bits, std::sync::atomic::Ordering::Relaxed);
     }
+    if let Some(bits) = std::env::var("WF_OLD").ok().and_then(|v| v.parse().ok()) {
+        wayfinder::batman::engine::OLD.store(bits, std::sync::atomic::Ordering::Relaxed);
+    }
     m.add_class::<PyMac>()?;
     m.add_class::<PyLinkFeatures>()?;
     m.add_class::<PyLinkMetrics>()?;
