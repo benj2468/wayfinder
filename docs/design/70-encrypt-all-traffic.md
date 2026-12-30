@@ -26,9 +26,10 @@ another's on a shared channel (wf-bc5t). Ben, 2026-12-27:
 
 - One interface, `wayfinder0`. Programs keep the addresses they use today.
 - Every frame carrying a user's data is encrypted: unicast, broadcast, multicast, IP or not.
-- Relays cannot read unicast between two nodes with a TAP. **The Orin image has none**, so its unicast is
-  encrypted hop by hop only, and relays can read it, until wf-r5on. No kernel module, on any Linux.
-- No more airtime while idle.
+- Unicast is encrypted end to end, with no kernel module, on any Linux. **Exception until wf-r5on:**
+  the Orin uses `RawL2Egress`, so its unicast is encrypted hop by hop only. wf-r5on moves it to a
+  TAP.
+- No additional airtime while idle.
 
 **Non-goals**
 
@@ -45,7 +46,7 @@ another's on a shared channel (wf-bc5t). Ben, 2026-12-27:
 | unicast between two nodes with a TAP, any protocol | end to end | the two ends |
 | broadcast | hop by hop | every member, who are its audience |
 | multicast | hop by hop | the group and the relays between (group keys later, §3.4) |
-| unicast to or from a machine behind a node's Ethernet port, which is all of the Orin's | hop by hop | the relays on the path |
+| unicast to or from a node whose egress is `RawL2Egress` (the Orin, until wf-r5on) | hop by hop | the relays on the path |
 | routing messages | no, signed as today | anyone in range |
 
 The rule every node applies: **a frame with user data that is not already sealed end to end is
@@ -57,18 +58,31 @@ encrypted for the next hop.** Nothing is encrypted twice.
 frame for the node that owns the destination MAC, and the far end opens it:
 
 ```
-from the host   dst(6) src(6) type(2) payload
-on the mesh     dst(6) src(6) 0x88B6  WireGuard data message( type(2) payload )
+from the host     dst(6) src(6) type(2) payload
+to the router     dst(6) src(6) 0x88B6  WireGuard data message( type(2) payload )
 ```
 
+The second line is what BATMAN's unicast carries as its payload, the same over every link. Each
+`LinkT` then frames the BATMAN packet its own way, as today.
+
+- **0x88B6 is a constant** that marks a sealed frame. It travels inside BATMAN's payload between
+  the two ends and is never a link's EtherType, so a setting would only let two nodes disagree. It
+  is in IEEE's local experimental range. A host frame of that type that would leave plain (`check`,
+  or a `RawL2Egress` node) is dropped instead, so it is never taken for a sealed one.
 - **No UDP, no outer IP, no port, no second interface.** A frame grows by 34 bytes: WireGuard's 32
   and the type that moved inside. The interface's MTU drops by 34.
 - **Any protocol.** WireGuard's own checks accept only IP. The library we use, `gotatun-noise`, leaves
   those to its caller, so a whole frame fits (tried, §5).
-- **The keys are the ones in the certificates.** Each certificate carries an X25519 key, and each node
-  already holds the certificate of every member whose adverts it accepts. Nothing new is sent. A
-  member counts only once its own signed advert has verified, so whoever holds the mesh root key
-  cannot swap in a key of their own.
+- **WireGuard has its own key, signed by the node** (§6). Each node derives it from its identity
+  seed and signs its public half with its identity key. A peer fetches that signed key once, before
+  the first handshake, and checks it against the certificate it already holds. The certificate does
+  not change. A member counts only once its own signed advert has verified. The mesh root key
+  stays trusted, as today: whoever holds it can certify any MAC, and so take its traffic.
+- **The MACs are checked on receive.** WireGuard authenticates only what it encrypts, so `dst` and
+  `src` cross every relay unprotected, and design 27 does not cover them either (§3.1's rule). An
+  opened frame is delivered only if `src` is the session's peer or a client it announces, and `dst`
+  is this node or one of its clients. Anything else is dropped and counted. This costs no bytes;
+  wf-h7sq later stops sending the MACs at all.
 - **Revoking** a member drops its session as soon as the revocation arrives (checked every second).
 - **Never plain by accident.** With encryption on, a frame for a member with no session waits for
   the handshake or is dropped, and a unicast frame that comes from a member without end-to-end
@@ -76,7 +90,8 @@ on the mesh     dst(6) src(6) 0x88B6  WireGuard data message( type(2) payload )
 - **Unicast to a board's own address is dropped,** since a board never answers a handshake. That loses
   nothing: boards deliver no user frames. Mesh pings and management are not user frames and still work.
 - **A clock that went back** makes a peer refuse the handshake. A session silent for over 180 s is
-  reset, which clears that.
+  reset, which clears that. WireGuard keeps the newest handshake time for each peer, not each
+  session, so the reset rebuilds the whole peer state.
 - **No padding.** WireGuard pads to 16 bytes to blur sizes. We skip it, for airtime.
 
 **Which library.** Ben does not mind which protocol, so the choice is on what carries every frame with
@@ -192,7 +207,7 @@ An operator who wants the second uses the computed address, as Tailscale's users
 | | bytes added | when |
 |---|---|---|
 | unicast | 34 a frame, whatever the number of hops | in use |
-| first contact, unicast | 314 for each pair of nodes, again about every 2 minutes while they talk | in use |
+| first contact, unicast | the signed key, 96 bytes and a short request, once for each peer per boot. Then 314 for each pair of nodes, again about every 2 minutes while they talk | in use |
 | a receiver with nothing to send back | one 46-byte frame after 10 s | in use |
 | broadcast, multicast | 27 a frame. A 70-byte ARP: +31% on LoRa, +30% on 802.15.4 | in use |
 | first contact, broadcast | about 290 for each pair of neighbours per boot, 590 if certificates are missing | first broadcast |
@@ -254,15 +269,33 @@ The patch, scripts and output are in `design-70/one-interface/` at commit `9158c
 | a stolen identity opens recorded unicast | not applicable | no |
 | a stolen identity opens recorded broadcasts | not applicable | yes, if the key exchange was recorded too (design 27 §3) |
 
-**One key, three uses.** The certificate's X25519 key makes our per-hop tags, wraps sender keys, and is
-now the WireGuard key. The Noise specification, which WireGuard is built on, says a static key
-"should not be used outside of Noise" without careful analysis
-([§14](https://noiseprotocol.org/noise.html)). The case for it: ours hash
-`"wayfinder-pairwise-v1" ‖ dh`, 53 bytes, while WireGuard's hash inputs all start with a 64-byte key
-block, so the two never hash the same input. **Nobody independent has checked this.** The way out is a second key: 32 bytes in every
-full certificate, which a forwarded one on BLE has no room for (it is exactly at the 270-byte limit).
+**WireGuard gets its own key.** The certificate's X25519 key stays with design 27, which uses it
+for per-hop tags and to wrap sender keys, under separate labels inside one protocol we own.
+WireGuard does not share it: the Noise specification, which WireGuard is built on, says a static
+key "should not be used outside of Noise" without careful analysis
+([§14](https://noiseprotocol.org/noise.html)), and nobody independent has done that analysis for
+ours.
 
-Who checks it (wf-k9rv), for Ben to choose:
+- **The private key** is derived from the identity seed with its own label, so nothing new is stored.
+- **The node signs** `SIG_DOMAIN_WG ‖ mesh_id ‖ mac ‖ ed_pubkey ‖ wg_pubkey` with its Ed25519
+  identity key: 96 bytes with the signature. That key already signs adverts and renewals, each
+  under its own domain prefix, and this is one more. The prefix must not be the start of any other
+  message the key signs.
+- **A peer fetches it** once, before the first handshake. Any node holding it may answer, since it is
+  public and verifies only against the signer's certificate. Revoking the certificate revokes it.
+- **Boards are not touched.** They never make a WireGuard handshake, so they never need the key.
+
+Rejected:
+
+- **A second key in the certificate.** The certificate has a fixed layout, so the authority, every
+  verifier and every board's firmware would change together, and every certificate would be
+  reissued. It costs 32 bytes in every full certificate, which a forwarded one on BLE has no room
+  for (it is exactly at the 270-byte limit), and boards would carry a key they never use.
+- **A key computed from the certificate's** (`pk2 = t·pk`). The two keys' shared secrets differ by a
+  public factor, so if one leaks so does the other. That separates nothing.
+
+What wf-k9rv still checks: that the new prefix cannot collide with another signed message, and
+design 27's labels. Who checks it, for Ben to choose:
 
 - **The written argument, checked by the principal engineer in review.** Free and quick, but not a cryptographer.
 - **An outside cryptographer.** The real answer. Costs time or money.
@@ -282,6 +315,8 @@ encryption: {}          # absent = off
 - **`check`:** for upgrading a mesh. A node encrypts to members that answer, sends plain to those that
   do not, and counts and reports what went plain. Once a member has encrypted, it is never sent plain again.
 - A node with no certificate refuses to start with it on.
+- A `RawL2Egress` node cannot seal end to end, so it cannot take part in a `strict` mesh: its
+  unicast is refused there. A mesh with one runs in `check`. A TAP egress has no such limit.
 - Boards store the setting and take it over the management API. The WL55 has no management port, so it
   is built in.
 - **Status**, over the management API: for each member whether its traffic is encrypted, last handshake,
@@ -293,8 +328,9 @@ The epic is wf-w1rg. Each step is one bean and one PR.
 
 | step | bean | contents | main tests |
 |---|---|---|---|
-| 1 | wf-k9rv | review of the key's three uses. Step 2 waits for it | none. The answer goes into §6 |
-| 2 | wf-t4nl | unicast end to end on the TAP, computed IPv6 address, first claim holds | the rows of §5, as tests. NixOS test |
+| 1 | wf-k9rv | review of the signing prefix and design 27's labels. Step 2 waits for it | none. The answer goes into §6 |
+| 2 | wf-70hk | WireGuard's own key, signed by the node (§6) | a key signed for another node, mesh or identity is refused. Fuzz target |
+| 2 | wf-t4nl | unicast end to end on the TAP, computed IPv6 address, first claim holds. Waits for wf-70hk | the rows of §5, as tests. NixOS test |
 | 3 | wf-l5cy | design 27's `wayfinder-linksec`: format, key exchange, replay | design 27 §11, fuzz targets |
 | 4 | wf-b7rd | hop by hop for the frames of §3.1, in the router and all three drivers | a relayed broadcast is unreadable on every link. Another mesh's broadcast is refused (completes wf-bc5t) |
 | 5 | wf-q8hw | boards: random source, flash, RAM, setting | footprint and stack budgets. A real board relays an ARP |
@@ -321,7 +357,8 @@ UDP port and the Orin kernel change are dropped.
 3. **Routing messages stay readable** (§3.5).
 4. **Existing addresses go by first claim**, and computed ones are the safe choice (§3.6).
 5. **Off by default** until steps 1 to 5 are in and have run on boards.
-6. **Reuse the certificate's key**, if wf-k9rv agrees, with the reviewer Ben picks in §6.
+6. **WireGuard gets its own key, signed by the node** (§6), not the certificate's. wf-k9rv checks the
+   signing prefix, with the reviewer Ben picks in §6.
 
 ## 10. Alternatives
 
