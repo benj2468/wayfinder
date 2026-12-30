@@ -78,3 +78,26 @@ This replaces the table above. **Check after the deploy** (marketing lead), on `
 
 Done when all four pages pass all three checks and Lighthouse on production shows
 no console errors.
+
+## 2026-12-30: the markers work; only the beacon is left
+
+Fetched live at about 15:30 UTC with `Accept: text/html` and
+`Accept-Encoding: gzip`, after #595 deployed:
+
+| Page | Status | `content-encoding` | Bytes on the wire | `email-protection` | `cloudflareinsights` |
+|---|---|---|---|---|---|
+| `/` | 200 | gzip | 7,345 | 0 | 1 |
+| `/sim/` | 200 | gzip | 2,541 | 0 | 1 |
+| `/sim/sandbox/` | 200 | gzip | 2,523 | 0 | 1 |
+| `/nope-xyz` (404 page) | 404 | gzip | 1,325 | 0 | 1 |
+
+Compression is back, and the `<!--email_off-->` markers stopped the email
+rewriting on all four pages, `mailto:` links included (the zone strips the
+markers themselves, which is how it shows it read them). The contact address
+is now plain `info@wayfndr.dev` in every page.
+
+What is left needs the Cloudflare dashboard, and so needs Ben: turn off Web
+Analytics' automatic setup for the `wayfinder-site` Pages project or the zone.
+Nothing in `www/` can remove the beacon without losing compression. Once that
+is done, the marketing lead fetches the four pages again and checks Lighthouse
+on production for console errors, and this bean can close.
