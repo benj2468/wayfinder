@@ -5,6 +5,14 @@
 //! treat one frame differently. To move a program to another class, change its
 //! mark on its own host.
 
+use batman::wire::BatmanBroadcastPacket;
+use batman::wire::BatmanPacketType;
+use batman::wire::BatmanUnicastPacket;
+use batman::wire::BatmanUnicastTrackedOpenPacket;
+use batman::wire::BatmanUnicastTrackedPacket;
+use batman::wire::McastPacketView;
+use core::mem::size_of;
+
 /// How much it matters that a frame arrives, lowest first, so a link's lowest
 /// class (`tx_priority_min`, design 72 §3.2) is a plain `>=` comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,11 +55,101 @@ impl TrafficClass {
     /// place (design 72 §3.1, §6). A packet too short to read is
     /// [`Normal`](Self::Normal).
     pub fn of(payload: &[u8], relayed: bool) -> Classified {
-        let _ = (payload, relayed);
+        use BatmanPacketType as T;
+        let (class, always_passes) = match payload.first().copied().and_then(T::from_u8) {
+            Some(T::Ogm | T::OgmEcho | T::Keepalive | T::NextHopChallenge | T::NextHopResponse) => {
+                (Self::Control, true)
+            }
+            Some(T::RenewReq | T::RenewReply | T::DeliveryReport | T::DeliveryReportOpen) => {
+                (Self::Urgent, false)
+            }
+            Some(T::CertReq | T::CertReply) => {
+                (if relayed { Self::Normal } else { Self::Urgent }, true)
+            }
+            Some(T::EchoRequest | T::EchoReply) => (Self::Normal, false),
+            Some(T::Unicast) => Self::of_frame(payload.get(size_of::<BatmanUnicastPacket>()..)),
+            Some(T::UnicastTracked) => {
+                Self::of_frame(payload.get(size_of::<BatmanUnicastTrackedPacket>()..))
+            }
+            Some(T::UnicastTrackedOpen) => {
+                Self::of_frame(payload.get(size_of::<BatmanUnicastTrackedOpenPacket>()..))
+            }
+            Some(T::Mcast) => Self::of_frame(McastPacketView::parse(payload).map(|v| v.inner)),
+            Some(T::Bcast) => {
+                let (class, passes) =
+                    Self::of_frame(payload.get(size_of::<BatmanBroadcastPacket>()..));
+                (
+                    if relayed {
+                        class.min(Self::Normal)
+                    } else {
+                        class
+                    },
+                    passes,
+                )
+            }
+            // As `link_may_tx` lets a type it does not know through today.
+            None => (Self::Normal, true),
+        };
         Classified {
-            class: TrafficClass::Normal,
-            always_passes: false,
+            class,
+            always_passes,
         }
+    }
+
+    /// The class of a user's Ethernet frame, and whether it always passes.
+    fn of_frame(frame: Option<&[u8]>) -> (Self, bool) {
+        const VLAN: u16 = 0x8100;
+        const IPV4: u16 = 0x0800;
+        const IPV6: u16 = 0x86dd;
+        const ARP: u16 = 0x0806;
+        const ICMPV6: u8 = 58;
+        let normal = (Self::Normal, false);
+        let Some(frame) = frame else { return normal };
+        let be16 = |at: usize| {
+            frame
+                .get(at..at + 2)
+                .map(|b| u16::from_be_bytes([b[0], b[1]]))
+        };
+        let Some(mut ethertype) = be16(12) else {
+            return normal;
+        };
+        let mut l3 = 14;
+        let mut pcp = 0;
+        if ethertype == VLAN {
+            let (Some(tci), Some(inner)) = (be16(14), be16(16)) else {
+                return normal;
+            };
+            pcp = (tci >> 13) as u8;
+            ethertype = inner;
+            l3 = 18;
+        }
+        let ip = frame.get(l3..).unwrap_or(&[]);
+        let dscp = match ethertype {
+            ARP => return (Self::Urgent, true),
+            IPV4 => ip.get(1).map(|b| b >> 2),
+            IPV6 => {
+                // IPv6 neighbour discovery: router and neighbour solicitation and
+                // advertisement, and redirect.
+                if ip.get(6) == Some(&ICMPV6) && matches!(ip.get(40), Some(133..=137)) {
+                    return (Self::Urgent, true);
+                }
+                ip.get(..2).map(|b| (b[0] << 4 | b[1] >> 4) >> 2)
+            }
+            _ => None,
+        };
+        // A VLAN priority of 0 does not count: Linux writes it on every tag.
+        let precedence = if pcp != 0 {
+            pcp
+        } else {
+            dscp.unwrap_or(0) >> 3
+        };
+        let class = match precedence {
+            5..=7 => Self::Urgent,
+            1 => Self::Bulk,
+            _ if pcp == 0 && dscp == Some(1) => Self::Bulk, // DSCP LE
+            _ => Self::Normal,
+        };
+        (class, false)
     }
 }
 
