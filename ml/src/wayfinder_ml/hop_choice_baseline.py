@@ -15,7 +15,8 @@ not the traffic it would then attract. `hop_choice` holds the numpy-only half.
 
 The fourth table re-ranks the same rows under each `path_metric` metric
 (wf-13uq): which change to the router's path metric stops it bypassing a
-direct link. The sixth splits every one of the router's misses by kind and
+direct link. It also ranks them by the router's own TQs, with an echo ratio that
+is perfect or as old as the router's (`path_metric.own_tq_picks`). The sixth splits every one of the router's misses by kind and
 by how long ago its pick last fit (`hop_choice.misses`, wf-4n88): which part
 of the router's loss is lag behind a moving field and which is standing.
 
@@ -186,9 +187,10 @@ def report(
     all that changed the pick. The third splits the router's misses now by
     whether it bypassed the destination (`hop_choice.bypasses`), at the
     first horizon's rows. The fourth re-ranks those same rows under each
-    `path_metric` metric and splits each one's misses the same way. The
-    fifth is how far that table's `today` model sits from the router's own
-    TQs, signed, for direct and relay candidates. The sixth splits the
+    `path_metric` metric and under the router's own TQs
+    (`path_metric.own_tq_picks`), and splits each one's misses the same way.
+    The fifth is how far the settled model of the shipped metric sits from the
+    router's own TQs, signed, for direct and relay candidates. The sixth splits the
     router's misses at the first horizon's rows by kind and age
     (`_miss_table`)."""
     unit = COSTS[cost]
@@ -206,11 +208,18 @@ def report(
     missed: list[hop_choice.Bypasses] = []
     # The same, per path metric, and how many of its picks match the router's.
     by_metric: dict[str, list[hop_choice.Bypasses]] = {
-        n: [] for n in path_metric.METRICS
+        n: []
+        for n in (
+            *path_metric.METRICS,
+            path_metric.OWN_TQ,
+            path_metric.OWN_TQ_NOW,
+            path_metric.OWN_TQ_WINDOW,
+        )
     }
-    agree: dict[str, int] = dict.fromkeys(path_metric.METRICS, 0)
+    agree: dict[str, int] = dict.fromkeys(by_metric, 0)
+    rng = np.random.default_rng(0)
     scored = 0
-    # How far the `today` model's TQ sits from the router's own, by candidate.
+    # How far the settled model's TQ sits from the router's own, by candidate.
     gaps: list[tuple[np.ndarray, np.ndarray]] = []
     # Every miss of the router's, classified and dated (wf-4n88).
     kinds: list[hop_choice.Miss] = []
@@ -239,9 +248,9 @@ def report(
                 )
                 scored += len(rows)
                 gaps.append(path_metric.model_gap(rows, e.series, e.delivery))
-                for name, pick in path_metric.metric_picks(
-                    rows, e.series, e.delivery
-                ).items():
+                ranked = path_metric.metric_picks(rows, e.series, e.delivery)
+                ranked |= path_metric.own_tq_picks(rows, e.delivery, rng)
+                for name, pick in ranked.items():
                     agree[name] += sum(int(r.router == i) for r, i in zip(rows, pick))
                     by_metric[name].append(
                         hop_choice.bypasses(
@@ -379,7 +388,7 @@ def _metric_table(
 
 
 def _gap_table(parts: Sequence[tuple[np.ndarray, np.ndarray]]) -> str:
-    """The `today` model's TQ less the router's own for the same candidate,
+    """The settled model's TQ less the router's own for the same candidate,
     `/ 255`, signed (`path_metric.model_gap`): its quantiles for candidates
     that are the destination itself and for relays. A positive median means
     the model values that kind of candidate higher than the router did."""

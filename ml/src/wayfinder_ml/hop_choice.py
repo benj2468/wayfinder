@@ -71,7 +71,8 @@ class Route:
     """Each candidate next hop, sorted, once each."""
     tq: tuple[float, ...]
     """The path TQ through each of `neighbors`, `/ 255`, as the router last
-    recorded it (`last_tq`, before any keep-alive overlay)."""
+    recorded it (`last_tq`, before the echo ratio and keep-alives that its
+    ranking also counts)."""
     router: str
     """The router's own next hop, one of `neighbors`."""
 
