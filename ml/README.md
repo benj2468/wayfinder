@@ -572,14 +572,16 @@ second (`path_metric.path_values`). That is the pick it makes in a **settled**
 mesh, without the transient after a link moves or the traffic a new pick would
 attract. The delivery is the map's, as the root of the round trip.
 
-The last three rows settle nothing. They rank by the TQs the router really held
+The last five rows settle nothing. They rank by the TQs the router really held
 (`path_metric.own_tq_picks`) and change only the echo ratio those are scaled by:
 
 - **router's TQ**: no echo ratio.
 - **echo now**: a perfect one, read that second.
-- **echo window**: one like the router's, 16 counted echoes spread over the last
+- **16 echoes now**: counting without age, 16 draws at that second's round trip.
+- **24 s mean**: age without counting, the average round trip over the last
   24 s. That is how long 16 OGMs take on these fields (median; 22 to 26 s from
   the 10th to the 90th percentile).
+- **echo window**: both, 16 draws at that average.
 
 Same fields, seeds and rows as above, at the 5 s rows. Regret is against the
 cheapest candidate **now**, in `−ln p`; a miss delivers under 95% of the best.
@@ -595,16 +597,39 @@ Each cell is split 0–29 → 30–49 / split 50–79 → 80–99:
 | product + 41 | 0.0104 / 0.0172 | 6.3% / 9.9% | 0.0% / 0.0% | 47.3% / 45.4% |
 | router's TQ | 0.0273 / 0.0536 | 14.8% / 23.9% | 1.8% / 2.6% | 70.9% / 64.0% |
 | router's TQ, echo now | 0.0087 / 0.0144 | 4.7% / 8.3% | 7.3% / 8.8% | 68.1% / 61.3% |
-| router's TQ, echo window | 0.0219 / 0.0389 | 12.6% / 20.1% | 6.2% / 9.8% | 70.4% / 65.4% |
+| router's TQ, 16 echoes now | 0.0118 / 0.0204 | 6.9% / 12.0% | 7.4% / 10.3% | 66.0% / 59.0% |
+| router's TQ, 24 s mean | 0.0189 / 0.0322 | 11.2% / 17.2% | 5.2% / 8.2% | 76.5% / 72.5% |
+| router's TQ, echo window | 0.0219 / 0.0387 | 12.6% / 20.1% | 6.2% / 10.0% | 70.3% / 65.3% |
 
-- **A settled model leaves out how old the echo ratio is, and that is most of
-  the router's regret.** With the window's age and its 16 counts, the router's
-  own TQs give 87–88% of the regret the router has. With a perfect ratio they
-  give a third of it. So on fields where every radio moves at 10 to 25 m/s, the
-  router mostly picks the hop that *was* best over the last half minute. This is
-  a score on a map: whether a younger window would deliver more, with the
-  noise fewer counts bring, is a **hypothesis** to check in the sim with the
-  real router (wf-tq5p).
+- **In these rows the age of the echo ratio costs about three times what
+  counting it does.** Against a perfect ratio, age alone adds 0.0102 / 0.0178 of
+  regret, counting alone 0.0031 / 0.0060, and both 0.0132 / 0.0243.
+- **Hypothesis: age is also the largest single part of the router's own
+  regret**, about 40% of it. These rows do not prove it, because the echo window
+  is a model of the router's ratio and not the ratio itself:
+  - *Its mean regret is close to the router's (87–88%), but that is weak
+    evidence.* Two sets of picks can cost the same for different reasons, and
+    this one names the router's pick on 70.3% / 65.3% of rows, no more often
+    than the raw TQ with no ratio at all (70.9% / 64.0%).
+  - *Part of that disagreement is the draw.* Two draws of the same echo window
+    agree with each other on only 73.4% / 67.2% of rows (a one-off count). Without the draw, the
+    24 s mean names the router's pick more often than any other row (76.5% /
+    72.5%), and a perfect ratio less often than the raw TQ. That is what an old
+    ratio would look like, but it is agreement and not a cause.
+  - *The rest is not traced.* The router keeps 15 of its 16 echoes from one OGM
+    to the next where the model draws afresh. It takes the ratio on its best
+    interface, puts late, looping and unfit paths last whatever their TQ, and
+    settles ties for the hop in use.
+  - *The direct check cannot be made here.* It would rank by the ratio the router
+    really held, and `wayfinder_py` does not expose that.
+- **"Echo now" is a bound no window reaches.** It ranks by the same map the
+  regret is scored on, with no delay and no counting. A shorter window gives up
+  age for more counting noise, so it recovers less.
+- **What it is worth in the sim is small.** Design 59 §10 gave the real router
+  each link's true delivery in place of its echo ratio: +2.0 points delivered on
+  its moving fields (+1.3 to +2.8), on the router before #563. So a shorter
+  window would gain less than that. Whether it gains anything is a
+  **hypothesis** to check in the sim (wf-tq5p).
 - **The settled model did not predict what design 41 did here.** It says 54–60%
   less regret than the clamp. When #502 landed, the router's regret on these
   rows did not fall (next table). Design 41's own sweeps show it delivering
@@ -653,8 +678,8 @@ uv run python -m wayfinder_ml.hop_choice_baseline --train-seeds 50:80 --test-see
 ```
 
 The deliverable is these numbers, for the routing-engineer: the product metric
-should not be built, and on fields that move fast the thing to look at next is
-the age of the echo ratio, not the shape of the metric.
+should not be built. On fields that move fast, the age of the echo ratio is the
+first thing to test, as a hypothesis, before the shape of the metric.
 
 ## Deployment
 

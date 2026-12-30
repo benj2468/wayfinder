@@ -24,8 +24,8 @@ The delivery a step is handed is the average-delivery map's, as the root of the
 round trip (design 41 §3.3 counts echoes of our own OGMs). That is an
 infinitely long, collision-free echo window, so it is the best that design
 41's 16-emission ratio could read. `own_tq_picks` measures what that leaves
-out: it keeps the TQs the router really held and changes only how old the echo
-ratio they are scaled by is.
+out: it keeps the TQs the router really held and changes only the echo ratio they
+are scaled by: how old it is, and whether it is counted.
 
 numpy only, like `hop_choice`.
 """
