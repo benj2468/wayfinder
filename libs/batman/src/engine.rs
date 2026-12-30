@@ -526,10 +526,13 @@ impl<
     ///   overdue by more than one and a half of its own intervals, and the
     ///   other holds a number at least [`LATE_SEQNO_LAG`] newer that it heard
     ///   that much later (design 34).
-    ///   The numbers of a [refused](Self::note_refused) neighbor do not count
+    ///   The numbers of a [refused](Self::note_refused) neighbor, or of one
+    ///   this node [sends no data to](Self::sends_no_data_to), do not count
     ///   here against one that is still heard from, about any originator. A
     ///   wormhole delivers every advert, and so makes an honest path that loses
-    ///   some look late beside it (design 36 §11.1).
+    ///   some look late beside it (design 36 §11.1). A neighbor on a link that
+    ///   carries no data can do the same, and a late path then ranks behind a
+    ///   refused one (wf-jcoh).
     /// - It has been silent for more than [`SINK_AFTER_OGMS`] of its intervals,
     ///   and another path holds any newer number (design 62). This is what puts
     ///   a silent route at the bottom long before
@@ -558,7 +561,8 @@ impl<
                     || (ahead >= crate::LATE_SEQNO_LAG
                         && q.last_heard.elapsed_since(path.last_heard) > late_ms
                         && (own_refused
-                            || !self.refused(q.neighbor_ident)
+                            || !(self.refused(q.neighbor_ident)
+                                || self.sends_no_data_to(q.neighbor_ident))
                             || !self.heard_within(now, path.neighbor_ident, late_ms)))
             })
     }
