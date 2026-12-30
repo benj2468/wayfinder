@@ -122,9 +122,10 @@ pub struct LinkFeatures {
     /// symmetry).  So neighbours there reach this node another way, or not at
     /// all, and count it among their unverified neighbours.  This node's own
     /// OGM still goes out (with [`tx_ogm`](Self::tx_ogm)), so it still sends
-    /// to them over the link.  An authenticated mesh does not read echoes: its
-    /// next-hop proof still succeeds over the link, so a neighbour there does
-    /// send data for this node here, and it is dropped (wf-69ls).
+    /// to them over the link.  An authenticated mesh does not read echoes, so
+    /// this node also answers no next-hop challenge on the link: a neighbour
+    /// there never proves it over this link, and so reaches it another way or
+    /// not at all, rather than sending it data here that is dropped.
     pub rx_data: bool,
     /// Send keep-alive heartbeats on this link at the given cadence. `None`
     /// (the default) disables keep-alive transmission entirely — the
