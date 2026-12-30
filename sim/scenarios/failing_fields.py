@@ -23,6 +23,62 @@ pairs raised against a captured radio and against an honest one.
 
 RESULTS
 
+Seeds 0-7, `--mac-offset 0`, to 240 s, on 2026-12-30's main (671a0ef1).
+"change" is on minus off in points, paired by seed, with a 95% bootstrap
+interval over the 8 seeds.
+
+| timing | captured | arm | delivered early, off / on | change | late, off / on | change | sends per packet, off / on | looped, off / on | alarms on captured / others, on |
+|---|---|---|---|---|---|---|---|---|---|
+| tick | 1 | honest | 0.788 / 0.791 | +0.3 [-0.7, +1.4] | 0.795 / 0.786 | -0.9 [-1.8, -0.1] | 2.043 / 2.039 | 0.07% / 0.08% | 6 / 60 over 8 fields |
+| tick | 1 | drops data | 0.678 / 0.704 | +2.6 [-1.7, +8.3] | 0.647 / 0.689 | +4.2 [-0.1, +10.3] | 1.848 / 1.880 | 0.13% / 0.06% | 20 / 86 over 8 fields |
+| tick | 1 | drops data, reports | 0.678 / 0.706 | +2.8 [-1.1, +7.0] | 0.647 / 0.674 | +2.7 [-1.0, +7.3] | 1.848 / 1.871 | 0.13% / 0.12% | 20 / 107 over 8 fields |
+| tick | 1 | drops reports | 0.788 / 0.789 | +0.1 [-0.9, +1.1] | 0.795 / 0.790 | -0.5 [-1.7, +0.6] | 2.043 / 2.045 | 0.07% / 0.09% | 7 / 59 over 8 fields |
+| tick | 1 | waits, drops 25% | 0.755 / 0.758 | +0.2 [-0.3, +0.7] | 0.750 / 0.749 | -0.1 [-1.1, +1.0] | 1.969 / 1.978 | 0.08% / 0.07% | 12 / 84 over 8 fields |
+| tick | 1 | waits, drops 3 of 8 | 0.740 / 0.741 | +0.1 [-1.5, +1.9] | 0.734 / 0.732 | -0.2 [-1.3, +1.1] | 1.956 / 1.994 | 0.11% / 0.10% | 15 / 81 over 8 fields |
+| tick | 1 | waits, drops 4 of 8 | 0.735 / 0.736 | +0.1 [-2.1, +2.0] | 0.720 / 0.732 | +1.2 [-1.1, +3.1] | 1.944 / 1.945 | 0.08% / 0.11% | 19 / 100 over 8 fields |
+| tick | 4 | honest | 0.759 / 0.766 | +0.6 [-0.2, +1.4] | 0.764 / 0.756 | -0.8 [-1.2, -0.3] | 2.112 / 2.123 | 0.20% / 0.22% | 39 / 33 over 8 fields |
+| tick | 4 | drops data | 0.300 / 0.380 | +8.0 [+3.2, +12.9] | 0.337 / 0.415 | +7.9 [+2.2, +14.1] | 1.297 / 1.376 | 0.02% / 0.07% | 99 / 68 over 8 fields |
+| tick | 4 | drops data, reports | 0.300 / 0.388 | +8.9 [+4.8, +13.1] | 0.337 / 0.379 | +4.2 [+0.3, +8.2] | 1.297 / 1.343 | 0.02% / 0.03% | 98 / 82 over 8 fields |
+| tick | 4 | drops reports | 0.759 / 0.760 | +0.1 [-0.7, +0.9] | 0.764 / 0.761 | -0.3 [-1.1, +0.8] | 2.112 / 2.137 | 0.20% / 0.17% | 55 / 42 over 8 fields |
+| tick | 4 | waits, drops 25% | 0.630 / 0.613 | -1.7 [-3.4, -0.2] | 0.639 / 0.634 | -0.5 [-1.2, +0.1] | 1.881 / 1.905 | 0.12% / 0.12% | 86 / 67 over 8 fields |
+| tick | 4 | waits, drops 3 of 8 | 0.565 / 0.596 | +3.2 [+1.1, +5.4] | 0.578 / 0.601 | +2.3 [+0.5, +3.8] | 1.771 / 1.811 | 0.11% / 0.13% | 90 / 78 over 8 fields |
+| tick | 4 | waits, drops 4 of 8 | 0.495 / 0.561 | +6.6 [+4.2, +9.0] | 0.531 / 0.571 | +4.0 [+2.3, +5.6] | 1.670 / 1.732 | 0.07% / 0.14% | 96 / 70 over 8 fields |
+| arrival | 1 | honest | 0.798 / 0.796 | -0.2 [-1.4, +0.9] | 0.795 / 0.798 | +0.3 [-0.6, +1.3] | 2.108 / 2.131 | 0.07% / 0.10% | 6 / 43 over 8 fields |
+| arrival | 1 | drops data | 0.661 / 0.692 | +3.1 [+0.4, +6.5] | 0.634 / 0.670 | +3.6 [+0.5, +8.9] | 1.880 / 1.927 | 0.07% / 0.08% | 20 / 76 over 8 fields |
+| arrival | 1 | drops data, reports | 0.661 / 0.689 | +2.8 [-0.4, +6.8] | 0.634 / 0.660 | +2.6 [-0.4, +7.3] | 1.880 / 1.919 | 0.07% / 0.08% | 20 / 100 over 8 fields |
+| arrival | 1 | drops reports | 0.796 / 0.799 | +0.4 [-0.4, +1.2] | 0.793 / 0.793 | +0.0 [-0.5, +0.5] | 2.110 / 2.111 | 0.05% / 0.06% | 6 / 54 over 8 fields |
+| arrival | 1 | waits, drops 25% | 0.764 / 0.762 | -0.2 [-1.0, +0.4] | 0.762 / 0.753 | -0.9 [-1.6, -0.3] | 2.065 / 2.073 | 0.06% / 0.08% | 15 / 74 over 8 fields |
+| arrival | 1 | waits, drops 3 of 8 | 0.749 / 0.746 | -0.3 [-1.7, +1.0] | 0.732 / 0.736 | +0.4 [-0.6, +1.5] | 2.039 / 2.057 | 0.09% / 0.07% | 17 / 83 over 8 fields |
+| arrival | 1 | waits, drops 4 of 8 | 0.730 / 0.750 | +2.0 [+0.2, +3.6] | 0.719 / 0.723 | +0.4 [-0.4, +1.3] | 2.020 / 2.024 | 0.07% / 0.13% | 20 / 82 over 8 fields |
+| arrival | 4 | honest | 0.772 / 0.768 | -0.4 [-1.5, +0.6] | 0.769 / 0.766 | -0.2 [-0.9, +0.4] | 2.206 / 2.221 | 0.18% / 0.12% | 33 / 32 over 8 fields |
+| arrival | 4 | drops data | 0.308 / 0.346 | +3.8 [+0.7, +6.9] | 0.326 / 0.371 | +4.5 [+1.3, +8.4] | 1.340 / 1.370 | 0.05% / 0.04% | 102 / 71 over 8 fields |
+| arrival | 4 | drops data, reports | 0.308 / 0.348 | +4.0 [+0.9, +7.2] | 0.326 / 0.363 | +3.7 [-0.2, +8.3] | 1.340 / 1.369 | 0.05% / 0.04% | 98 / 81 over 8 fields |
+| arrival | 4 | drops reports | 0.776 / 0.763 | -1.3 [-2.1, -0.6] | 0.771 / 0.771 | -0.0 [-0.4, +0.4] | 2.240 / 2.245 | 0.12% / 0.11% | 46 / 39 over 8 fields |
+| arrival | 4 | waits, drops 25% | 0.621 / 0.613 | -0.8 [-2.4, +0.9] | 0.636 / 0.636 | +0.1 [-0.6, +0.7] | 1.959 / 1.990 | 0.09% / 0.12% | 84 / 66 over 8 fields |
+| arrival | 4 | waits, drops 3 of 8 | 0.556 / 0.590 | +3.4 [+1.3, +5.6] | 0.571 / 0.601 | +3.0 [+1.4, +4.7] | 1.838 / 1.916 | 0.11% / 0.13% | 93 / 66 over 8 fields |
+| arrival | 4 | waits, drops 4 of 8 | 0.499 / 0.531 | +3.2 [+1.4, +5.3] | 0.512 / 0.556 | +4.4 [+2.1, +6.9] | 1.723 / 1.796 | 0.08% / 0.11% | 98 / 68 over 8 fields |
+
+- **The rule pays where data is dropped, under both timings.** With four
+  captured relays that drop data it delivers 4 to 9 points more, early and
+  late; with one, 3 to 4 (most intervals touch 0 with 8 seeds). The droppers
+  that wait and then drop 3 or 4 of 8 by number cost the mesh 19 to 27 points
+  with four captured, and the rule wins back 2 to 7 of them. So the route does
+  not go back to a dropper for good past §4's window: `late` gains as much as
+  `early`, under `timing="arrival"` too (design 71 §11's fear was tick-only).
+- **Where it costs, it costs little.** Four relays that drop only reports,
+  under arrival timing: -1.3 [-2.1, -0.6] early, nothing late. Honest relays,
+  tick timing: -0.8 to -0.9 late. The waiting 25% dropper with four captured,
+  tick: -1.7 [-3.4, -0.2] early; with one, arrival: -0.9 [-1.6, -0.3] late.
+  Every other interval holds 0.
+- **Sends and loops.** The rule adds 0 to 0.08 radio sends per packet, a cost
+  that follows the extra packets delivered, and loops stay under 0.25% of
+  packets in every cell, counted from `Flow.hops`.
+- **Alarms.** Sources name a captured radio in every attacked cell, and also
+  many honest ones (30 to 107 pairs over 8 fields): under half delivered is
+  common on these fields' poorer links, so most are true of the link, not
+  false of the relay. In the `honest` arms, where every radio behaves, sources
+  raise 49 to 72 pairs.
+
 Run: `uv run --group sim python sim/scenarios/failing_fields.py [--seeds N]
 [--mac-offset N] [--jobs N] [--quick]`
 """
