@@ -20,11 +20,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 from crowded_lora import (
     LORA_TX_DELAY_S,
     TARGET_DELIVERY,
+    ChannelRun,
     build_simulation,
+    capacity,
     collision_limited_n,
     duty_limited_n,
     median_run,
     run_point,
+    showcase,
 )
 
 
@@ -69,3 +72,58 @@ def test_arrival_timing_delivers_what_tick_timing_does():
     assert min(two) >= TARGET_DELIVERY
     for sensors in (4, 6):
         assert median_run(sensors, 1800.0, timing="arrival").delivery >= TARGET_DELIVERY
+
+
+def _point(sensors: int, i_max_s: float, delivery: float) -> ChannelRun:
+    return ChannelRun(
+        sensors=sensors,
+        i_max_s=i_max_s,
+        delivery=delivery,
+        utilisation=0.02,
+        routing_airtime_s=50.0,
+        data_airtime_s=5.0,
+        other_airtime_s=0.0,
+        busiest_duty=0.005,
+        queue_drops=0,
+        collisions=0,
+        measure_s=3600.0,
+    )
+
+
+def _networks(i_max_s: float) -> list[ChannelRun]:
+    """Four networks per count: all deliver at 4 sensors, three at 8, two at
+    14 and none at 20."""
+    return [
+        _point(n, i_max_s, 0.97 if k < good else 0.90)
+        for n, good in ((4, 4), (8, 3), (14, 2), (20, 0))
+        for k in range(4)
+    ]
+
+
+def test_capacity_is_the_count_half_the_networks_still_deliver_at():
+    runs = _networks(1800.0)
+    assert capacity(runs, 1800.0) == 14
+    assert capacity([_point(4, 60.0, 0.9)], 60.0) is None
+
+
+def test_the_page_says_how_many_networks_deliver_at_the_capacity():
+    """The count alone claims too much: at 30-minute adverts a third of the
+    networks miss the target there."""
+    from wayfinder_sim.showcase import showcase_dict
+
+    data = showcase_dict(showcase(_networks(60.0) + _networks(1800.0)))
+    slow = data["headlines"][1]
+    assert slow["value"] == "14"
+    assert slow["detail"].startswith("2 of 4 random networks deliver")
+    # One point per count, not one per network.
+    assert data["charts"][0]["series"][0]["x"] == [4, 8, 14, 20]
+
+
+def test_the_page_says_so_when_even_the_smallest_count_fails():
+    from wayfinder_sim.showcase import showcase_dict
+
+    failing = [_point(4, 60.0, d) for d in (0.97, 0.9, 0.9)]
+    fast = showcase_dict(showcase(failing + _networks(1800.0)[:3]))["headlines"][0]
+    assert fast["value"] == "<4"
+    assert fast["detail"].startswith("1 of 3 random networks deliver")
+    assert fast["detail"].endswith("at 4")
