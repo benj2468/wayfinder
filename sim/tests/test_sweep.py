@@ -6,7 +6,7 @@ from wayfinder_sim.channel import PerfectWire
 from wayfinder_sim.mobility import Static, Vec3, Waypoints
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.sweep import arguments, run_over, run_sweep
+from wayfinder_sim.sweep import arguments, median_by, run_over, run_sweep
 from wayfinder_sim.topology import pair
 
 
@@ -90,3 +90,16 @@ def test_every_sweep_takes_the_same_arguments(tmp_path):
     args = parser.parse_args(["--mac-offset", "1000", "--export", str(tmp_path)])
     assert (args.mac_offset, args.export) == (1000, tmp_path)
     assert not hasattr(arguments(None, seeds=1, export=False).parse_args([]), "export")
+
+
+def test_median_by_returns_a_whole_run_not_an_average():
+    runs = [(0.9, "a"), (0.1, "b"), (0.5, "c")]
+    assert median_by(runs, key=lambda r: r[0]) == (0.5, "c")
+    assert median_by(runs[:1], key=lambda r: r[0]) == (0.9, "a")
+
+
+def test_a_script_that_cannot_move_the_schedule_alone_does_not_offer_to():
+    parser = arguments("doc", seeds=5, mac_offset=False)
+    assert parser.parse_args([]).seeds == 5
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--mac-offset", "1"])
