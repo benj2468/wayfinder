@@ -41,6 +41,9 @@ def hashed_paths(step):
         ("python", "libs/wayfinder-sandbox/tests/parity"),
         ("python", ".github/gitleaks-report.tmpl"),
         ("python", ".github/workflows/secret-scan.yml"),
+        ("python", ".github/workflows/site.yml"),
+        ("python", ".github/actions/nix/action.yml"),
+        ("python", "justfile"),
         ("python", "containers/Dockerfile"),
         ("web", "assets/logo"),
     ],
@@ -149,3 +152,36 @@ def test_a_failed_secret_scan_names_the_commit_and_not_the_secret():
     assert fields == {".RuleID", ".File", ".StartLine", ".Commit"}
     daily = (ROOT / ".github/workflows/secret-scan.yml").read_text()
     assert gitleaks_args(daily) == args
+
+
+def test_every_action_is_pinned_to_a_commit():
+    """Whoever controls an action's repository can move its tags, and the
+    next run would hand the new code this repository's secrets."""
+    used = [
+        (path.relative_to(ROOT), use)
+        for path in sorted((ROOT / ".github").rglob("*.yml"))
+        for use in re.findall(r"^[\s-]*uses:\s*(.*)", path.read_text(), re.MULTILINE)
+        if not use.startswith("./")
+    ]
+    assert len({path for path, _ in used}) >= 4, "the search finds the actions"
+    loose = [
+        (str(path), use)
+        for path, use in used
+        if not re.fullmatch(r"[\w./-]+@[0-9a-f]{40} # v[\d.]+", use)
+    ]
+    assert not loose
+
+
+def test_nothing_runs_npms_newest_release():
+    """`npx <tool>@4` runs whatever was published last, with that day's
+    dependencies, and the site's deploy holds a Cloudflare token."""
+    files = [
+        ROOT / "justfile",
+        *(ROOT / ".github").rglob("*.yml"),
+        *(ROOT / "scripts").glob("*.sh"),
+    ]
+    assert not [
+        str(path.relative_to(ROOT))
+        for path in files
+        if re.search(r"\bnpx\b|\bnpm (i|install|exec)\b", path.read_text())
+    ]
