@@ -36,6 +36,18 @@
 /sim/*
   Cache-Control: public, max-age=3600, must-revalidate
 
+# The sandbox's modules load each other by plain relative URLs (sandbox.js
+# imports model.js, its worker imports the wasm glue), which the build's
+# content hash cannot reach, and Cloudflare's edge keeps a copy for the
+# lifetime given here across a deploy. An hour of that pairs a new module with
+# an old one it imports, and the page dies. no-cache keeps the copies but
+# revalidates each against its ETag, a 304 when nothing changed. The "!"
+# detaches /sim/*'s value first: Pages applies every matching rule, and two
+# Cache-Control values would be joined into one contradictory header.
+/sim/sandbox/*
+  ! Cache-Control
+  Cache-Control: no-cache
+
 # The logo is versioned by the repo, not the URL, and changes about never.
 /*.svg
   Cache-Control: public, max-age=86400

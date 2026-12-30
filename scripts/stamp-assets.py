@@ -7,12 +7,13 @@ Rewrites each `href="/x.css"` and `src="/x.js"` in the site's HTML files to
 `/x.css?v=<hash>`, where the hash is of the file's bytes as built. A new
 version of an asset becomes a new URL, so neither Cloudflare's edge cache nor
 a browser can serve a page with a stale copy of it. Without this, the
-redesign deploy served new HTML with the old stylesheet: the zone caches CSS
-and JS but not HTML, and overrides `_headers`' lifetimes with its own.
+redesign deploy served new HTML with the old stylesheet: Cloudflare's edge
+keeps CSS and JS, but not HTML, across a deploy for `_headers`' lifetime.
 
 Only root-relative links are touched; an asset they name that does not exist
 fails the build, the same broken link a browser would otherwise find.
-Modules a script imports itself (the sandbox's wasm glue) are not reached.
+Modules a script imports itself (all of the sandbox's) are not reached:
+`www/_headers` serves /sim/sandbox/* with no-cache for that reason.
 """
 
 import hashlib
