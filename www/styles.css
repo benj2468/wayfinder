@@ -1,15 +1,12 @@
-/* Wayfinder — wayfndr.dev landing page.
+/* Wayfinder — wayfndr.dev.
  *
- * The palette is the logo's, not a new one: warm paper (#E4E2DE was the
- * artwork's reference ground), near-black ink, and the mark's red used only as
- * an accent. That reads as a technical document rather than a SaaS gradient,
- * which is the register this product should be sold in.
- *
- * The page commits to one light theme deliberately. A dashboard has to follow
- * the operator's environment; a marketing page has one job and is better for
- * choosing a look. Rhythm comes from alternating paper and ink SECTIONS, not
- * from a colour-scheme toggle. See `.section--ink`, which re-points the same
- * tokens rather than overriding every rule inside it.
+ * One stylesheet for every page. The landing page is a set of full-bleed
+ * bands on a night field (a radio console after dark, not a SaaS gradient),
+ * with the logo's paper as the alternate band and its red as the only accent.
+ * The lab pages (/sim/, /sim/sandbox/) stay on paper, because their chart
+ * palette is validated against it; the shared night nav and footer are what
+ * make them one site. Surfaces re-point the same tokens (see "tokens") rather
+ * than overriding each descendant rule.
  */
 
 /* ----------------------------------------------------------------- fonts -- */
@@ -57,7 +54,18 @@
 
 /* ---------------------------------------------------------------- tokens -- */
 
-:root {
+/* Two token sets, and a surface picks one by re-pointing the same names, so
+ * no component rule has to know which band it sits in.
+ *
+ * PAPER is the logo's ground and the default: the simulation lab and the
+ * sandbox stay on it, because their chart palette was validated against
+ * --paper-2 (sim/lab.css). NIGHT is the landing page's field — a blue-black
+ * with a little green in it, the colour of a radio console at night rather
+ * than of a generic dark theme. The nav and footer are night on every page,
+ * which is what ties the light lab pages to the dark landing page. */
+
+:root,
+.band--paper {
   --paper: #e9e7e2;
   --paper-2: #f3f1ed;
   --paper-3: #dedbd4;
@@ -65,12 +73,11 @@
   --ink-2: #131519;
   --ink-3: #1c1f25;
 
+  --bg: var(--paper);
   --text: #16171a;
   --muted: #55524c;
   /* Darkened from the mark's mid-grey until it clears WCAG AA (4.5:1) on
-   * --paper at body sizes. This tier carries real copy — the hero note, the
-   * diagram caption — not just ornament, so "faint" here means recessive,
-   * not unreadable. */
+   * --paper at body sizes. */
   --faint: #68655d;
   --rule: #cbc7be;
   --rule-soft: #dcd8d0;
@@ -78,12 +85,16 @@
   --red: #d43735;
   --red-ink: #e8483f;
   --red-wash: rgb(212 55 53 / 8%);
-  /* The mark's red for *text*. --red is 3.9:1 on --paper and 4.2:1 on
-   * --paper-2, under WCAG AA (4.5:1) at the small mono sizes the labels use,
-   * so red copy takes this darker shade of it: 5.3:1 on --paper, 5.8:1 on
-   * --paper-2, 4.7:1 on --paper-3. --red stays for fills, strokes and rules,
-   * where 3:1 is the bar. */
+  /* The mark's red for *text*. --red is 3.9:1 on --paper, under AA at small
+   * sizes, so red copy takes this darker shade: 5.3:1 on --paper. --red stays
+   * for fills, strokes and rules, where 3:1 is the bar. */
   --red-text: #b02b29;
+}
+
+:root {
+  --night: #0b1013;
+  --night-2: #10171b;
+  --night-3: #18232a;
 
   --ok: #2f7d4f;
   --warn: #a86718;
@@ -95,13 +106,37 @@
   --f-mono:
     "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
+  /* The lab's reading column. The landing page runs wider (.wrap--wide): its
+   * bands are full-bleed and its type is large enough to fill them. */
   --wrap: 1180px;
-  --gut: clamp(1.25rem, 4vw, 3rem);
+  --wrap-wide: 1640px;
+  --gut: clamp(1.25rem, 4.5vw, 4.5rem);
   --sec-y: clamp(3.25rem, 6vw, 5.5rem);
+  --band-y: clamp(5rem, 11vw, 10.5rem);
+  --nav-h: 4.4rem;
   --r: 10px;
   --r-lg: 16px;
 
   --ease: cubic-bezier(0.2, 0.7, 0.25, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* NIGHT. Contrast on --night: --text 15.9:1, --muted 7.4:1, --faint 5.0:1,
+ * --red-text 6.4:1. --red (the mark's own) is kept for fills and strokes. */
+.home,
+.band--night,
+.nav,
+.foot {
+  --bg: var(--night);
+  --paper-2: var(--night-2);
+  --paper-3: var(--night-3);
+  --text: #ece8df;
+  --muted: #9aa7ad;
+  --faint: #7c8a91;
+  --rule: #26333b;
+  --rule-soft: #1b262d;
+  --red-text: #f26e64;
+  --red-wash: rgb(212 55 53 / 14%);
 }
 
 /* ------------------------------------------------------------------ base -- */
@@ -115,17 +150,13 @@
 html {
   scroll-behavior: smooth;
   /* Anchored sections must clear the sticky header. */
-  scroll-padding-top: 5.5rem;
+  scroll-padding-top: var(--nav-h);
   -webkit-text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
   background-color: var(--paper);
-  /* A very faint grain. Without it a flat warm field reads as "unfinished
-   * beige" at large sizes; with it, as paper. Kept low enough to be felt
-   * rather than seen, and it is a data URI so it costs no request. */
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='0.055'/%3E%3C/svg%3E");
   color: var(--text);
   font-family: var(--f-ui);
   font-size: 17px;
@@ -133,6 +164,10 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
+}
+
+body.home {
+  background-color: var(--night);
 }
 
 img,
@@ -163,12 +198,16 @@ code {
   padding-inline: var(--gut);
 }
 
+.wrap--wide {
+  max-width: var(--wrap-wide);
+}
+
 .skip {
   position: absolute;
   left: -9999px;
   top: 0;
-  background: var(--ink);
-  color: var(--paper-2);
+  background: var(--red);
+  color: #fff;
   padding: 0.75rem 1rem;
   z-index: 100;
 }
@@ -185,6 +224,30 @@ code {
 
 /* --------------------------------------------------------------- shared -- */
 
+/* The landing page's section label: a mono caps line led by a small red
+ * square — the same square the diagrams use for a node. */
+.kicker {
+  font-family: var(--f-mono);
+  font-size: 0.74rem;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 1.5rem;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.kicker::before {
+  content: "";
+  flex: none;
+  width: 0.55rem;
+  height: 0.55rem;
+  background: var(--red);
+}
+
+/* The lab pages' label, kept for them. */
 .eyebrow {
   font-family: var(--f-mono);
   font-size: 0.7rem;
@@ -198,17 +261,11 @@ code {
   gap: 0.7rem;
 }
 
-/* The short rule after the label is the page's one repeating ornament; it is
- * what ties a section header to the terminal/spec-sheet register. */
 .eyebrow::after {
   content: "";
   flex: 0 0 2.5rem;
   height: 1px;
   background: var(--red);
-}
-
-.eyebrow--tight {
-  margin-bottom: 0.5rem;
 }
 
 .section__title,
@@ -244,6 +301,25 @@ code {
   );
 }
 
+/* The lab's dark section: re-points the tokens like a night band does. */
+.section--ink {
+  background: var(--ink-2);
+  color: #eceae5;
+  border-top: 0;
+
+  --text: #f2f0eb;
+  --muted: #a6a29a;
+  --faint: #96918a;
+  --rule: #2b2e35;
+  --rule-soft: #23262c;
+  --paper-2: #1c1f25;
+  --paper-3: #262a31;
+  --red: var(--red-ink);
+  /* --red-ink is 4.3:1 on this section's cards, so red copy goes lighter:
+   * 5.7:1. */
+  --red-text: #f26e64;
+}
+
 /* ---------------------------------------------------------------- button -- */
 
 .btn {
@@ -254,10 +330,10 @@ code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.5rem;
-  padding: 0.82rem 1.35rem;
+  gap: 0.55rem;
+  padding: 0.9rem 1.4rem;
   border: 1px solid var(--btn-bd);
-  border-radius: var(--r);
+  border-radius: 4px;
   background: var(--btn-bg);
   color: var(--btn-fg);
   font: 500 0.95rem/1 var(--f-ui);
@@ -265,37 +341,53 @@ code {
   white-space: nowrap;
   cursor: pointer;
   transition:
-    transform 0.16s var(--ease),
+    translate 0.16s var(--ease),
     background-color 0.16s var(--ease),
     border-color 0.16s var(--ease),
-    box-shadow 0.16s var(--ease);
+    color 0.16s var(--ease);
 }
 
 .btn:hover {
-  transform: translateY(-1px);
+  translate: 0 -1px;
 }
 
 .btn:active {
-  transform: translateY(0);
+  translate: 0 0;
 }
 
 .btn--primary {
   --btn-bg: var(--ink);
   --btn-fg: #f5f3ef;
   --btn-bd: var(--ink);
-
-  box-shadow: 0 1px 2px rgb(10 10 10 / 18%);
 }
 
 .btn--primary:hover {
   --btn-bg: #22242a;
-
-  box-shadow: 0 6px 18px rgb(10 10 10 / 20%);
 }
 
 .btn--ghost:hover {
-  --btn-bd: var(--ink);
-  --btn-bg: rgb(255 255 255 / 55%);
+  --btn-bd: var(--text);
+}
+
+/* White on the mark's red is 4.8:1; the hover goes darker, never lighter,
+ * so it stays above AA. */
+.btn--red {
+  --btn-bg: var(--red);
+  --btn-fg: #fff;
+  --btn-bd: var(--red);
+}
+
+.btn--red:hover {
+  --btn-bg: #b02b29;
+  --btn-bd: #b02b29;
+}
+
+.btn--line {
+  --btn-bd: color-mix(in srgb, var(--text) 32%, transparent);
+}
+
+.btn--line:hover {
+  --btn-bd: var(--text);
 }
 
 .btn--sm {
@@ -308,66 +400,67 @@ code {
   margin-bottom: 0.6rem;
 }
 
-.btn__icon {
-  width: 15px;
-  height: 15px;
-  opacity: 0.65;
-}
-
 /* ------------------------------------------------------------------- nav -- */
 
 .nav {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: rgb(233 231 226 / 82%);
-  backdrop-filter: blur(12px) saturate(1.3);
-  border-bottom: 1px solid transparent;
+  color: var(--text);
+  background: rgb(11 16 19 / 97%);
+  backdrop-filter: blur(12px) saturate(1.2);
+  border-bottom: 1px solid var(--rule);
   transition:
-    border-color 0.2s var(--ease),
-    background-color 0.2s var(--ease);
+    border-color 0.25s var(--ease),
+    background-color 0.25s var(--ease);
 }
 
-.nav.is-stuck {
-  border-bottom-color: var(--rule);
-  background: rgb(233 231 226 / 94%);
+/* Over the landing page's hero the bar dissolves into the field it sits on,
+ * and only takes its edge once the page moves under it. */
+.nav--over:not(.is-stuck) {
+  background: rgb(11 16 19 / 0%);
+  border-bottom-color: transparent;
+  backdrop-filter: none;
 }
 
 .nav__inner {
   display: flex;
   align-items: center;
   gap: 2rem;
-  height: 4.4rem;
+  height: var(--nav-h);
 }
 
 .nav__brand {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.65rem;
   text-decoration: none;
   margin-right: auto;
 }
 
 .nav__mark {
-  width: 34px;
+  width: 36px;
   height: auto;
   display: block;
+  color: var(--text);
 }
 
 .nav__word {
   font-family: var(--f-display);
   font-weight: 600;
-  font-size: 1.06rem;
+  font-size: 1.1rem;
   letter-spacing: -0.02em;
 }
 
 .nav__links {
   display: flex;
-  gap: 1.75rem;
+  gap: 1.9rem;
 }
 
 .nav__links a {
-  font-size: 0.92rem;
+  font-family: var(--f-mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
   color: var(--muted);
   text-decoration: none;
   position: relative;
@@ -396,685 +489,759 @@ code {
   transform: scaleX(1);
 }
 
+/* The lab pages give their bar a primary button, which is ink-on-ink here. */
+.nav .btn--primary {
+  --btn-bg: transparent;
+  --btn-fg: var(--text);
+  --btn-bd: color-mix(in srgb, var(--text) 32%, transparent);
+}
+
+.nav .btn--primary:hover {
+  --btn-bd: var(--text);
+}
+
 /* ------------------------------------------------------------------ hero -- */
 
+/* The hero is a field, not a column: the mesh fills the right of the
+ * viewport edge to edge, under a dot grid like a plotting sheet, and the
+ * headline sits on the open ground to its left. */
 .hero {
-  padding-block: clamp(3rem, 6vw, 5rem) clamp(3.5rem, 7vw, 6rem);
   position: relative;
+  isolation: isolate;
+  min-height: calc(100svh - var(--nav-h));
+  margin-top: calc(-1 * var(--nav-h));
+  padding-top: var(--nav-h);
+  display: flex;
   overflow: hidden;
+  background-color: var(--night);
+  background-image:
+    radial-gradient(
+      ellipse 55% 60% at 72% 48%,
+      rgb(212 55 53 / 9%),
+      rgb(212 55 53 / 0%) 70%
+    ),
+    radial-gradient(circle at 1px 1px, rgb(236 232 223 / 10%) 1px, #0000 1.6px);
+  background-size:
+    auto,
+    32px 32px;
 }
 
-/* A single soft warm bloom behind the visual, so the hero has depth without a
- * gradient that would fight the paper. */
-.hero::before {
-  content: "";
+.hero__field {
   position: absolute;
-  top: -30%;
-  right: -10%;
-  width: 70vw;
-  height: 70vw;
-  max-width: 900px;
-  max-height: 900px;
-  background: radial-gradient(
-    circle,
-    rgb(255 255 255 / 70%) 0%,
-    rgb(255 255 255 / 0%) 62%
-  );
-  pointer-events: none;
+  inset: var(--nav-h) 0 0 40%;
+  margin: 0;
+  z-index: -1;
+  /* Fades out toward the headline so the two never fight. */
+  mask-image: linear-gradient(90deg, #0000 0, #000 12%);
 }
 
-.hero__grid {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
-  gap: clamp(2.5rem, 5vw, 4.5rem);
-  align-items: center;
+.mesh {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.hero__inner {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 3rem;
+  padding-block: clamp(3rem, 11vh, 8rem) clamp(1.5rem, 4vh, 2.5rem);
+}
+
+/* The landing page has no top bar (the lab and sandbox are footer links),
+ * so the hero starts at the top of the window. The brand is the headline:
+ * the mark and the name are the biggest thing on the page, and the hero's
+ * title from content.md is the line that says what it is. */
+.home {
+  --nav-h: 0px;
+}
+
+.hero__brand {
+  margin: 0 0 clamp(1rem, 1.8vw, 1.6rem);
+  font-family: var(--f-display);
+  font-weight: 600;
+  font-size: clamp(3.6rem, 7.6vw, 9rem);
+  line-height: 0.95;
+  letter-spacing: -0.045em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* The mark stands in for the name's W. Its W strokes span 500 of the
+ * viewBox's 530 units (the rest is the dot above), so a height of
+ * cap-height x 530/500 sets the strokes exactly at cap height, and sitting
+ * on the baseline seats them where the letter would be. The dot rises just
+ * above the caps, like an accent. Space Grotesk's cap height is 0.7em. */
+.hero__mark {
+  height: calc(0.7em * 530 / 500);
+  width: auto;
+  vertical-align: baseline;
+  margin-right: -0.035em;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.hero__copy > * {
+  animation: hero-in 1.1s var(--ease-out) both;
+}
+
+.hero__copy > :nth-child(2) {
+  animation-delay: 0.08s;
+}
+
+.hero__copy > :nth-child(3) {
+  animation-delay: 0.2s;
+}
+
+.hero__copy > :nth-child(4) {
+  animation-delay: 0.3s;
+}
+
+@keyframes hero-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 1.5rem, 0);
+  }
 }
 
 .hero__title {
   font-family: var(--f-display);
-  font-weight: 700;
-  font-size: clamp(2.7rem, 5.6vw, 4.3rem);
-  line-height: 1.01;
-  letter-spacing: -0.038em;
-  margin: 0 0 1.3rem;
+  font-weight: 500;
+  font-size: clamp(1.5rem, 2.6vw, 2.6rem);
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  margin: 0 0 1.25rem;
+  /* The mark's own red, the same as the dot on the W and the button below,
+   * not the lighter --red-text tint. That tint exists for *small* red text,
+   * which needs 4.5:1; this line never drops below 24px, so it is large text
+   * under WCAG, where the bar is 3:1, and --red is 4.0:1 on --night. */
+  color: var(--red);
+  text-wrap: balance;
+}
+
+.hero__lede {
+  font-size: clamp(1.1rem, 1.5vw, 1.4rem);
+  line-height: 1.45;
+  color: var(--muted);
+  max-width: 26ch;
+  margin: 0 0 2.5rem;
 }
 
 .hero__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
-  margin-top: 2rem;
 }
 
-.hero__note {
+.hero__cap {
   display: flex;
-  align-items: flex-start;
-  gap: 0.55rem;
-  max-width: 46ch;
-  margin: 1.75rem 0 0;
-  font-size: 0.875rem;
-  color: var(--faint);
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0;
+  font-family: var(--f-mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  color: var(--muted);
 }
 
-.dot {
-  width: 7px;
-  height: 7px;
+.hero__cap-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
   border-radius: 50%;
   background: var(--red);
-  flex: none;
-  /* Aligns the dot to the first line's optical centre rather than the centre
-   * of a block that wraps to two. */
-  margin-top: 0.5em;
-  box-shadow: 0 0 0 0 rgb(212 55 53 / 45%);
-  animation: pulse 2.6s var(--ease) infinite;
+  box-shadow: 0 0 0 0 rgb(212 55 53 / 50%);
+  animation: beacon 2.4s var(--ease) infinite;
 }
 
-@keyframes pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgb(212 55 53 / 45%);
-  }
-
+@keyframes beacon {
   70%,
   100% {
-    box-shadow: 0 0 0 9px rgb(212 55 53 / 0%);
+    box-shadow: 0 0 0 0.6rem rgb(212 55 53 / 0%);
   }
 }
 
-/* ------------------------------------------------------- hero visual -- */
-
-.viz {
-  margin: 0;
+/* SVG marks, drawn by mesh.js. Strokes only; nothing here carries text
+ * contrast except the labels, which sit at --muted. */
+.mesh-range {
+  fill: none;
+  stroke: rgb(236 232 223 / 5%);
+  stroke-dasharray: 2 5;
 }
 
-.viz__frame {
-  position: relative;
-  background: var(--paper-2);
-  border: 1px solid var(--rule);
-  border-radius: var(--r-lg);
-  /* The strip at the bottom is the status box's: laid over the drawing, it
-   * covered a node wherever the diagram is narrow. */
-  padding: 0.5rem 0.5rem 3.25rem;
-  box-shadow:
-    0 1px 2px rgb(10 10 10 / 5%),
-    0 18px 44px rgb(10 10 10 / 8%);
-  /* A faint engineering grid under the graph — the sheet the diagram is drawn
-   * on, and it makes the node motion legible against something fixed. */
-  background-image:
-    linear-gradient(rgb(10 10 10 / 4%) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(10 10 10 / 4%) 1px, transparent 1px);
-  background-size: 26px 26px;
-}
-
-#mesh {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-
-.viz__hud {
-  position: absolute;
-  left: 1.1rem;
-  bottom: 1.1rem;
-  display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  font-family: var(--f-mono);
-  font-size: 0.68rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  background: rgb(243 241 237 / 88%);
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-  padding: 0.3rem 0.6rem;
-}
-
-.viz__hud-label {
-  color: var(--faint);
-}
-
-.viz__hud-value {
-  color: var(--text);
-  font-weight: 500;
-}
-
-.viz__hud-value.is-alarm {
-  color: var(--red-text);
-}
-
-.viz__cap {
-  margin-top: 0.9rem;
-  font-size: 0.83rem;
-  line-height: 1.5;
-  color: var(--faint);
-  max-width: 46ch;
-}
-
-/* mesh graph primitives (driven by mesh.js) */
 .mesh-link {
-  stroke: #b9b4a9;
-  stroke-width: 1.5;
+  stroke: #2f3f48;
+  stroke-width: 1.4;
   transition:
-    stroke 0.4s var(--ease),
-    opacity 0.4s var(--ease);
+    stroke 0.3s var(--ease),
+    opacity 0.3s var(--ease);
 }
 
 .mesh-link.is-down {
   stroke: var(--red);
-  stroke-dasharray: 4 5;
-  opacity: 0.5;
+  stroke-dasharray: 3 6;
+  opacity: 0.75;
 }
 
 .mesh-route {
-  stroke: var(--ink);
-  stroke-width: 2.25;
-  stroke-linecap: round;
   fill: none;
+  stroke: var(--text);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .mesh-node {
-  fill: var(--paper-2);
-  stroke: var(--ink);
-  stroke-width: 1.75;
+  fill: var(--night);
+  stroke: #6f8089;
+  stroke-width: 1.6;
 }
 
 .mesh-node.is-endpoint {
-  fill: var(--ink);
+  fill: var(--text);
+  stroke: var(--text);
 }
 
 .mesh-halo {
   fill: none;
-  stroke: var(--red);
-  stroke-width: 1.5;
+  stroke: var(--text);
+  stroke-width: 1.2;
+}
+
+/* The route under the stream: a faint guide, since the frames themselves
+ * draw the path. */
+.mesh-route.is-flow {
+  stroke-width: 1.6;
+  opacity: 0.35;
+  transition: opacity 0.4s var(--ease);
 }
 
 .mesh-packet {
   fill: var(--red);
 }
 
-.mesh-label {
-  font-family: var(--f-mono);
-  font-size: 9px;
-  letter-spacing: 0.06em;
-  fill: var(--faint);
-  text-transform: uppercase;
-  /* The endpoint labels sit where links pass. `paint-order: stroke` draws the
-   * halo *under* the glyphs, so a label crossing a link stays readable without
-   * needing a background rect that would have to be sized to the text. */
-  paint-order: stroke;
-  stroke: var(--paper-2);
-  stroke-width: 3px;
-  stroke-linejoin: round;
-}
-
-/* ----------------------------------------------------------------- proof -- */
-
-.proof {
-  border-top: 1px solid var(--rule);
-  border-bottom: 1px solid var(--rule);
-  background: rgb(255 255 255 / 34%);
-}
-
-.proof__grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-.proof__item {
-  padding: 2rem 1.6rem 2.1rem 0;
-  border-right: 1px solid var(--rule-soft);
-}
-
-.proof__item:first-child {
-  padding-left: 0;
-}
-
-.proof__item:last-child {
-  border-right: 0;
-  padding-right: 0;
-}
-
-.proof__item + .proof__item {
-  padding-left: 1.6rem;
-}
-
-.proof__k {
-  font-family: var(--f-mono);
-  font-size: 0.95rem;
-  font-weight: 500;
-  margin: 0 0 0.5rem;
-  color: var(--text);
-  /* Reserve two lines so a heading that wraps does not push its own body copy
-   * out of line with the three columns beside it. */
-  min-height: 3.2em;
-}
-
-.proof__v {
-  margin: 0;
-  font-size: 0.86rem;
-  line-height: 1.55;
-  color: var(--muted);
-}
-
-/* ------------------------------------------------------------- 3 columns -- */
-
-.cols {
-  display: grid;
-  gap: clamp(1.75rem, 3.5vw, 3rem);
-  margin-top: 3.25rem;
-}
-
-.cols--2 {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.cols--3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.col {
-  border-top: 2px solid var(--ink);
-  padding-top: 1.1rem;
-}
-
-.col__num {
-  font-family: var(--f-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.14em;
-  color: var(--red-text);
-  margin: 0 0 0.6rem;
-}
-
-.col__title {
-  font-family: var(--f-display);
-  font-size: 1.22rem;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  margin: 0 0 0.55rem;
-}
-
-.col p:last-child {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.94rem;
-}
-
-/* -------------------------------------------------------------- features -- */
-
-.feat {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.25rem;
-  margin-top: 3.25rem;
-}
-
-.feat__card {
-  background: var(--paper-2);
-  border: 1px solid var(--rule);
-  border-radius: var(--r-lg);
-  padding: clamp(1.5rem, 2.5vw, 2.1rem);
-  transition:
-    border-color 0.2s var(--ease),
-    box-shadow 0.2s var(--ease),
-    transform 0.2s var(--ease);
-}
-
-/* Two of the four feature cards explain something inherently spatial — where
- * the same routing runs, and how several links meet at one node. A drawing
- * states either in a fraction of the words the paragraph needed, which is why
- * these two cards carry one and the other two do not. */
-.dia {
-  display: block;
-  width: 100%;
-  /* The drawing is scaled by its container, so cap it: in a single-column card
-   * an uncapped viewBox would render these 11px labels at nearly 20px. */
-  max-width: 420px;
-  height: auto;
-  margin: 0 0 1.15rem;
-}
-
-.dia__box {
-  fill: var(--paper);
-  stroke: var(--rule);
-  stroke-width: 1;
-}
-
-.dia__link {
+/* A frame that hit a dead link: it flashes where it died and is gone. */
+.mesh-packet.is-lost {
   fill: none;
-  stroke: var(--rule);
-  stroke-width: 1.5;
-  stroke-linecap: round;
+  stroke: var(--red);
+  stroke-width: 1.4;
+  opacity: 0;
+  transition:
+    opacity 0.6s var(--ease),
+    r 0.6s var(--ease);
 }
 
-.dia__node,
-.dia__bus {
-  fill: var(--ink);
-}
-
-.dia__t,
-.dia__bus-t,
-.dia__node-t {
-  font-family: var(--f-mono);
-  font-size: 11px;
-  text-anchor: middle;
-}
-
-.dia__t {
+.mesh-label {
+  font: 500 13px var(--f-mono);
+  letter-spacing: 0.08em;
   fill: var(--muted);
 }
 
-.dia__bus-t,
-.dia__node-t {
-  fill: var(--paper);
+.mesh-label--rogue {
+  fill: var(--red-text);
 }
 
-.dia__node-t {
-  font-size: 9.5px;
-  letter-spacing: 0.08em;
-}
-
-.feat__card:hover {
-  border-color: #b6b0a4;
-  transform: translateY(-2px);
-  box-shadow: 0 10px 30px rgb(10 10 10 / 7%);
-}
-
-.feat__icon {
-  width: 42px;
-  height: 42px;
-  border-radius: 9px;
-  background: var(--ink);
-  display: grid;
-  place-items: center;
-  margin-bottom: 1.15rem;
-}
-
-.feat__icon svg {
-  width: 24px;
-  height: 24px;
+.mesh-rogue {
   fill: none;
-  stroke: #f3f1ed;
-  stroke-width: 1.9;
+  stroke: var(--red);
+  stroke-width: 1.6;
+  stroke-dasharray: 3 3;
+}
+
+.mesh-probe {
+  stroke: var(--muted);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 5;
+  transition:
+    stroke 0.2s var(--ease),
+    opacity 0.6s var(--ease);
+}
+
+.mesh-probe.is-refused {
+  stroke: var(--red);
+}
+
+.mesh-x {
+  stroke: var(--red);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  transition: opacity 0.6s var(--ease);
+}
+
+/* ----------------------------------------------------------------- bands -- */
+
+/* Every landing-page section is a band: full-bleed colour, edge to edge, with
+ * the content held only by the wide wrap's gutters. */
+.band {
+  position: relative;
+  padding-block: var(--band-y);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.band--night {
+  border-top: 1px solid var(--rule);
+}
+
+.band__title {
+  font-family: var(--f-display);
+  font-weight: 600;
+  font-size: clamp(2.5rem, 6.2vw, 6.75rem);
+  line-height: 0.95;
+  letter-spacing: -0.04em;
+  margin: 0 0 clamp(3.5rem, 8vw, 7rem);
+  max-width: 15ch;
+  text-wrap: balance;
+}
+
+/* --------------------------------------------------------------- network -- */
+
+/* Three columns hung off one wire that runs the full width of the viewport:
+ * the "no hub" claim drawn as a bus with a node per point. On scroll the wire
+ * draws in, its nodes light in turn, and then a frame travels it. */
+.net {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(2rem, 4vw, 4rem);
+  padding-top: 3.25rem;
+}
+
+.net__wire {
+  position: absolute;
+  top: 0.5rem;
+  left: calc(50% - 50vw);
+  width: 100vw;
+  height: 1px;
+  background: var(--text);
+  transform-origin: left;
+  transition: transform 1.6s var(--ease-out);
+}
+
+.js .net:not(.is-in) .net__wire {
+  transform: scaleX(0);
+}
+
+.net__pkt {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--red);
+  opacity: 0;
+}
+
+.net.is-in .net__pkt {
+  animation: wire-run 5.5s linear 1.6s infinite;
+}
+
+@keyframes wire-run {
+  0% {
+    left: 0;
+    opacity: 1;
+  }
+
+  100% {
+    left: 100%;
+    opacity: 1;
+  }
+}
+
+/* Hung on the wire, which sits above the item by the grid's top padding. */
+.net__node {
+  position: absolute;
+  top: calc(0.5rem - 3.25rem - 8px);
+  left: 0;
+  width: 17px;
+  height: 17px;
+  border: 1.5px solid var(--text);
+  background: var(--bg);
+  transition: background-color 0.4s var(--ease);
+}
+
+.net__item {
+  position: relative;
+}
+
+.net__item.is-in .net__node {
+  background: var(--red);
+  border-color: var(--red);
+  transition-delay: calc(var(--i, 0) * 220ms + 700ms);
+}
+
+.net__title {
+  font-family: var(--f-display);
+  font-weight: 600;
+  font-size: clamp(1.6rem, 2.4vw, 2.3rem);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  margin: 0 0 0.9rem;
+}
+
+.net__body,
+.app__body,
+.ctl__body,
+.tri__body {
+  color: var(--muted);
+  font-size: clamp(1.02rem, 1.2vw, 1.15rem);
+  line-height: 1.5;
+}
+
+.net__body p,
+.app__body p,
+.ctl__body p,
+.tri__body p {
+  margin: 0;
+  max-width: 34ch;
+}
+
+/* -------------------------------------------------------------- security -- */
+
+/* A checklist of controls that arm as they scroll past, beside a heading
+ * that holds still while they do. */
+.sec {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  column-gap: clamp(2rem, 6vw, 7rem);
+  align-items: start;
+}
+
+.sec__head {
+  position: sticky;
+  top: calc(var(--nav-h) + 2.5rem);
+}
+
+.sec__head .band__title {
+  margin-bottom: 0;
+}
+
+.sec__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ctl {
+  position: relative;
+  display: grid;
+  grid-template-columns: 2.25rem minmax(0, 1fr);
+  column-gap: clamp(1.25rem, 2.5vw, 2.25rem);
+  padding-block: clamp(1.75rem, 3vw, 2.6rem);
+  border-top: 1px solid var(--rule);
+}
+
+.ctl:last-child {
+  border-bottom: 1px solid var(--rule);
+}
+
+/* The red rule that sweeps across a control's top edge as it arms. */
+.ctl::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 100%;
+  height: 1px;
+  background: var(--red);
+  transform-origin: left;
+  transform: scaleX(0);
+}
+
+.js .ctl.is-in::before {
+  animation: sweep 1.3s var(--ease-out) calc(var(--i, 0) * 140ms + 0.2s) both;
+}
+
+@keyframes sweep {
+  0% {
+    transform: scaleX(0);
+    opacity: 1;
+  }
+
+  60% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+.ctl__box {
+  grid-row: span 2;
+  width: 2.25rem;
+  height: 2.25rem;
+  margin-top: 0.2rem;
+}
+
+.ctl__box rect {
+  fill: var(--red-wash);
+  stroke: var(--red);
+  stroke-width: 1.5;
+}
+
+.ctl__box path {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 2.4;
   stroke-linecap: round;
   stroke-linejoin: round;
+  stroke-dasharray: 22;
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.55s var(--ease-out)
+    calc(var(--i, 0) * 140ms + 0.55s);
 }
 
-/* The encryption card is a menu rather than an argument: three tiers a buyer
- * picks from, so it is set as a keyed list instead of the prose the other
- * cards carry. */
-.tiers {
-  list-style: none;
-  /* `.feat__card p` zeroes paragraph margins, so the lede above this list has
-   * nothing holding it off the first tier label. */
-  margin: 1.25rem 0 0;
-  padding: 0;
+.js .ctl:not(.is-in) .ctl__box path {
+  stroke-dashoffset: 22;
 }
 
-.tiers li {
-  border-top: 1px solid var(--rule-soft);
-  padding: 0.85rem 0 0;
-  margin-top: 0.85rem;
-  /* Match the card's own paragraph register — these are body copy, not list
-   * items in a different voice. */
-  color: var(--muted);
-  font-size: 0.94rem;
-}
-
-.tiers li:first-child {
-  border-top: 0;
-  padding-top: 0;
-  margin-top: 0;
-}
-
-.tiers__k {
-  display: block;
-  font-family: var(--f-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--red-text);
-  margin-bottom: 0.3rem;
-}
-
-.feat__title {
+.ctl__title {
   font-family: var(--f-display);
-  font-size: 1.28rem;
   font-weight: 600;
-  letter-spacing: -0.018em;
-  margin: 0 0 0.6rem;
+  font-size: clamp(1.5rem, 2.5vw, 2.4rem);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  margin: 0 0 0.55rem;
 }
 
-.feat__card p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.94rem;
-}
-
-/* A card that carries a caveat as well as a claim (the encryption note, the
- * no_std detail) runs to two paragraphs; the rule above zeroes every margin,
- * so without this they set solid. */
-.feat__card p + p {
-  margin-top: 0.85rem;
-}
-
-/* ------------------------------------------------------------------ try -- */
-
-/* The one thing a visitor can do in a minute, so the sandbox card leads and
- * is wider; the lab sits beside it as the measured counterpart. Each card ends
- * on its link, pushed to the bottom so the two buttons line up whatever the
- * copy's length. */
-.try {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 1.25rem;
-  margin-top: 3.25rem;
-}
-
-.try__card {
+.note {
+  grid-column: 1 / -1;
   display: flex;
-  flex-direction: column;
+  gap: 1.1rem;
   align-items: flex-start;
-  gap: 0.6rem;
-  background: var(--paper-2);
+  margin-top: clamp(3.5rem, 7vw, 6rem);
+  padding: 1.4rem 1.6rem;
   border: 1px solid var(--rule);
-  border-radius: var(--r-lg);
-  padding: clamp(1.5rem, 2.5vw, 2.1rem);
-}
-
-.try__card--lead {
-  border-color: var(--ink);
-}
-
-.try__k {
-  margin: 0;
-  font-family: var(--f-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--red-text);
-}
-
-.try__title {
-  font-family: var(--f-display);
-  font-size: 1.28rem;
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.018em;
-  margin: 0;
-}
-
-.try__card p:not(.try__k) {
-  margin: 0 0 0.9rem;
+  border-left: 3px solid var(--red);
+  background: var(--night-2);
   color: var(--muted);
-  font-size: 0.94rem;
+  font-size: 1rem;
+  line-height: 1.55;
 }
 
-.try__card .btn {
-  margin-top: auto;
+.note p {
+  margin: 0;
+  max-width: 80ch;
 }
 
-/* ------------------------------------------------------------ ink section -- */
-
-.section--ink {
-  background: var(--ink-2);
-  color: #eceae5;
-  border-top: 0;
-
-  /* Re-point the shared tokens instead of overriding every descendant rule —
-   * the same trick the dashboard uses for its themes. */
-  --text: #f2f0eb;
-  --muted: #a6a29a;
-  --faint: #96918a;
-  --rule: #2b2e35;
-  --rule-soft: #23262c;
-  --paper-2: #1c1f25;
-  --paper-3: #262a31;
-  --red: var(--red-ink);
-  /* --red-ink is 4.3:1 on this section's cards and 3.7:1 on their hover, so
-   * red copy here goes lighter instead: 5.7:1 and 4.9:1. */
-  --red-text: #f26e64;
+.note__icon {
+  flex: none;
+  width: 1.4rem;
+  height: 1.4rem;
+  margin-top: 0.05rem;
+  fill: none;
+  stroke: var(--red);
+  stroke-width: 1.6;
+  stroke-linecap: round;
 }
 
-.section--ink .eyebrow::after {
-  background: var(--red-ink);
+/* ---------------------------------------------------------- applications -- */
+
+/* Full-width rows with very large titles: the places the network goes,
+ * read down the page like a list of sites. */
+.apps {
+  border-bottom: 1px solid var(--text);
 }
 
-/* --------------------------------------------------------- deploy cards -- */
-
-.deploy {
+.app {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 1rem;
-  margin-top: 3rem;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 4fr);
+  gap: 1rem 3rem;
+  align-items: end;
+  padding-block: clamp(1.75rem, 3.5vw, 3rem);
+  border-top: 1px solid var(--text);
 }
 
-.deploy__card {
-  border: 1px solid var(--rule);
-  border-radius: var(--r-lg);
-  background: var(--paper-2);
-  padding: 1.5rem 1.35rem 1.4rem;
-  display: flex;
-  flex-direction: column;
-  transition:
-    border-color 0.2s var(--ease),
-    background-color 0.2s var(--ease);
+.app::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  height: 3px;
+  width: 100%;
+  background: var(--red);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.5s var(--ease-out);
 }
 
-.deploy__card:hover {
-  border-color: #3c414b;
-  background: var(--paper-3);
+.app:hover::after {
+  transform: scaleX(1);
 }
 
-.deploy__n {
-  font-family: var(--f-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.14em;
-  color: var(--red-text);
-  margin: 0 0 0.9rem;
-}
-
-.deploy__title {
+.app__title {
   font-family: var(--f-display);
-  font-size: 1.15rem;
   font-weight: 600;
-  letter-spacing: -0.015em;
-  margin: 0 0 0.6rem;
-}
-
-.deploy__card p {
-  font-size: 0.89rem;
-  color: var(--muted);
+  font-size: clamp(2.1rem, 5.4vw, 5.75rem);
+  line-height: 0.95;
+  letter-spacing: -0.04em;
   margin: 0;
 }
 
-.deploy__card .deploy__note {
-  margin-top: 0.6rem;
+.app__body p {
+  margin-left: auto;
 }
 
-.deploy__meta {
-  margin-top: auto !important;
-  padding-top: 1.1rem;
-  font-family: var(--f-mono);
-  font-size: 0.68rem !important;
-  letter-spacing: 0.06em;
-  color: var(--faint) !important;
+/* ------------------------------------------------------------------- try -- */
+
+/* The one red band: the page's call to action, set in the mark's red edge to
+ * edge. White on it is 4.8:1, so all of its text is white or the night ink. */
+.band--red {
+  --bg: var(--red);
+  --text: #fff;
+  --muted: #fff;
+  --red-text: #fff;
 }
 
-/* The evidence line closing the deployment section. Sits below the cards, so
- * it needs the gap the cards' own grid does not provide. */
-/* The evidence line. It sat at the page's faintest tier, which styled the one
- * hard credibility claim on the page as though it were a disclaimer. Lift it to
- * body copy: this is a statement of fact, not fine print. */
-.proven {
-  color: var(--muted);
-  font-size: 0.92rem;
+.band--red .kicker::before {
+  background: var(--night);
 }
 
-/* ------------------------------------------------------------- use cases -- */
+.band--red .band__title {
+  max-width: 18ch;
+  margin-bottom: clamp(1.5rem, 3vw, 2.5rem);
+}
 
-.uses {
+.try__text {
+  max-width: 34ch;
+  margin: 0 0 2.25rem;
+  font-size: clamp(1.15rem, 1.6vw, 1.45rem);
+}
+
+.btn.try__btn {
+  font-size: 1.05rem;
+  padding: 1.05rem 1.6rem;
+}
+
+.tries {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: clamp(1.5rem, 3vw, 2.25rem);
-  margin-top: 3.25rem;
+  gap: clamp(1rem, 2vw, 1.5rem);
 }
 
-.use {
-  border-top: 2px solid var(--ink);
-  padding-top: 1.2rem;
-}
+.tries .tri {
+  --text: #ece8df;
+  --muted: #9aa7ad;
 
-/* The use cases are not peers: one is the segment the page leads with, and the
- * other two are secondary. The lead spans the grid and sets larger, so the
- * hierarchy is visible before any of it is read. */
-.use--lead {
-  grid-column: 1 / -1;
-}
-
-.use--lead .use__title {
-  font-size: 1.55rem;
-}
-
-.use--lead p {
-  font-size: 1.02rem;
-  max-width: 68ch;
-}
-
-.use__title {
-  font-family: var(--f-display);
-  font-size: 1.3rem;
-  font-weight: 600;
-  letter-spacing: -0.018em;
-  margin: 0 0 0.65rem;
-}
-
-.use p {
-  color: var(--muted);
-  font-size: 0.94rem;
-  margin: 0 0 1.1rem;
-}
-
-.use__pts {
-  list-style: none;
-  margin: 0;
-  padding: 0;
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
+  flex-direction: column;
+  min-height: clamp(15rem, 24vw, 21rem);
+  padding: clamp(1.75rem, 3vw, 2.75rem);
+  background: var(--night);
+  color: var(--text);
+  text-decoration: none;
+  border-radius: 4px;
+  transition:
+    opacity 0.9s var(--ease-out) var(--d, 0s),
+    transform 1s var(--ease-out) var(--d, 0s),
+    translate 0.25s var(--ease),
+    background-color 0.25s var(--ease);
 }
 
-.use__pts li {
+.tri:hover {
+  translate: 0 -4px;
+  background: #060a0c;
+}
+
+.tri__title {
+  font-family: var(--f-display);
+  font-weight: 600;
+  font-size: clamp(1.8rem, 3.2vw, 3.1rem);
+  line-height: 1;
+  letter-spacing: -0.035em;
+  margin: 0 0 1rem;
+}
+
+.tri__body {
+  margin-bottom: 2rem;
+}
+
+.tri__cta {
+  margin-top: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.7rem;
   font-family: var(--f-mono);
-  font-size: 0.7rem;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  border: 1px solid var(--rule);
-  border-radius: 999px;
-  padding: 0.28rem 0.7rem;
-  background: rgb(255 255 255 / 45%);
+  font-size: 0.85rem;
+  letter-spacing: 0.06em;
+  color: var(--red-text);
 }
 
-/* ----------------------------------------------------------------- start -- */
+.tri .tri__cta {
+  color: #f26e64;
+}
+
+.tri__cta svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: translate 0.25s var(--ease);
+}
+
+.tri:hover .tri__cta svg {
+  translate: 0.35rem 0;
+}
+
+/* ---------------------------------------------------------------- reveal -- */
+
+/* Progressive enhancement only: mesh.js puts `js` on <html> before anything
+ * is hidden, so with scripts off every element is simply there. Each element
+ * reveals once, when it first enters the viewport; `data-i` staggers the
+ * items of a list (mesh.js turns it into --i). Hover effects use the separate
+ * `translate` property so the stagger never delays them. */
+[data-reveal] {
+  --d: calc(var(--i, 0) * 120ms);
+
+  transition:
+    opacity 0.9s var(--ease-out) var(--d),
+    transform 1s var(--ease-out) var(--d);
+}
+
+.js [data-reveal]:not(.is-in) {
+  opacity: 0;
+  transform: translate3d(0, 2rem, 0);
+}
+
+/* A heading rises further and slower than an item. Opacity and transform
+ * only: a clip-path that hides the whole box would also hide it from the
+ * IntersectionObserver, which then never reveals it. */
+.js [data-reveal="rise"]:not(.is-in) {
+  transform: translate3d(0, 0.45em, 0);
+}
+
+[data-reveal="rise"] {
+  transition:
+    opacity 1.1s var(--ease-out) var(--d),
+    transform 1.3s var(--ease-out) var(--d);
+}
+
+.js [data-reveal="slide"]:not(.is-in) {
+  transform: translate3d(-4rem, 0, 0);
+}
+
+.js [data-reveal="line"]:not(.is-in) {
+  opacity: 1;
+  transform: none;
+}
+
+/* ---------------------------------------------------- lab: start / cards -- */
 
 .start {
   padding-block: var(--sec-y);
@@ -1093,83 +1260,6 @@ code {
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
   gap: clamp(2rem, 5vw, 4rem);
   align-items: start;
-}
-
-.steps {
-  list-style: none;
-  margin: 2.5rem 0 0;
-  padding: 0;
-  display: grid;
-  gap: 1.5rem;
-}
-
-/* The contribution note, set apart from the three steps above it. */
-.start__shape {
-  margin: 2.25rem 0 0;
-  padding-top: 1.5rem;
-  border-top: 1px solid var(--rule);
-  font-size: 0.94rem;
-  color: var(--muted);
-  max-width: 60ch;
-}
-
-.step {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 1.1rem;
-  align-items: start;
-}
-
-.step__n {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: 1.5px solid var(--ink);
-  display: grid;
-  place-items: center;
-  font-family: var(--f-mono);
-  font-size: 0.78rem;
-  font-weight: 500;
-  flex: none;
-}
-
-.step__title {
-  font-family: var(--f-display);
-  font-size: 1.05rem;
-  font-weight: 600;
-  margin: 0.15rem 0 0.35rem;
-}
-
-.step p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.92rem;
-}
-
-/* Each step ends in the one thing to click, so a visitor who is evaluating
- * rather than building gets from here to the sandbox, the lab or a person
- * without reading a command. Ink, not red: red is the accent, and three red
- * links in a column would outshout the primary button beside them. */
-.step__link {
-  display: inline-block;
-  margin-top: 0.5rem;
-  color: var(--text);
-  font-weight: 500;
-  font-size: 0.92rem;
-  text-decoration-color: var(--red);
-  text-decoration-thickness: 1.5px;
-  text-underline-offset: 3px;
-}
-
-/* The arrow is decoration: the second declaration gives it empty alt text,
- * so a screen reader reads the link's words and not "rightwards arrow". */
-.step__link::after {
-  content: " \2192";
-  content: " \2192" / "";
-}
-
-.step__link:hover {
-  text-decoration-color: currentColor;
 }
 
 .start__card {
@@ -1203,9 +1293,8 @@ code {
   text-align: center;
 }
 
-/* --faint clears AA on the card's --paper-2 (5.2:1) but not on the --paper-3
- * a <code> chip lays under it (4.2:1), so code in the fine print takes the
- * next tier up: 5.6:1. The lab's start card carries one (`just sim-export`). */
+/* --faint clears AA on the card's --paper-2 but not on a <code> chip's
+ * --paper-3 under it, so code in the fine print takes the next tier up. */
 .start__card-fine code {
   color: var(--muted);
 }
@@ -1219,90 +1308,80 @@ code {
 /* ---------------------------------------------------------------- footer -- */
 
 .foot {
-  background: var(--ink);
-  color: #b9b5ac;
-  padding-block: 3.25rem 2.5rem;
+  background: var(--night);
+  color: var(--muted);
+  border-top: 1px solid var(--rule);
+  padding-block: 4rem 3rem;
 }
 
 .foot__inner {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 2rem;
+  gap: 2rem 3rem;
   align-items: start;
 }
 
 /* The mono mark is `fill="currentColor"`, which does NOT resolve through an
- * `<img>` — the browser renders a referenced SVG in its own document context,
- * so it would come out black on this black footer. A mask keys off the alpha
- * channel instead and takes its colour from `background-color`, which is the
- * fix assets/logo/README.md calls for. */
+ * `<img>`, so it would come out black here. A mask keys off alpha and takes
+ * its colour from `background-color` (assets/logo/README.md). */
 .foot__mark {
   display: block;
   width: 46px;
   height: 32px;
-  margin-bottom: 0.9rem;
-  background-color: #f3f1ed;
+  margin-bottom: 1rem;
+  background-color: var(--text);
   mask: url("/wayfinder-mark-mono.svg") no-repeat center / contain;
 }
 
 .foot__tag {
+  margin: 0 0 0.4rem;
+  font-size: 0.95rem;
+  color: var(--text);
+  max-width: 34ch;
+}
+
+.foot__fine {
   margin: 0;
-  font-size: 0.88rem;
-  color: #8f8b83;
-  max-width: 30ch;
+  font-size: 0.82rem;
+  color: var(--faint);
 }
 
 .foot__links {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 1.5rem;
+  gap: 0.6rem 1.75rem;
   justify-content: flex-end;
+  max-width: 44rem;
 }
 
 .foot__links a {
-  font-size: 0.88rem;
-  color: #b9b5ac;
+  font-family: var(--f-mono);
+  font-size: 0.8rem;
+  color: var(--muted);
   text-decoration: none;
   transition: color 0.16s var(--ease);
 }
 
 .foot__links a:hover {
-  color: #f3f1ed;
+  color: var(--text);
+}
+
+/* ----------------------------------------------------------------- 404 -- */
+
+.lost {
+  min-height: calc(100svh - var(--nav-h) - 12rem);
+  display: flex;
+  align-items: center;
+  border-top: 0;
+}
+
+.lost .band__title {
+  margin-bottom: 1.5rem;
 }
 
 /* ------------------------------------------------------------ responsive -- */
 
 @media (width <= 1000px) {
-  .hero__grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .proof__grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .proof__item {
-    padding: 1.5rem 1.25rem;
-    border-bottom: 1px solid var(--rule-soft);
-  }
-
-  .proof__item:nth-child(2n) {
-    border-right: 0;
-    padding-right: 0;
-  }
-
-  .proof__item:nth-child(2n + 1) {
-    padding-left: 0;
-  }
-
-  .proof__item:nth-last-child(-n + 2) {
-    border-bottom: 0;
-  }
-
-  .deploy {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .start__inner {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1310,32 +1389,107 @@ code {
   .start__card {
     position: static;
   }
-}
 
-/* Between these two widths the cards are still side by side but much narrower,
- * which scales the diagram labels down to around 8px. Scale them back up. */
-@media (780px < width <= 1000px) {
-  .dia__t,
-  .dia__bus-t {
-    font-size: 13px;
+  .sec {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .dia__node-t {
-    font-size: 11px;
+  .sec__head {
+    position: static;
+    margin-bottom: clamp(2.5rem, 6vw, 4rem);
+  }
+
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app__body p {
+    margin-left: 0;
+  }
+}
+
+/* Below this the field cannot sit beside the headline, so the hero stacks:
+ * words first, then the diagram as its own full-width panel. */
+@media (width <= 900px) {
+  .hero {
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .hero__field {
+    position: relative;
+    inset: auto;
+    order: 2;
+    width: 100%;
+    mask-image: none;
+    margin-bottom: 2rem;
+  }
+
+  .mesh {
+    aspect-ratio: 760 / 560;
+    height: auto;
+  }
+
+  /* The diagram is drawn at a third of its desktop size here; keep its
+   * labels readable rather than scaling them down with it. */
+  .mesh-label {
+    font-size: 22px;
+  }
+
+  .hero__inner {
+    gap: 2rem;
+    padding-block: 2.5rem 1.5rem;
+  }
+
+  .net {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 0;
+    padding-left: 2.75rem;
+    gap: 2.75rem;
+  }
+
+  .net__wire {
+    top: 0;
+    bottom: 0;
+    left: 0.5rem;
+    width: 1px;
+    height: auto;
+    transform-origin: top;
+  }
+
+  .js .net:not(.is-in) .net__wire {
+    transform: scaleY(0);
+  }
+
+  .net__pkt {
+    left: -3px;
+  }
+
+  @keyframes wire-run {
+    0% {
+      top: 0;
+      opacity: 1;
+    }
+
+    100% {
+      top: 100%;
+      opacity: 1;
+    }
+  }
+
+  .net__node {
+    top: 0.45rem;
+    left: calc(-2.75rem + 0.5rem - 8px);
+  }
+
+  .tries {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (width <= 780px) {
   .nav__links {
     display: none;
-  }
-
-  .cols--2,
-  .cols--3,
-  .feat,
-  .try,
-  .uses {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .foot__inner {
@@ -1352,37 +1506,31 @@ code {
     font-size: 16px;
   }
 
-  /* The eyebrow is a flex row of label + rule. Once the label wraps to two
-   * lines the rule lands alone at the end of the second, which reads as a
-   * stray mark rather than an ornament. Drop it at this width. */
   .eyebrow::after {
     display: none;
-  }
-
-  .proof__grid,
-  .deploy {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .proof__item {
-    border-right: 0;
-    padding-inline: 0;
-  }
-
-  /* Stacked in one column, there is nothing beside a heading to line up with,
-   * so drop the reserved second line. */
-  .proof__k {
-    min-height: 0;
   }
 
   .hero__actions .btn {
     flex: 1 1 100%;
   }
+
+  .ctl {
+    grid-template-columns: 1.75rem minmax(0, 1fr);
+  }
+
+  .ctl__box {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+
+  .note {
+    padding: 1.1rem 1.15rem;
+  }
 }
 
-/* The mesh animation is the page's one moving part that could plausibly
- * bother someone; mesh.js also checks this and renders a static converged
- * graph instead of driving the packet. */
+/* Every animation here has a still form. mesh.js checks this too, drawing
+ * the converged graph instead of driving the packet, and marks every
+ * reveal-on-scroll element as already shown. */
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -1394,5 +1542,14 @@ code {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
+  }
+
+  .net__pkt {
+    display: none;
+  }
+
+  .hero__cap-dot {
+    animation: none;
   }
 }

@@ -1,0 +1,217 @@
+<!doctype html>
+<!--
+  The landing page's markup. Every visible word comes from www/content.md
+  through a placeholder; scripts/render-site.py joins the two at build
+  time (its docstring is the syntax). The only literal text here is UI chrome:
+  the brand name, footer link labels and aria labels. There is no top bar on
+  purpose: the lab and sandbox are linked from the footer.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{ meta.title | attr }}</title>
+    <meta name="description" content="{{ meta.description | attr }}" />
+    <link rel="canonical" href="https://wayfndr.dev/" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Wayfinder" />
+    <meta property="og:url" content="https://wayfndr.dev/" />
+    <meta property="og:title" content="{{ meta.title | attr }}" />
+    <meta property="og:description" content="{{ meta.description | attr }}" />
+    <meta property="og:image" content="https://wayfndr.dev/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="{{ meta.title | attr }}" />
+    <meta name="twitter:description" content="{{ meta.description | attr }}" />
+    <meta name="twitter:image" content="https://wayfndr.dev/og.png" />
+    <meta name="theme-color" content="#0b1013" />
+
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="/mesh.js" defer></script>
+  </head>
+  <body class="home">
+    <main id="main">
+      <!-- =========================================================== hero -- -->
+      <section class="hero" aria-labelledby="hero-title">
+        <figure
+          class="hero__field"
+          aria-label="Animated diagram: a stream of traffic crosses a mesh hop by hop. When a link fails the frames on it are lost; once the nodes notice, the stream flows around the break. An unsigned node is refused entry."
+        >
+          <svg
+            id="mesh"
+            class="mesh"
+            viewBox="0 0 760 560"
+            preserveAspectRatio="xMidYMid meet"
+            aria-hidden="true"
+          ></svg>
+        </figure>
+
+        <div class="wrap wrap--wide hero__inner">
+          <div class="hero__copy">
+            <p class="kicker">{{ hero.eyebrow }}</p>
+            <h1 class="hero__brand" id="hero-title">
+              <span class="sr-only">Wayfinder</span>
+              <span class="hero__word" aria-hidden="true"
+                ><svg
+                  class="hero__mark"
+                  viewBox="0 0 775 530"
+                  width="155"
+                  height="106"
+                >
+                  <path
+                    fill="currentColor"
+                    d="M0 30H72L213 433 354 30H420L561 432 673 116A86 86 0 0 0 736 135L597 530H528L387 126 245 530H178Z"
+                  />
+                  <circle fill="#d43735" cx="725.5" cy="49" r="49.5" /></svg
+                >ayfinder</span
+              >
+            </h1>
+            <p class="hero__title">{{ hero.title }}</p>
+            <p class="hero__lede">{{ hero.lede }}</p>
+            <div class="hero__actions">
+              <a class="btn btn--red" href="{{ hero.primary_href | attr }}"
+                >{{ hero.primary }}</a
+              >
+              <a class="btn btn--line" href="{{ hero.secondary_href | attr }}"
+                >{{ hero.secondary }}</a
+              >
+            </div>
+          </div>
+          <p class="hero__cap">
+            <span class="hero__cap-dot" aria-hidden="true"></span>
+            {{ hero.caption }}
+          </p>
+        </div>
+      </section>
+
+      <!-- ======================================================== network -- -->
+      <section
+        class="band band--paper"
+        id="network"
+        aria-labelledby="net-title"
+      >
+        <div class="wrap wrap--wide">
+          <p class="kicker" data-reveal>{{ network.eyebrow }}</p>
+          <h2 class="band__title" id="net-title" data-reveal="rise">
+            {{ network.title }}
+          </h2>
+
+          <div class="net" data-reveal="line">
+            <span class="net__wire" aria-hidden="true"
+              ><span class="net__pkt"></span
+            ></span>
+            {{#network}}
+            <article class="net__item" data-reveal data-i="{{index}}">
+              <span class="net__node" aria-hidden="true"></span>
+              <h3 class="net__title">{{title}}</h3>
+              <div class="net__body">{{body}}</div>
+            </article>
+            {{/network}}
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================================================= security -- -->
+      <section
+        class="band band--night"
+        id="security"
+        aria-labelledby="sec-title"
+      >
+        <div class="wrap wrap--wide sec">
+          <header class="sec__head">
+            <p class="kicker" data-reveal>{{ security.eyebrow }}</p>
+            <h2 class="band__title" id="sec-title" data-reveal="rise">
+              {{ security.title }}
+            </h2>
+          </header>
+
+          <ul class="sec__list">
+            {{#security}}
+            <li class="ctl" data-reveal="arm" data-i="{{index}}">
+              <svg class="ctl__box" viewBox="0 0 32 32" aria-hidden="true">
+                <rect x="1.5" y="1.5" width="29" height="29" rx="3" />
+                <path d="M9 16.5l4.8 4.8L23.5 11" />
+              </svg>
+              <h3 class="ctl__title">{{title}}</h3>
+              <div class="ctl__body">{{body}}</div>
+            </li>
+            {{/security}}
+          </ul>
+
+          {{?security_note}}
+          <aside class="note" data-reveal>
+            <svg class="note__icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="10.25" />
+              <path d="M12 10.5v6.5M12 7v.01" />
+            </svg>
+            <p>{{ security_note.text }}</p>
+          </aside>
+          {{/security_note}}
+        </div>
+      </section>
+
+      <!-- =================================================== applications -- -->
+      <section
+        class="band band--paper"
+        id="applications"
+        aria-labelledby="app-title"
+      >
+        <div class="wrap wrap--wide">
+          <p class="kicker" data-reveal>{{ applications.eyebrow }}</p>
+          <h2 class="band__title" id="app-title" data-reveal="rise">
+            {{ applications.title }}
+          </h2>
+
+          <div class="apps">
+            {{#applications}}
+            <article class="app" data-reveal="slide" data-i="{{index}}">
+              <h3 class="app__title">{{title}}</h3>
+              <div class="app__body">{{body}}</div>
+            </article>
+            {{/applications}}
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================ try -- -->
+      <section class="band band--red" id="try" aria-labelledby="try-title">
+        <div class="wrap wrap--wide">
+          <p class="kicker" data-reveal>{{ try.eyebrow }}</p>
+          <h2 class="band__title" id="try-title" data-reveal="rise">
+            {{ try.title }}
+          </h2>
+
+          <p class="try__text" data-reveal>{{ try.text }}</p>
+          <a
+            class="btn btn--primary try__btn"
+            href="{{ try.href | attr }}"
+            data-reveal
+            >{{ try.cta }}</a
+          >
+        </div>
+      </section>
+    </main>
+
+    <!-- ========================================================= footer -- -->
+    <footer class="foot">
+      <div class="wrap wrap--wide foot__inner">
+        <div class="foot__brand">
+          <span class="foot__mark" role="img" aria-label="Wayfinder"></span>
+          <p class="foot__tag">{{ footer.tag }}</p>
+          <p class="foot__fine">{{ footer.license }}</p>
+        </div>
+        <nav class="foot__links" aria-label="Footer">
+          <a href="/sim/">Simulation lab</a>
+          <a href="/sim/sandbox/">Sandbox</a>
+          <a href="{{ footer.github | attr }}">GitHub</a>
+          <!--email_off-->
+          <a href="mailto:{{ footer.email | attr }}">{{ footer.email }}</a>
+          <!--/email_off-->
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
