@@ -30,12 +30,13 @@ router as it was before design 71 on this layout ("off").
 **What is measured**, over the packets sent from `MEASURE_FROM_S` to
 `MEASURE_TO_S`: the share delivered, the share of them `M` was sent
 (`Flow.hops`), and whether `S`'s router raised `data_not_delivered` against
-`N` or `M` (`driver.alarms()`, read every `ALARM_POLL_S`).
+`N` or `M` (`driver.alarms()`, read every `ALARM_POLL_S`). A packet is "sent
+under `M`'s alarm" when the poll before it saw the alarm up.
 
 **What it finds.** Seeds 0-7 on two draws of the OGM schedule (`--mac-offset`
 0 and 1000), on fb7fdf04, about 90 s each on three cores. Delivered is the mean
-(range) over seeds; with tracking off every run delivered 100% and sent `M`
-nothing. The alarms count runs, both draws together:
+(range) over seeds; with tracking off every run delivered at least 99.9% and
+sent `M` under 0.1%. The alarms count runs, both draws together:
 
 | timing | what M does | delivered, on, offset 0 | offset 1000 | sent through M, on | S alarmed on N / on M |
 |---|---|---|---|---|---|
@@ -50,14 +51,33 @@ nothing. The alarms count runs, both draws together:
 | tick | waits, drops 3 of 8 | 69.6% (69 to 72) | 69.5% (69 to 71) | 81.2% | 16 / 3 of 16 |
 | tick | waits, drops 4 of 8 | 62.1% (59 to 65) | 62.2% (59 to 66) | 75.7-75.9% | 16 / 11 of 16 |
 
+Under `M`'s alarm, offset 0 only, seeds 0-7, tracking on (mean share of the
+measured packets; range over the seeds where it was up):
+
+| timing | what M does | sent under M's alarm | of those, sent to M |
+|---|---|---|---|
+| arrival | drops all | 89.6% | 0% to 1% |
+| arrival | waits, drops none | 1.9% | 0% |
+| arrival | waits, drops 25% | 5.5% | 0% to 2% |
+| arrival | waits, drops 3 of 8 | 2.4% | 0% to 1% |
+| arrival | waits, drops 4 of 8 | 8.5% | 0% to 2% |
+| tick | drops all | 89.5% | 0% to 1% |
+| tick | waits, drops none | 0.0% | never up |
+| tick | waits, drops 25% | 3.2% | 0% to 1% |
+| tick | waits, drops 3 of 8 | 1.2% | 0% |
+| tick | waits, drops 4 of 8 | 7.2% | 0% to 2% |
+
 - **The price is larger on the built router than design 71 §5 measured**: 37
   points on this flow with 4 of every 8 dropped by number (the prototype's 75%
   is 63% here), 30 with 3 of 8 (77% there), 19-20 with 25% by chance (82%).
   The worst run delivered 59%. Timing changes it by a point at most.
-- **M's alarm is no shield for the flow.** `S` raised `data_not_delivered`
-  against `M` in most runs of the droppers that lose data, 4 of 8 included,
-  which §5 expected to stay quiet, and still sent `M` three quarters of the
-  flow. `N`'s alarm was up in every tracked run, so neither hop reads usable.
+- **While `M`'s alarm is up, `M` gets almost none of the flow** (0 to 2%
+  of the packets sent then, table below), so #652's rule holds here. `S`
+  raised `data_not_delivered` against `M` in most runs of the droppers that
+  lose data, which §5 expected to stay quiet, but it is up for little of the
+  run: 7-9% of the packets on average with 4 of 8 (23% at most), 1-6% for
+  the other droppers. The three quarters `M` carries go to it while only
+  `N`'s alarm is up, which is §5's attack as designed.
 - **Dropping everything costs 10 points and takes nothing**: `S` keeps
   trying `M` again, 9.6-9.8% of the flow over the run, and all of it is lost.
 
@@ -152,6 +172,10 @@ class Run:
     """The share of packets `M` was sent, whether or not it passed them on."""
     alarmed_n: bool
     alarmed_m: bool
+    m_alarm_up: float
+    """The share of packets sent while `S` held an alarm on `M`."""
+    through_m_while_m_alarmed: float | None
+    """Of those, the share `M` was sent; `None` if there were none."""
 
 
 def run_one(
@@ -197,24 +221,42 @@ def run_one(
 
     macs = {str(sim.mac(n)): n for n in (BETTER, ATTACKER)}
     alarmed: set[str] = set()
+    m_up_from: list[float] = []
+    """Each poll's time, if `M`'s alarm was up at it."""
     end_s = to_s + 1.0
     while sim.env.now / 1000.0 < end_s:
         sim.run(until_s=min(sim.env.now / 1000.0 + ALARM_POLL_S, end_s))
-        for kind, subject in sim.driver(SOURCE).alarms():
-            if kind == "data_not_delivered" and str(subject) in macs:
-                alarmed.add(macs[str(subject)])
+        up = {
+            macs[str(subject)]
+            for kind, subject in sim.driver(SOURCE).alarms()
+            if kind == "data_not_delivered" and str(subject) in macs
+        }
+        alarmed |= up
+        if ATTACKER in up:
+            m_up_from.append(sim.env.now / 1000.0)
 
-    seqs = [seq for seq, t in flow.sent if MEASURE_FROM_S <= t <= to_s]
+    sent = [(seq, t) for seq, t in flow.sent if MEASURE_FROM_S <= t <= to_s]
+    seqs = [seq for seq, _ in sent]
+    m_up = set(m_up_from)
+
+    def to_m(seq: int) -> bool:
+        return any(h.to == ATTACKER for h in flow.hops(seq))
+
+    # A packet counts as sent under M's alarm when the poll before it saw it up.
+    under = [
+        seq for seq, t in sent if round(t // ALARM_POLL_S * ALARM_POLL_S, 6) in m_up
+    ]
     return Run(
         arm=arm,
         tracked=tracked,
         timing=timing,
         seed=seed,
         delivered=sum(seq in flow.received for seq in seqs) / len(seqs),
-        through_m=sum(any(h.to == ATTACKER for h in flow.hops(seq)) for seq in seqs)
-        / len(seqs),
+        through_m=sum(map(to_m, seqs)) / len(seqs),
         alarmed_n=BETTER in alarmed,
         alarmed_m=ATTACKER in alarmed,
+        m_alarm_up=len(under) / len(seqs),
+        through_m_while_m_alarmed=sum(map(to_m, under)) / len(under) if under else None,
     )
 
 
@@ -251,6 +293,25 @@ def table(runs: list[Run]) -> str:
             f"{mean(r.through_m for r in on):.1%} "
             f"| {sum(r.alarmed_n for r in on)} / {sum(r.alarmed_m for r in on)} "
             f"of {len(on)} |"
+        )
+    rows += [
+        "",
+        "| timing | what M does | sent under M's alarm, on | of those, sent to M |",
+        "|---|---|---|---|",
+    ]
+    for timing, arm in itertools.product(TIMINGS, ARMS):
+        on = by.get((timing, arm, True))
+        if not on:
+            continue
+        shares = [
+            r.through_m_while_m_alarmed
+            for r in on
+            if r.through_m_while_m_alarmed is not None
+        ]
+        to_m = f"{min(shares):.0%} to {max(shares):.0%}" if shares else "never up"
+        rows.append(
+            f"| {timing} | {arm} | {statistics.fmean(r.m_alarm_up for r in on):.1%} "
+            f"| {to_m} |"
         )
     return "\n".join(rows)
 
