@@ -411,12 +411,29 @@ impl<
     /// be resolved). Either way the signature is checked the same way, over
     /// the *whole* cert bytes (wire or cached) — the fingerprint only selects
     /// which cert to check against, it is never itself a trust boundary.
-    pub fn verify_ogm_from(&mut self, _sender: Mac, payload: &[u8]) -> OgmVerdict {
-        self.verify_ogm(payload)
+    ///
+    /// Does not know who put the OGM on the air, so it caches as a neighbour
+    /// may; the router calls [`verify_ogm_from`](Self::verify_ogm_from).
+    pub fn verify_ogm(&mut self, payload: &[u8]) -> OgmVerdict {
+        self.verify_ogm_heard(payload, None)
     }
 
-    #[allow(missing_docs)]
-    pub fn verify_ogm(&mut self, payload: &[u8]) -> OgmVerdict {
+    /// [`verify_ogm`](Self::verify_ogm) for an OGM that `sender` put on the
+    /// air. Unless `sender` is its originator it came through a relay, and the
+    /// originator's key may then take only a slot no neighbour heard from
+    /// itself is keeping (wf-0mj5): in a mesh larger than the cache, distant
+    /// originators would otherwise push out a neighbour's key before it could
+    /// be challenged, and with it every route through that neighbour.
+    ///
+    /// `sender` is the frame's unauthenticated link source, so anyone on the
+    /// link can claim to be an originator by replaying its OGM. That buys no
+    /// more than displacing slots nobody holds, which any replayed OGM already
+    /// could.
+    pub fn verify_ogm_from(&mut self, sender: Mac, payload: &[u8]) -> OgmVerdict {
+        self.verify_ogm_heard(payload, Some(sender))
+    }
+
+    fn verify_ogm_heard(&mut self, payload: &[u8], sender: Option<Mac>) -> OgmVerdict {
         if payload.len() < OGM_HDR {
             tracing::trace!("auth: dropping OGM shorter than its header");
             return OgmVerdict::Rejected;
@@ -618,14 +635,22 @@ impl<
         // 46 bits, negligible by accident and days of GPU time on purpose, but
         // the layering is cheap and the failure it prevents is a live member's
         // data plane going dark.
-        let _ = self.cache_neighbor(NeighborKeys {
+        let relayed = sender.is_some_and(|s| s.0 != orig);
+        let direct_until = if sender.is_some() && !relayed {
+            self.now_secs().saturating_add(self.key_hold)
+        } else {
+            0
+        };
+        let keys = NeighborKeys {
             cert: verified,
             pairwise_key,
             raw_cert: *cert,
             last_ogm: Some((seqno, revocation_hash, signature)),
             held_until: 0,
             cert_heard: 0,
-        });
+            direct_until,
+        };
+        let _ = self.admit_neighbor(keys, relayed);
 
         // Fold in any revocation records this OGM carries — each independently
         // signed by the mesh root — so an emergency purge floods alongside

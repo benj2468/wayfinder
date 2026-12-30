@@ -776,7 +776,20 @@ impl<
     ///   boundary. It can no longer obtain one, so what remains is the ordering
     ///   between two genuine colliding members — and the alarm is what makes
     ///   the collision visible either way.
-    pub(super) fn cache_neighbor(&mut self, mut keys: NeighborKeys) -> Cached {
+    ///
+    /// On a full cache the newcomer displaces the first-cached entry nobody
+    /// holds, preferring one not kept by its neighbour having been heard
+    /// directly (`direct_until`); see [`admit_neighbor`](Self::admit_neighbor)
+    /// for an originator heard through a relay.
+    pub(super) fn cache_neighbor(&mut self, keys: NeighborKeys) -> Cached {
+        self.admit_neighbor(keys, false)
+    }
+
+    /// [`cache_neighbor`](Self::cache_neighbor), for keys whose OGM came
+    /// through a relay when `relayed`: they may displace only an entry nobody
+    /// holds and no neighbour heard directly is keeping, and are refused
+    /// otherwise.
+    pub(super) fn admit_neighbor(&mut self, mut keys: NeighborKeys, relayed: bool) -> Cached {
         if self.identity_conflict(keys.cert.mac, &keys.cert.ed_pubkey) {
             Self::report_identity_conflict(keys.cert.mac, &keys.cert.ed_pubkey);
             return Cached::RefusedLiveIdentity;
@@ -805,11 +818,31 @@ impl<
                     return Cached::RefusedOlder;
                 }
                 keys.held_until = slot.held_until;
+                keys.direct_until = keys.direct_until.max(slot.direct_until);
             }
             *slot = keys;
         } else if self.neighbors.push(keys).is_err() {
-            let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now) else {
-                crate::load::report_full_table(Severity::Warning, "neighbor_keys");
+            let unheld = |n: &NeighborKeys| n.held_until <= now;
+            let victim = self
+                .neighbors
+                .iter()
+                .position(|n| unheld(n) && n.direct_until <= now)
+                .or_else(|| {
+                    if relayed {
+                        None
+                    } else {
+                        self.neighbors.iter().position(unheld)
+                    }
+                });
+            let Some(oldest) = victim else {
+                // A relayed originator refused is routine in a mesh larger than
+                // the cache, not a sign that every key is in use.
+                let severity = if relayed && self.neighbors.iter().any(unheld) {
+                    Severity::Info
+                } else {
+                    Severity::Warning
+                };
+                crate::load::report_full_table(severity, "neighbor_keys");
                 return Cached::RefusedFull;
             };
             // Not `remove`, whose return value is a 352-byte entry on the

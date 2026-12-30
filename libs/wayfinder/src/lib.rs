@@ -2321,7 +2321,7 @@ impl<
         // been copied into two tickets and a merge request as though
         // it still were.
         if packet_type == Some(BatmanPacketType::Ogm) {
-            let verdict = auth.verify_ogm(&frame.payload);
+            let verdict = auth.verify_ogm_from(frame.src, &frame.payload);
             if verdict == auth::OgmVerdict::Verified {
                 let i_max = i_max_ms(self.batman.ogm_timers.get(iface_idx));
                 let i_max = core::time::Duration::from_millis(i_max.into());
