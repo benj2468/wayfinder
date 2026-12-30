@@ -1791,6 +1791,75 @@ fn a_link_that_accepts_no_data_advertises_no_route_through_it() {
     assert_eq!(harness.get_machine("station").local_deliveries().len(), 1);
 }
 
+/// The same holds for `front` itself, by link symmetry (design 30): `front`
+/// re-floods and echoes nothing on the link, so `origin` never learns there that
+/// `front` hears it, and takes `relay`. `front` still sends to `origin` over
+/// the link where it hears `origin`'s OGMs there. What `origin` sees of it: one
+/// neighbour heard but not verified, no echo ratio, and no alarm.
+#[test]
+fn a_link_that_accepts_no_data_is_routed_around_to_its_node_and_still_sends() {
+    setup();
+    for (features, back_direct) in [
+        (
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+            true,
+        ),
+        // An `OgmEcho` answers instead of a re-flood here, and must not
+        // verify the link either. `front` learns no route over it.
+        (
+            LinkFeatures {
+                rx_data: false,
+                rx_ogm: false,
+                ..Default::default()
+            },
+            false,
+        ),
+    ] {
+        let mut harness = a_partial_link_beside_a_relay(features);
+        harness.advance_trickle(Duration::from_secs(60));
+
+        let origin = harness.get_machine("origin").ident;
+        let front = harness.get_machine("front").ident;
+        let relay = harness.get_machine("relay").ident;
+        assert_eq!(
+            best_hop(&harness, "origin", "front"),
+            Some(relay),
+            "{features:?}"
+        );
+        assert_eq!(
+            best_hop(&harness, "front", "origin"),
+            Some(if back_direct { origin } else { relay }),
+            "{features:?}"
+        );
+        let at_origin = harness.get_machine("origin").router();
+        assert_eq!(at_origin.unverified_neighbor_count(), 1, "{features:?}");
+        assert_eq!(at_origin.echo_ratio(front), None, "{features:?}");
+        let alarms = harness.get_machine("origin").alarms();
+        assert!(alarms.is_empty(), "{features:?}: {alarms:?}");
+
+        harness
+            .get_machine_mut("origin")
+            .send_local(front, b"to the front");
+        harness
+            .get_machine_mut("front")
+            .send_local(origin, b"to the origin");
+        harness.settle();
+        assert_eq!(
+            harness.get_machine("front").local_deliveries().len(),
+            1,
+            "{features:?}"
+        );
+        assert_eq!(
+            harness.get_machine("origin").local_deliveries().len(),
+            1,
+            "{features:?}"
+        );
+    }
+}
+
 /// Turning `tx_data` off on a running node moves its traffic at once, in the
 /// report too, and turning it back on brings the direct route back.
 #[test]

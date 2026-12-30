@@ -8346,10 +8346,11 @@ mod link_features_tests {
         assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
     }
 
-    /// A re-flood offers a route through this node, so a link that takes no
-    /// data in does not carry one; the echo, which offers nothing, still goes.
+    /// A re-flood offers a route through this node, and an echo verifies the
+    /// link for one (design 30), so a link that takes no data in carries
+    /// neither.
     #[test]
-    fn rx_data_off_withholds_refloods_but_not_echoes() {
+    fn rx_data_off_withholds_refloods_and_echoes() {
         let mut r = CentralRouter::new(mac(1));
         r.set_link_features(
             0,
@@ -8359,8 +8360,9 @@ mod link_features_tests {
             },
         );
         assert!(!r.link_may_tx(0, Some(BatmanPacketType::Ogm)));
-        assert!(r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
+        assert!(!r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
         assert!(r.link_may_tx(1, Some(BatmanPacketType::Ogm)));
+        assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
     }
 
     /// Egress goes to an interface the neighbor has shown it hears, however
