@@ -100,23 +100,30 @@ def _networks(i_max_s: float) -> list[ChannelRun]:
     ]
 
 
-def test_capacity_is_the_count_a_share_of_the_networks_still_delivers_at():
+def test_capacity_is_the_count_half_the_networks_still_deliver_at():
     runs = _networks(1800.0)
     assert capacity(runs, 1800.0) == 14
-    assert capacity(runs, 1800.0, share=0.75) == 8
-    assert capacity(runs, 1800.0, share=1.0) == 4
     assert capacity([_point(4, 60.0, 0.9)], 60.0) is None
 
 
-def test_the_page_quotes_capacity_for_half_and_three_in_four_networks():
-    """Delivery falls so slowly near the target that one more seed moved the
-    capacity from 10 sensors to 20: one count alone claims too much."""
+def test_the_page_says_how_many_networks_deliver_at_the_capacity():
+    """The count alone claims too much: at 30-minute adverts a third of the
+    networks miss the target there."""
     from wayfinder_sim.showcase import showcase_dict
 
     data = showcase_dict(showcase(_networks(60.0) + _networks(1800.0)))
     slow = data["headlines"][1]
     assert slow["value"] == "14"
-    assert "half of 4 random networks" in slow["detail"]
-    assert "three in four at 8" in slow["detail"]
+    assert slow["detail"].startswith("2 of 4 random networks deliver")
     # One point per count, not one per network.
     assert data["charts"][0]["series"][0]["x"] == [4, 8, 14, 20]
+
+
+def test_the_page_says_so_when_even_the_smallest_count_fails():
+    from wayfinder_sim.showcase import showcase_dict
+
+    failing = [_point(4, 60.0, d) for d in (0.97, 0.9, 0.9)]
+    fast = showcase_dict(showcase(failing + _networks(1800.0)[:3]))["headlines"][0]
+    assert fast["value"] == "<4"
+    assert fast["detail"].startswith("1 of 3 random networks deliver")
+    assert fast["detail"].endswith("at 4")
