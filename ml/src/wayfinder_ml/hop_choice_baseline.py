@@ -16,7 +16,7 @@ not the traffic it would then attract. `hop_choice` holds the numpy-only half.
 The fourth table re-ranks the same rows under each `path_metric` metric
 (wf-13uq): which change to the router's path metric stops it bypassing a
 direct link. It also ranks them by the router's own TQs, with an echo ratio that
-is perfect or as old as the router's (`path_metric.own_tq_picks`). The sixth splits every one of the router's misses by kind and
+is perfect, counted, old, or both (`path_metric.own_tq_picks`). The sixth splits every one of the router's misses by kind and
 by how long ago its pick last fit (`hop_choice.misses`, wf-4n88): which part
 of the router's loss is lag behind a moving field and which is standing.
 
@@ -213,6 +213,8 @@ def report(
             *path_metric.METRICS,
             path_metric.OWN_TQ,
             path_metric.OWN_TQ_NOW,
+            path_metric.OWN_TQ_COUNTED,
+            path_metric.OWN_TQ_AGED,
             path_metric.OWN_TQ_WINDOW,
         )
     }

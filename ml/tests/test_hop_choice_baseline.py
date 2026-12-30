@@ -67,10 +67,13 @@ def test_report_prints_one_line_per_policy_and_horizon() -> None:
     # The same rows ranked under each path metric (wf-13uq).
     for name in path_metric.METRICS:
         assert f"| {name} |" in text
-    # And under the router's own TQs, with an echo ratio that is new or old.
+    # And under the router's own TQs, with an echo ratio that is new or old,
+    # counted or not.
     for name in (
         path_metric.OWN_TQ,
         path_metric.OWN_TQ_NOW,
+        path_metric.OWN_TQ_COUNTED,
+        path_metric.OWN_TQ_AGED,
         path_metric.OWN_TQ_WINDOW,
     ):
         assert f"| {name} |" in text

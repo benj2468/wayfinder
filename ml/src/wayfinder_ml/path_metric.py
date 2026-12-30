@@ -213,9 +213,18 @@ OWN_TQ_NOW = "router's TQ, echo now"
 """The router's TQs, each scaled by the root of its link's round trip that
 second: a perfect, instant echo ratio."""
 
+OWN_TQ_COUNTED = "router's TQ, 16 echoes now"
+"""`OWN_TQ_NOW` with the noise of counting and no age: the share of `ECHOES`
+draws that came back, all at that second's round trip."""
+
+OWN_TQ_AGED = "router's TQ, 24 s mean"
+"""`OWN_TQ_NOW` with age and no counting: the round trip averaged over the last
+`ECHO_WINDOW_S`."""
+
 OWN_TQ_WINDOW = "router's TQ, echo window"
-"""The router's TQs, each scaled as the router does it: by the root of the
-share of `ECHOES` draws that came back over the last `ECHO_WINDOW_S`."""
+"""Both: the share of `ECHOES` draws that came back over the last
+`ECHO_WINDOW_S`. It has the length and the count of the router's own window, but
+it is not the router's window: see `own_tq_picks`."""
 
 ECHOES = 16
 """How many of its own OGMs the router counts echoes of
@@ -232,14 +241,19 @@ def own_tq_picks(
     rng: np.random.Generator,
 ) -> dict[str, np.ndarray]:
     """The candidate each row's own TQs rank first, as `metric_picks` returns
-    it, under `OWN_TQ`, `OWN_TQ_NOW` and `OWN_TQ_WINDOW`. Only the echo ratio
-    differs between them, so the last two apart are what its age and its
-    counting cost.
+    it, under `OWN_TQ`, `OWN_TQ_NOW`, `OWN_TQ_COUNTED`, `OWN_TQ_AGED` and
+    `OWN_TQ_WINDOW`. Only the echo ratio differs between them, so the last four
+    tell what its age costs from what its counting costs.
 
     `rng` draws the counted echoes afresh each second. The router's window
     keeps 15 of its 16 from one emission to the next, so this gives the right
-    average over rows and not the right sequence for one link."""
+    average over rows and not the right sequence for one link, and it cannot
+    be expected to name the router's pick row by row. The router also puts
+    late, looping and unfit paths last whatever their TQ, and settles a tie for
+    the hop in use, neither of which is here."""
     now: dict[Edge, np.ndarray] = {}
+    counted: dict[Edge, np.ndarray] = {}
+    aged: dict[Edge, np.ndarray] = {}
     window: dict[Edge, np.ndarray] = {}
     for (a, b), p in delivery.items():
         trip = p * delivery[(b, a)]
@@ -248,6 +262,8 @@ def own_tq_picks(
         start = np.maximum(end - ECHO_WINDOW_S, 0)
         mean = np.clip((total[end] - total[start]) / (end - start), 0.0, 1.0)
         now[(a, b)] = np.sqrt(trip)
+        counted[(a, b)] = np.sqrt(rng.binomial(ECHOES, trip) / ECHOES)
+        aged[(a, b)] = np.sqrt(mean)
         window[(a, b)] = np.sqrt(rng.binomial(ECHOES, mean) / ECHOES)
 
     def ranked(scale: Mapping[Edge, np.ndarray]) -> np.ndarray:
@@ -262,5 +278,7 @@ def own_tq_picks(
     return {
         OWN_TQ: np.array([int(np.argmax(r.tq)) for r in rows], dtype=int),
         OWN_TQ_NOW: ranked(now),
+        OWN_TQ_COUNTED: ranked(counted),
+        OWN_TQ_AGED: ranked(aged),
         OWN_TQ_WINDOW: ranked(window),
     }
