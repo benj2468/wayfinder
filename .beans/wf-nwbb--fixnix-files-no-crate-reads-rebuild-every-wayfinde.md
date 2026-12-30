@@ -1,7 +1,7 @@
 ---
 # wf-nwbb
 title: 'fix(nix): files no crate reads rebuild every wayfinder package'
-status: todo
+status: completed
 type: bug
 priority: low
 tags:
@@ -9,7 +9,7 @@ tags:
     - area::infra
     - effort::S
 created_at: 2026-12-29T01:04:14Z
-updated_at: 2026-12-29T01:04:14Z
+updated_at: 2026-12-30T03:13:40Z
 ---
 
 The source filter in `nix/default.nix` keeps every `.toml`, `.html`, `.css` and image in the repository, wherever it is. So a commit that touches only `.gitleaks.toml`, `scripts/footprint-budget.toml` or `www/index.html` gives every Nix package a new source, and they all compile again.
@@ -19,3 +19,11 @@ Four of the 56 pushes to `main` that ran `build-nixos-tests` were such commits (
 Keep only the top-level directories and files the crates are built from. Find that list by building, not by guessing: `wayfinder-web` reads `assets/logo`, and Cargo needs the manifest of every workspace member.
 
 Measured for wf-pttm: the 300 runs of `ci.yml` from 2026-12-24 19:19 to 2026-12-29 00:42 UTC.
+
+
+
+## Summary of Changes
+
+`nix/default.nix` narrows its source to `Cargo.toml`, `Cargo.lock`, `.config`, `assets`, `bins` and `libs` before the filters by file type run. `flake.nix` builds every wayfinder package through that file, and it passes the narrowed source to `nix/firmware.nix`, whose own filter kept every `.toml` too, so the board images and the HIL archive are covered as well.
+
+The flake check `crate-sources` fails if the rest of the repository gets back in.
