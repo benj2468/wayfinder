@@ -121,6 +121,10 @@ only Ben merges.
      the hil-engineer the HIL harness and rig). The footprint-engineer writes
      no code at all: its PRs are beans (the measurements themselves are CI's
      `footprint` artifact), and it is the peer to ask when a PR moves a board's flash, RAM or stack.
+     The penetration tester writes no code either: its PRs are beans, each
+     with a proof of concept. Run the PoC yourself against the commit it names
+     and reject a bean whose PoC does not show what the bean claims. It is the
+     peer to ask when a PR claims to fix a hole it filed.
      The marketing lead owns the public site (`www/` except `www/sim/`, which
      is the ml-engineer's) and what it claims: hold its copy to
      `www/README.md`'s rules on claims, and check each new claim against
