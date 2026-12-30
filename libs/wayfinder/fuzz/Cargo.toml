@@ -40,3 +40,10 @@ path = "fuzz_targets/proof_response.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fit_relayed_ogm"
+path = "fuzz_targets/fit_relayed_ogm.rs"
+test = false
+doc = false
+bench = false

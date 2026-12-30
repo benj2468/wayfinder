@@ -224,6 +224,10 @@ mutations near a structurally valid cert/signature reach much deeper into
   `OgmAuth::answer_challenge` and `OgmAuth::verify_challenge_response`, and
   asserts that only the genuine answer proves the neighbour. No seed corpus: it
   patches a genuine response itself.
+- `fit_relayed_ogm` — fuzzes `fit_relayed_ogm`, which shortens a relayed OGM
+  for a small link, over raw bytes and over a patched genuine OGM. The result
+  must fit, keep what was signed, and be untouched when it is refused. No seed
+  corpus, as above.
 - To add another target: `cargo fuzz add <name>` from `fuzz/`, then add a
   `seeds/<name>/` directory if a valid-structured seed would meaningfully
   help (it isn't required to get started).
