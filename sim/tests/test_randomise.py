@@ -545,3 +545,8 @@ def test_a_field_can_be_built_as_a_signed_mesh():
     sim = draw_field(2).build_simulation(mesh=mesh)
     assert all(sim.keypair(n) is not None for n in sim.node_names)
     assert draw_field(2).build_simulation().keypair("n0") is None
+
+
+@pytest.mark.parametrize("timing", ["tick", "arrival"])
+def test_a_field_is_built_with_the_timing_asked_for(timing):
+    assert draw_field(0).build_simulation(timing=timing).timing == timing
