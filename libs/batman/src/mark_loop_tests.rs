@@ -243,3 +243,61 @@ fn rings() {
         }
     }
 }
+
+/// Hand `e` a copy from `via`; returns the re-flood it leaves with, if any.
+fn hear(e: &mut BatmanEngine<8>, now: Duration, via: u8, body: &[u8]) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(mac(0xff).as_bytes());
+    bytes.extend_from_slice(mac(via).as_bytes());
+    bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+    bytes.extend_from_slice(body);
+    let (frame, _) = LinkFrame::ref_from_prefix(&bytes).unwrap();
+    let mut buf = [0u8; 256];
+    let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+    e.handle_rx(now, frame, None, &mut reply, &mut ());
+    if reply.protocol != ETH_P_BATMAN {
+        return None;
+    }
+    let held = reply.payload[..body.len()].to_vec();
+    let mut out = [0u8; 256];
+    let len = e.refresh_reflood(now, &held, &mut out)?;
+    e.note_reflooded(now, &out[..len]);
+    Some(out[..len].to_vec())
+}
+
+/// 100 and 50 refuse their hops on a path of 30 hops; 30 is an old relay that
+/// follows 100 and so hides its mark from 50.
+#[test]
+#[ignore = "a trial, sets the global switches"]
+fn an_old_relay_hides_a_mark_from_a_node_that_sent_one() {
+    for variant in [0, 21, 53] {
+        crate::engine::VARIANT.store(variant, Relaxed);
+        crate::engine::OLD.store(1 << 30, Relaxed);
+        let now = Duration::from_secs(100);
+        let mut nodes = [100, 50, 30].map(|i| {
+            let mut e = BatmanEngine::<8>::new(mac(i));
+            e.set_require_proof(true);
+            for j in [100, 50, 30, 201, 202] {
+                e.note_proven(now, mac(j), 0);
+            }
+            e
+        });
+        let [a, b, old] = &mut nodes;
+        for (e, hop, ttl) in [(&mut *a, 201, 21), (&mut *b, 202, 10)] {
+            hear(e, now, hop, &offer(10, 0, ttl, 2));
+            e.note_refused(now, mac(hop), true);
+        }
+        let now = now + Duration::from_secs(1);
+        let from_a = hear(a, now, 201, &offer(11, 0, 21, 2)).unwrap();
+        let from_b = hear(b, now, 202, &offer(11, 0, 10, 2)).unwrap();
+        let from_old = hear(old, now, 100, &from_a).unwrap();
+        hear(b, now, 30, &from_old);
+        hear(a, now, 50, &from_b);
+        println!(
+            "v{variant}: 100 -> {:?}, 50 -> {:?}, 30 -> {:?}",
+            a.next_hop(now, mac(DEST)),
+            b.next_hop(now, mac(DEST)),
+            old.next_hop(now, mac(DEST))
+        );
+    }
+}

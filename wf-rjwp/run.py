@@ -217,6 +217,17 @@ def lossy(seed, **kw):
     return worm(seed, honest=rt.LossyOnceOpen(0.2), **kw)
 
 
+def at_32s(seed, answer_s):
+    """`mark` with adverts up to 32 s apart, the default, for half an hour."""
+    import functools
+
+    import red_team as rt
+
+    rt.Node = functools.partial(rt.Node, trickle=(200, 32_000))
+    rt.WORMHOLE_ONSET_S, rt.WORMHOLE_RUN_S = 130.0, 1800.0
+    return forged_mark(seed, answer_s=answer_s)
+
+
 CASES = {
     "plain": worm,
     "medium": lambda s: worm(s, hops=16, last_quality=140),
@@ -227,6 +238,11 @@ CASES = {
     "marklow": lambda s: forged_mark(s, 0x80),
     "answer50ms": lambda s: forged_mark(s, answer_s=0.05),
     "answer500ms": lambda s: forged_mark(s, answer_s=0.5),
+    "answer290ms": lambda s: forged_mark(s, answer_s=0.29),
+    "never@32": lambda s: at_32s(s, None),
+    "290ms@32": lambda s: at_32s(s, 0.29),
+    "950ms@32": lambda s: at_32s(s, 0.95),
+    "6600ms@32": lambda s: at_32s(s, 6.6),
     "ahead": lambda s: shared(s, 3, eve="ahead"),
     "strip": lambda s: shared(s, 3, eve="strip"),
     "lowmark": lambda s: shared(s, 3, eve="lowmark"),
