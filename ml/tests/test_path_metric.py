@@ -21,6 +21,8 @@ from wayfinder_ml.path_metric import (
     ECHO_WINDOW_S,
     METRICS,
     OWN_TQ,
+    OWN_TQ_AGED,
+    OWN_TQ_COUNTED,
     OWN_TQ_NOW,
     OWN_TQ_WINDOW,
     PRODUCT,
@@ -285,9 +287,10 @@ def test_model_gap_lets_a_relay_advertise_its_echo_scaled_value() -> None:
 
 
 def test_own_tq_picks_scale_the_routers_tqs_by_an_echo_ratio_new_or_old() -> None:
-    """The relay's link dies at second 30. Its raw TQ still reads higher. A
-    perfect echo ratio drops it at once; one averaged over the last 24 s still
-    holds the seconds it delivered, and keeps it."""
+    """The relay's link dies at second 30. Its raw TQ still reads higher. An
+    echo ratio of that second, perfect or counted, drops it at once; one
+    averaged over the last 24 s, counted or not, still holds the seconds it
+    delivered, and keeps it."""
     t = 32
     n = t + 10
     relay = np.where(np.arange(n) < 30, 1.0, 0.0)
@@ -319,8 +322,45 @@ def test_own_tq_picks_scale_the_routers_tqs_by_an_echo_ratio_new_or_old() -> Non
     assert {k: v.tolist() for k, v in got.items()} == {
         OWN_TQ: [0],
         OWN_TQ_NOW: [1],
+        OWN_TQ_COUNTED: [1],
+        OWN_TQ_AGED: [0],
         OWN_TQ_WINDOW: [0],
     }
+
+
+def test_own_tq_picks_on_links_that_hold_still_differ_only_by_counting() -> None:
+    """With constant links the age of the ratio costs nothing: only the two
+    counted ones ever leave the better link, whose lead 16 counts cannot
+    resolve."""
+    n = 60
+    delivery = {
+        edge: np.full(n, p)
+        for (a, b), p in {("a", "b"): 0.8, ("a", "d"): 0.75, ("b", "d"): 1.0}.items()
+        for edge in ((a, b), (b, a))
+    }
+    series = [
+        LinkSeries(
+            node="a",
+            neighbor=b,
+            quality=np.full(n, 0.9),
+            tq=np.full(n, 0.9),
+            frames=np.arange(n, dtype=float),
+            delivery=delivery[("a", b)],
+        )
+        for b in ("b", "d")
+    ]
+    routes = [
+        Route(
+            t_s=t, node="a", dest="d", neighbors=("b", "d"), tq=(0.9, 0.9), router="b"
+        )
+        for t in range(1, 50)
+    ]
+    rows = choices(routes, series, delivery, horizon_s=2, history_s=1)
+    got = own_tq_picks(rows, delivery, np.random.default_rng(0))
+    assert not got[OWN_TQ_NOW].any()
+    assert not got[OWN_TQ_AGED].any()
+    assert got[OWN_TQ_COUNTED].any()
+    assert got[OWN_TQ_WINDOW].any()
 
 
 def test_module_has_no_simulator_dependency() -> None:
