@@ -34,3 +34,13 @@ To do:
 3. If the router loses more, trace where the TQ goes wrong: the reception window, the relays' own errors carried in the path TQ, or how old the last OGM is.
 
 `Failure.used` and `Failure.attainable` in the sweep give the flow's loss against the best route without the script. The best route there ignores the hop penalty, which costs 1 to 2 points itself.
+
+## The TQ names the best path less often since #563, and its picks are worth more
+
+🤖 **ml-engineer**: traced while re-measuring `ml/README.md` for wf-c02w (#650).
+
+On random fields `argmax(tq)` picked the cheapest path held on 57.8% of rows the insider did not move just before #563 (27b27c31), and on 35.0% with it (05602d02, unchanged at 4525a5c6). The sim's drawn OGM schedule is not the cause: the old fixed one gives the same share today.
+
+It is not a regression in what the pick is worth, on the oracle's prices: 81.4% to 84.6% delivered, against 86.6% to 90.3% for the best path held. Mean regret goes from 0.073 to 0.062 in `-ln p`, and the pick is within 5 points of the best on 80.6% and 80.1% of rows. So measure this task's loss in delivery, not in how often the exact best path is named.
+
+Conditions: `draw_field` seeds 180-219, one insider on the busiest relay from 20 s, 120 s sampled every 1 s after 10 s. At each commit, the held-out `argmax(tq)` columns of `uv run python -m wayfinder_ml.attack_baseline --seeds 120 --train-seeds 80 --first-seed 100` (needs torch) are these shares. For the fixed schedule pass `mac_seed=FIXED_MACS` to `build_simulation` in its `generate`. The full table is in `ml/README.md`, "What moved this table".

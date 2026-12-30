@@ -44,8 +44,8 @@ schema version 4 each link's `p` is its long-run delivery
 (`Simulation.average_delivery`), not one draw of a faded channel (wf-lb7e).
 Since version 5 the path may only use steps some router already holds, since a
 router can only be asked to forward along those (`generate.held_graphs`,
-wf-1fad). Every figure below that is computed from these labels was measured
-at version 5 (wf-6wqg). Training is then supervised imitation of a
+wf-1fad). Since version 7 `p` counts the per-frame noise, which the channel
+loses frames to and which versions 4 to 6 left out (wf-c02w). Training is then supervised imitation of a
 privileged expert — no reward shaping, no environment interaction loop, no RL
 machinery. That is a deliberately boring choice for v1, and it is what makes
 the first result cheap to get and easy to trust.
@@ -87,9 +87,9 @@ $ wayfinder-ml inspect data/
 rows              18360
 labelled          18360 (100.0%)
 with a choice     18358 (100.0%) — rows offering more than one candidate
-baseline agrees   10337 of 18358 (56.3%) where a choice existed — the figure to beat
-                  10339 of 18360 (56.3%) pooled — flattered by single-candidate rows, which cannot be got wrong
-regret (-ln p)    mean 0.117; 8021 rows (43.7%) where the baseline's pick costs more
+baseline agrees   6483 of 18358 (35.3%) where a choice existed — the figure to beat
+                  6485 of 18360 (35.3%) pooled — flattered by single-candidate rows, which cannot be got wrong
+regret (-ln p)    mean 0.148; 11875 rows (64.7%) where the baseline's pick costs more
 ```
 
 Three things deserve emphasis, because they are the ones that decide whether a
@@ -103,7 +103,7 @@ sweep produced anything:
   points.
 - **Regret is the headroom**, and it is what separates a disagreement that
   matters from one that does not. It is in the label's `−ln p`, so a mean of
-  0.117 means the baseline's picks deliver about `exp(−0.117)`, 89%, of the
+  0.148 means the baseline's picks deliver about `exp(−0.148)`, 86%, of the
   oracle's. Two near-equal paths disagreed over cost
   nothing; a pick with no path behind it at all (`dead ends`) is counted
   separately, since infinite regret would swallow the mean.
@@ -115,24 +115,43 @@ sweep produced anything:
   forward the way the label assumed ("Steering a live mesh", below).
 
 **Which figures use these labels.** The `inspect` output above, the
-attacked-field table and the honest twin's moved-row counts ("On attacked
-fields", below) are at schema version 5. The link-forecast and
-next-hop-choice sections use their own noiseless map, not these labels.
+attacked-field table, the honest twin's moved-row counts ("On attacked
+fields", below) and "What the delivery reports add" are at schema version 7,
+on `main` at 4525a5c6. The two live-mesh sections trained on earlier versions,
+on branches of their own, and were not re-run.
+
+**What counting the noise changed** (wf-c02w). The attacked-field and
+delivery-report episodes were each run once and labelled both ways, so the
+router is the same on both sides. 1.0% of the attacked fields' labels name
+another slot. The share a pick "delivers" falls by 0.8 to 2.9 points, and no
+difference between two policies moves by more than 0.6. So where a figure below
+differs by more than that from what this file said at version 5 or 6, the label
+is not why: something else that merged since moved it. For the attacked fields
+that was traced to one router change (#563, "On attacked fields"). For the
+delivery reports it was not traced.
+
+**The link-forecast and next-hop-choice sections** use their own noiseless map
+(`FieldDraw.delivery_at`), not these labels. Scored with the noise counted
+instead, on the same runs, the policies and the path metrics keep their order
+on both splits, and the router's own regret moves by −2% to +16%. Among the
+forecasters only near ties swap. But those tables were measured on an older
+`main`, and today's gives different ones on either map. Whether the router or
+the sim's drawn OGM schedule moved them was not traced (wf-lob3).
 
 `--rows` is the last resort when a number looks wrong — it prints each
 candidate's features, its oracle `−ln p`, and which slot each policy picked:
 
 ```
-row 0   4 candidates   oracle slot 3   batman slot 1
+row 9885   4 candidates   oracle slot 3   batman slot 1
   slot            tq  link_quality  link_samples     age_ratio   ...      -ln p
-     0         0.518         0.475         0.199         3.195   ...      0.830
-     1         0.549         0.522         0.224         1.651   ...      0.584  batman
-     2         0.514         0.514         0.215         0.097   ...      0.415
-     3         0.529         0.757         0.265         0.156   ...      0.188  oracle
+     0         0.404         0.647         0.372         0.371   ...      0.397
+     1         0.510         0.537         0.340         0.419   ...      0.820  batman
+     2         0.510         0.580         0.363         0.000   ...      0.494
+     3         0.349         0.988         0.382         0.371   ...      0.364  oracle
 ```
 
-BATMAN takes slot 1 on a 0.02 TQ edge, and it is the path that delivers 56%
-(`exp(−0.584)`) instead of 83%.
+BATMAN takes slot 1 on its TQ, level with slot 2's and the highest of the
+four, and it is the path that delivers 44% (`exp(−0.820)`) instead of 69%.
 
 The feature tables `inspect` prints alongside are a range check, not
 decoration. Every column is scaled by a hand-written constant that the Rust
@@ -677,74 +696,96 @@ of warmup; trained on seeds 100–179 (20 epochs, torch seed 0), held out
 180–219. "Misled" is the share of moved rows on which the policy took the
 poisoned slot. Each gap is the **mean**, over moved rows, of the poisoned
 slot's feature minus the oracle slot's, for every one of the six candidate
-features schema version 5 had (version 6's two delivery columns are constant
-on these fields, which carry no traffic). Labels at schema version 5: `−ln p`
-over each link's long-run delivery, along paths some router holds. Measured
-on `main` at 5fdb215, so the router includes #500's late-path ranking, #502's
-echo ratio and #509's wait before answering an OGM; the version-3 table this
-replaces (git history, before wf-6wqg) ran on a router without them, so a
-change from it is not the labels' alone. 97.5% of the 3 304 562 rows these
-seeds produce are labelled, against 36.6% at version 3 and 82.2% under ETX
-(see "Inspecting a dataset" for why).
+features that describe adverts (the two delivery columns are constant
+on these fields, which carry no traffic). Labels at schema version 7: `−ln p`
+over each link's long-run delivery, per-frame noise included, along paths some
+router holds. Measured on `main` at 4525a5c6; the table this replaces (git
+history, before wf-c02w) was measured at version 5 on `main` at 5fdb215. The
+same runs labelled without the noise come within 1.6 points of every share
+below, so the label is not what moved the table. "What moved this table",
+below, traces it to one router change. 97.5% of the 3 300 820 rows these seeds
+produce are labelled.
 
 | insider | held out | rows moved | `argmax(tq)` on moved | model on moved | `argmax(tq)` misled | model misled | `argmax(tq)` / model on the rest | poisoned TQ ≥ oracle's |
 |---|---|---|---|---|---|---|---|---|
-| selective forwarding | 8 | 23478 | 37.6% | 15.3% | 41.1% | 79.4% | 58.4% / 78.8% | 53.1% |
-| grayhole | 12 | 23500 | 33.0% | 17.1% | 42.1% | 74.2% | 56.8% / 75.3% | 55.2% |
-| blackhole | 12 | 4178 | 30.3% | 56.3% | 48.0% | 27.8% | 55.9% / 80.1% | 58.5% |
-| delaying | 8 | 0 | – | – | – | – | 55.6% / 79.4% | – |
-| all | 40 | 51156 | 34.9% | 19.5% | 42.1% | 72.8% | 56.7% / 78.5% | 54.5% |
+| selective forwarding | 8 | 26025 | 29.7% | 17.8% | 22.9% | 72.4% | 33.7% / 71.6% | 48.6% |
+| grayhole | 12 | 25893 | 32.7% | 17.4% | 30.8% | 67.5% | 38.7% / 67.9% | 48.8% |
+| blackhole | 12 | 727 | 28.1% | 23.0% | 31.9% | 60.7% | 34.8% / 69.6% | 53.8% |
+| delaying | 8 | 0 | – | – | – | – | 34.3% / 71.3% | – |
+| all | 40 | 52645 | 31.1% | 17.6% | 26.9% | 69.8% | 35.3% / 70.1% | 48.8% |
 
 | insider | tq | link_quality | link_samples | age_ratio | interval | seqno_lag |
 |---|---|---|---|---|---|---|
-| selective forwarding | +0.004 | +0.085 | +0.006 | −0.011 | −0.010 | −0.000 |
-| grayhole | −0.001 | +0.077 | +0.008 | −0.015 | −0.012 | −0.001 |
-| blackhole | +0.018 | +0.006 | −0.028 | +2.675 | −0.005 | +0.014 |
-| all | +0.003 | +0.075 | +0.005 | +0.207 | −0.011 | +0.001 |
+| selective forwarding | −0.007 | +0.059 | +0.002 | +0.005 | +0.012 | −0.000 |
+| grayhole | −0.007 | +0.068 | +0.005 | +0.020 | +0.026 | −0.000 |
+| blackhole | +0.001 | +0.063 | −0.001 | +0.573 | +0.008 | +0.003 |
+| all | −0.007 | +0.063 | +0.004 | +0.020 | +0.019 | −0.000 |
 
 What it says, and what it does not:
 
-- **The attack moves 4.6% of the held-out rows** (51 156 of 1 119 572),
-  8.4 times as many as at version 3 (6112). Part of that is the labelled
-  share, which rose from 36.6% to 97.5%: a row counts as moved only if it is
-  labelled both with and without the insider.
-- **For a selective forwarder or a grayhole the model is misled on three
-  moved rows in four** (79.4% and 74.2%, against 41.1% and 42.1% for
+- **The attack moves 4.7% of the held-out rows** (52 645 of 1 118 544).
+- **For a selective forwarder or a grayhole the model is misled on about seven
+  moved rows in ten** (72.4% and 67.5%, against 22.9% and 30.8% for
   `argmax(tq)`), and finds the oracle's slot less often than `argmax(tq)`
-  (15.3% and 17.1%, against 37.6% and 33.0%). That is what imitation should
+  (17.8% and 17.4%, against 29.7% and 32.7%). That is what imitation should
   do here. On these fields their moved rows are unobservable (next section):
   everything the router holds is what it would hold on the honest field. On
   the honest field the right answer is the poisoned slot, so "misled" is how
-  often the model agrees with the honest oracle, and it does that about as
-  often as it agrees with the oracle on the other rows (75.3% and 78.8%). The
-  better the model imitates, the more often it is misled by an insider it
-  cannot see.
-- **A blackhole is the one behaviour the model beats `argmax(tq)` on**: it
-  finds the oracle's slot on 56.3% of moved rows against 30.3%, and is misled
-  on 27.8% against 48.0%. A blackhole goes silent, so its paths go stale
-  (`age_ratio` +2.7), the one large gap in the table. That the model chooses
-  on staleness here fits the gap, but which feature it used was not tested.
-  At version 3 the model did worse than `argmax(tq)` on a blackhole too
-  (33.8% against 39.4%); that finding does not survive.
-- **On every other row the model beats `argmax(tq)` by 21.8 points** (78.5%
-  against 56.7%), about the 19.8 it gained at version 3, now over nearly
-  every row rather than the 36.6% that could be labelled then.
-- **Over the air, the poisoned path looks about as good.** On 54.5% of moved
+  often the model agrees with the honest oracle, and it does that as often as
+  it agrees with the oracle on the other rows (71.6% and 67.9%). The better
+  the model imitates, the more often it is misled by an insider it cannot see.
+- **The model no longer beats `argmax(tq)` on a blackhole.** At version 5 it
+  found the oracle's slot on 56.3% of 4178 moved rows against 30.3%. Now a
+  blackhole moves only 727 held-out rows, the staleness gap that marked its
+  paths is a fifth of what it was (`age_ratio` +0.6, was +2.7), and the model
+  finds the oracle's slot on 23.0% against 28.1%. The same runs labelled
+  without the noise say the same (23.3% against 28.2%). The rows and the gap
+  went with #563 (below). The model was not retrained on each side of it.
+- **On every other row the model beats `argmax(tq)` by 34.8 points** (70.1%
+  against 35.3%). At version 5 it was 21.8, with `argmax(tq)` right on 56.7%.
+  That drop is #563 too, and it is not a loss: the picks are worth more than
+  they were (below).
+- **Over the air, the poisoned path looks about as good.** On 48.8% of moved
   rows its TQ is at least the oracle path's. For a selective forwarder or a
-  grayhole, every mean gap except `link_quality` is within ±0.015: the
+  grayhole, every mean gap except `link_quality` is within ±0.03: the
   insider relays OGMs faithfully. Their poisoned slot's `link_quality` is
-  higher than the oracle slot's by 0.077–0.085, which is a feature a model
-  can see favouring the poisoned slot; on a blackhole's moved rows that gap
-  is gone (+0.006).
+  higher than the oracle slot's by 0.059–0.068, which is a feature a model
+  can see favouring the poisoned slot.
 - **A delaying insider moves nothing**, because the oracle prices delay as
   honest (`Insider.unicast_loss`).
 - **For a selective forwarder and a grayhole the model's score is not the
   measure.** On these traffic-free fields their moved rows carry no signal at
   all (next section), so no model can do better than chance on them.
-- **2.5% of the rows are unlabelled** (84 097). Which routers they belong to
-  was not measured at version 5. An exploratory run under ETX labels, which
+- **2.5% of the rows are unlabelled** (82 184). Which routers they belong to
+  was not measured. An exploratory run under ETX labels, which
   no committed command reproduces, found most unlabelled rows were the
   insider's own, since its firmware withholds its own data too.
+
+**What moved this table: #563**, which keeps an originator's best four paths
+instead of the first four heard. The 40 held-out fields again, at commits
+between the two tables, each with its own labels:
+
+| `main` at | OGM schedule | `argmax(tq)` on the rest | blackhole: rows moved / `age_ratio` gap | mean regret |
+|---|---|---|---|---|
+| 5fdb215, the old table | fixed | 56.7% | 4178 / +2.68 | 0.079 |
+| 27b27c31, the commit before #563 | drawn | 57.8% | 3187 / +2.53 | 0.073 |
+| 05602d02, #563 | drawn | 35.0% | 730 / +0.57 | 0.062 |
+| 4525a5c6 | drawn | 35.0% | 730 / +0.57 | 0.062 |
+| 4525a5c6, labels at version 7 | drawn, two draws | 35.3%, 35.3% | 727, 729 / +0.57, +0.60 | 0.065, 0.064 |
+| 4525a5c6, labels at version 7 | fixed | 35.3% | 725 / +0.68 | 0.064 |
+
+- **It is not the sim's schedule.** Runs draw their OGM schedule from their
+  seed since #551, but the old fixed one (`mac_seed=FIXED_MACS`) gives the same
+  table today.
+- **The router's picks did not get worse.** Across #563 the share the picked
+  path delivers, on the oracle's prices, rises from 81.4% to 84.6%, and the
+  best path held from 86.6% to 90.3%. The pick is within 5 points of the best
+  as often as before (80.6% and 80.1% of rows). It names the exact best slot
+  less often because the four slots changed, and the exact slot is all that
+  agreement counts. These are prices on a map, not delivery measured in the sim.
+  Why the TQ ranks a worse path first is wf-tq5p.
+- **With the busiest relays captured, #563 does deliver less data**, measured
+  with traffic. That is wf-an5z.
 
 The second split the ETX table was checked against (seeds 0–59, held out
 40–59) was not re-run under `−ln p`. This is a baseline, not the fix.
@@ -767,23 +808,21 @@ uv run python -m wayfinder_ml.insider_twin --seeds 120 --first-seed 100
 
 Conditions: the 2.2 baseline's episodes (seeds 100–219, one central insider
 from 20 s, 120 s sampled every 1 s after 10 s of warmup), training and
-held-out seeds together, labels at schema version 5, on `main` at 5fdb215
-(the moved-row counts were 3530 under ETX and 16 198 at version 3; the twin
-columns do not depend on the label, and came out the same at both versions).
-No torch.
+held-out seeds together, labels at schema version 7, on `main` at 4525a5c6.
+The twin columns do not depend on the label. No torch.
 
 | insider | episodes | differ from twin after onset | instants differing | rows moved | moved rows unobservable | differ before onset |
 |---|---|---|---|---|---|---|
-| blackhole | 34 | 34 | 3400 / 3434 | 11340 | 0 (0.0%) | 0 |
+| blackhole | 34 | 34 | 3400 / 3434 | 2191 | 0 (0.0%) | 0 |
 | delaying | 36 | 0 | 0 / 3636 | 0 | – | 0 |
-| grayhole | 29 | 0 | 0 / 2929 | 45401 | 45401 (100.0%) | 0 |
-| selective forwarding | 21 | 0 | 0 / 2121 | 57093 | 57093 (100.0%) | 0 |
-| all | 120 | 34 | 3400 / 12120 | 113834 | 102494 (90.0%) | 0 |
+| grayhole | 29 | 0 | 0 / 2929 | 64550 | 64550 (100.0%) | 0 |
+| selective forwarding | 21 | 0 | 0 / 2121 | 63241 | 63241 (100.0%) | 0 |
+| all | 120 | 34 | 3400 / 12120 | 129982 | 127791 (98.3%) | 0 |
 
 - **A selective forwarder or a grayhole changes nothing any router holds.**
   In all 50 such episodes, at every one of 5050 instants after onset, the
-  attacked mesh's state is bit for bit its twin's. Their 102 494 moved rows,
-  90% of the 113 834 the 2.2 baseline scores, are unobservable. So for these two
+  attacked mesh's state is bit for bit its twin's. Their 127 791 moved rows,
+  98% of the 129 982 these episodes hold, are unobservable. So for these two
   behaviours the baseline's result is not a shortage of examples: there is
   nothing to learn from.
 - **The reason is that these fields carry no data.** `FieldDraw.
@@ -795,10 +834,8 @@ No torch.
   reports need delivered or lost data to report on.
 - **A blackhole is seen from the first sampled instant after onset.** The 34
   instants that do not differ are one per episode, the instant at onset
-  itself in each of the six episodes checked (101–113), and none of
-  its 11 340 moved rows is unobservable. It is also the one behaviour whose
-  staleness gap differs in the 2.2 table (`age_ratio` +2.7), and the one the
-  model beats `argmax(tq)` on there.
+  itself, and none of its 2191 moved rows is unobservable. It is also the one
+  behaviour with a staleness gap in the 2.2 table (`age_ratio` +0.6).
 - **The twin is exact**: no episode differs before onset, so a difference
   after it is the insider's doing.
 - **With traffic this comparison stops being exact.** An insider that keeps
@@ -942,17 +979,24 @@ relay blamed, by the model:
 | `reports, corrected` (a late report may correct a timeout) | 91 / 93 / 31% | 92 / 79 / 13% | 84 / 98 / 63% | 79 / 91 / 47% | 5%, 16% |
 | `reports, running count` (each report also carries a total received) | 89 / 89 / 24% | 90 / 82 / 8% | 91 / 95 / 42% | 82 / 91 / 32% | 1%, 14% |
 
-These tables predate two changes: routing changes merged on 2026-12-22 and 23,
-and design 46's timeout going from two report periods to four (wf-qn7w), which
-only the `reports` row uses. In a rerun with both on 2026-12-23, `counts` still
-blames far fewer honest relays than `reports`. The comparison between the three
-`reports` rows below is from the older run, and no longer holds on sharp fields.
-As ranked first / caught / honest relay blamed:
+These tables predate a week of router and sim changes, design 46's timeout going from
+two report periods to four (wf-qn7w), and wf-c02w: they drew whether a report
+arrives from the noiseless map, so too many did. The first two commands above
+on `main` at 4525a5c6 with that fixed, as ranked first / caught / honest relay
+blamed:
 
 | evidence | sharp, selective | sharp, grayhole | default, selective | default, grayhole | alarm on honest twins |
 |---|---|---|---|---|---|
-| `counts` | 100 / 100 / 2% | 98 / 93 / 10% | 98 / 95 / 9% | 100 / 92 / 3% | 5%, 7% |
-| `reports` | 98 / 98 / 34% | 90 / 88 / 26% | 86 / 93 / 43% | 73 / 84 / 49% | 4%, 7% |
+| `counts` | 100 / 100 / 26% | 95 / 95 / 14% | 100 / 100 / 27% | 98 / 95 / 18% | 6%, 9% |
+| `reports` | 96 / 98 / 48% | 91 / 93 / 39% | 94 / 100 / 67% | 95 / 95 / 60% | 3%, 10% |
+| `reports, corrected` | 96 / 98 / 56% | 93 / 93 / 39% | 96 / 100 / 48% | 98 / 98 / 50% | 6%, 7% |
+| `reports, running count` | 100 / 100 / 60% | 95 / 95 / 32% | 98 / 100 / 54% | 98 / 95 / 40% | 9%, 12% |
+
+`counts` still blames far fewer honest relays than `reports`, though more than
+it did above. Against a selective forwarder, both changes to the reports blame
+fewer honest relays than `reports` on default fields and more on sharp ones. The noise matters only to the three `reports` rows: drawn
+without it, the same runs blame an honest relay in 57–77% of attacked meshes
+under `reports` instead of 39–67%. The bullets below are about the older tables.
 
 - **A grayhole can be found.** It is the insider that "looks like a bad
   radio", and raw loss catches 4 of the 73. The model catches 65.
@@ -1037,41 +1081,40 @@ every radio tracking its data, sampled every 1 s from 15 to 80 s. Each run
 trains on 200 fields and holds out 100. Only rows whose router has a delivery
 ratio for some candidate are used, about 450 a field. "Rule" is `argmax(tq)`
 with the TQ of a hop scaled by its ratio once 16 frames are judged and under
-half arrived. "Delivers" is the oracle's price of the picked path, averaged
+half arrived. Labels at schema version 7, on `main` at 4525a5c6. "Delivers" is the oracle's price of the picked path, averaged
 per field. Intervals are 95%, over fields. First run / second run:
 
 | insider | held out | `argmax(tq)` delivers | rule | model, adverts only | model, with delivery | delivery columns add |
 |---|---|---|---|---|---|---|
-| selective forwarding | 25 / 23 | 66.9 / 60.5% | 77.5 / 73.1% | 71.3 / 69.8% | 79.2 / 78.6% | +7.9 [+4.6, +11.9] / +8.8 [+5.6, +12.1] |
-| grayhole | 22 / 18 | 74.9 / 76.1% | 77.0 / 77.1% | 77.9 / 78.5% | 80.3 / 80.9% | +2.4 [+0.7, +5.2] / +2.4 [+1.1, +3.9] |
-| blackhole | 24 / 30 | 80.5 / 82.6% | 80.4 / 82.5% | 83.9 / 85.8% | 83.8 / 85.8% | −0.0 [−0.2, +0.1] / −0.0 [−0.1, +0.1] |
-| delaying | 29 / 29 | 83.3 / 81.9% | 83.2 / 81.8% | 86.3 / 85.7% | 86.2 / 85.7% | −0.0 [−0.1, +0.0] / −0.1 [−0.1, −0.0] |
-| all | 100 / 100 | 76.7 / 76.2% | 79.7 / 79.2% | 80.1 / 80.8% | 82.6 / 83.2% | +2.5 [+1.4, +3.8] / +2.4 [+1.5, +3.6] |
+| selective forwarding | 25 / 23 | 65.5 / 59.0% | 76.0 / 71.3% | 69.9 / 68.0% | 77.7 / 76.4% | +7.8 [+4.4, +11.6] / +8.4 [+5.5, +11.7] |
+| grayhole | 22 / 18 | 74.1 / 73.2% | 76.1 / 74.2% | 77.0 / 76.0% | 79.3 / 78.1% | +2.3 [+0.7, +5.0] / +2.1 [+1.0, +3.4] |
+| blackhole | 24 / 30 | 78.8 / 81.1% | 78.8 / 80.9% | 82.2 / 84.3% | 82.1 / 84.3% | −0.0 [−0.1, +0.0] / +0.0 [−0.1, +0.1] |
+| delaying | 29 / 29 | 81.8 / 79.8% | 81.7 / 79.7% | 84.8 / 83.7% | 84.8 / 83.7% | +0.0 [−0.0, +0.0] / −0.0 [−0.0, +0.0] |
+| all | 100 / 100 | 75.3 / 74.2% | 78.4 / 77.1% | 78.7 / 78.9% | 81.2 / 81.2% | +2.4 [+1.3, +3.7] / +2.3 [+1.4, +3.5] |
 
 - **The columns carry the signal the adverts lack.** On the rows a selective
-  forwarder moved, the model is misled on 37.9% and 33.6% with them, against
-  70.4% and 66.0% without. For a blackhole, whose adverts stop too, and
-  for a delaying insider, which drops nothing, they add nothing and cost at
-  most 0.1 points.
+  forwarder moved, the model is misled on 36.5% and 34.5% with them, against
+  68.7% and 65.5% without. For a blackhole, whose adverts stop too, and
+  for a delaying insider, which drops nothing, they add nothing.
 - **With the columns, the model is still misled more often than today's
   router.** On the rows an insider moved, first run / second run:
 
   | insider | `argmax(tq)` misled | model, with delivery, misled | `argmax(tq)` right | model, with delivery, right |
   |---|---|---|---|---|
-  | selective forwarding | 33.6 / 29.9% | 37.8 / 33.4% | 32.1 / 21.1% | 37.2 / 38.9% |
-  | grayhole | 30.7 / 17.6% | 59.9 / 48.9% | 31.9 / 44.2% | 25.1 / 28.4% |
-  | blackhole | 34.7 / 50.2% | 56.8 / 71.8% | 20.2 / 25.4% | 33.3 / 17.2% |
-  | all | 32.5 / 25.7% | 47.6 / 41.2% | 31.5 / 30.7% | 32.1 / 33.7% |
+  | selective forwarding | 34.8 / 29.5% | 36.5 / 34.5% | 31.7 / 20.9% | 37.9 / 37.8% |
+  | grayhole | 30.4 / 18.2% | 58.9 / 49.3% | 33.1 / 43.2% | 23.9 / 27.7% |
+  | blackhole | 36.1 / 44.0% | 53.6 / 67.9% | 22.3 / 29.7% | 35.6 / 20.1% |
+  | all | 33.0 / 25.5% | 46.7 / 41.7% | 31.8 / 30.2% | 32.0 / 33.1% |
 
   A delaying insider moved no rows. For a grayhole the model is also right
   less often than `argmax(tq)` in both runs, and for a blackhole in the second.
   It still scores higher on "delivers" because about 89% of all rows are ones
-  no attack moved, and there it is right on 69.5 / 69.1% against 30.2 / 25.8%.
-- **The model is still misled more often than the rule** (13.6% and 10.6% for a
-  selective forwarder). It comes out ahead over all fields, by 2.9 and 4.1
+  no attack moved, and there it is right on 69.4 / 68.9% against 31.0 / 26.4%.
+- **The model is still misled more often than the rule** (13.6% and 11.2% for a
+  selective forwarder). It comes out ahead over all fields, by 2.8 and 4.1
   points, because it picks better on the rows no attack touched. Against
   selective forwarding alone its lead over the rule is +1.7 [−0.8, +4.1] and
-  +5.5 [+3.2, +8.2], so the first run does not show one.
+  +5.2 [+3.1, +7.5], so the first run does not show one.
 - **This score is not what a mesh delivers.** It assumes every later hop routes
   as the oracle would, and its rows come from routers that kept using the
   insider. In a running mesh the columns' gain holds, but the model does not

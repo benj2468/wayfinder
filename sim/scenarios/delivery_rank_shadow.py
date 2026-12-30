@@ -70,7 +70,12 @@ draws, `gain` in points with the 95% intervals' widest ends:
   0.61 with four captured, and `failing` gets about a third of the way there.
 - **A radio that drops data gains little by dropping reports too** under
   `failing`: 1.2-1.5% of packets move onto a captured radio instead of 0.4-0.7%.
-- `Row.in_use` is 0.3 to 1.9 points above `Row.delivered` in every cell.
+- `Row.in_use` was 0.3 to 1.9 points above `Row.delivered` in every cell,
+  because `average_delivery` left out the per-frame noise until wf-c02w. With
+  it counted (`--late`, `--mac-offset` 0, on 4525a5c6) the two agree to within
+  0.5 points in every arm, against 0.3 to 1.7 above without it on the same
+  runs. So every worth in these tables reads a point or two high. No gain
+  moves by more than 0.3 for it.
 
 **The radios that drop reports.** `--late`, seeds 0-19 on one draw of the OGM
 schedule (`--mac-offset` 0), about 13 minutes on four cores, on the router of
@@ -101,8 +106,8 @@ the share of packets `failing` would send another way:
 - **Dropping 4 of every 8 is caught often enough for the rule to gain, 3 is
   not:** 3 of 8 costs it 0.4 points with one captured and nothing measurable
   with four. The channel's own losses add to the 4 and raise the alarm.
-- `Row.in_use` is 1.3 to 1.5 points above `Row.delivered` with four dropping by
-  number. Two on one route drop the same frames, so `passed` counts them once.
+- `Row.in_use` was 1.3 to 1.5 points above `Row.delivered` with four dropping by
+  number, mostly the noise above. Two on one route drop the same frames, so `passed` counts them once.
 
 **Checked by applying it.** A throwaway router that ranks by either rule, on the
 same episodes, gained what the shadow says it would, within 1.5 points in every

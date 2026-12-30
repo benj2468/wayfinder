@@ -9,11 +9,8 @@ silently, and that keep-alives heal faster on random fields too.
 
 from __future__ import annotations
 
-import itertools
 import json
 import math
-import random
-import statistics
 import sys
 from pathlib import Path
 
@@ -37,7 +34,6 @@ from reroute_sweep import (
     attainable_delivery,
     best_route_delivery,
     classify,
-    frame_delivery,
     loss_causes,
     pair,
     pick_flow,
@@ -456,33 +452,10 @@ def test_the_best_route_is_the_one_that_delivers_most_not_the_widest():
     assert best("a", "c") == 0.0
 
 
-def test_a_links_frame_delivery_is_what_its_channel_delivers():
-    # Seed 13 draws 3.6 dB of per-frame noise, so its noiseless figures are
-    # well above what gets through.
-    d = draw_field(13, RANGES)
-    assert d.radio.noise_sigma_db > 3.0
-    pos = {n: m.position(FAIL_AT_S) for n, m in zip(d.names, d.mobilities)}
-    a, b = max(
-        itertools.combinations(d.names, 2),
-        key=lambda ab: (
-            d.delivery_at(*ab, FAIL_AT_S)
-            if d.delivery_at(*ab, FAIL_AT_S) < 0.99
-            else 0.0
-        ),
-    )
-    rng = random.Random(1)
-    drawn = statistics.fmean(
-        d.radio.evaluate(pos[a], pos[b], FAIL_AT_S, rng).delivery_probability
-        for _ in range(20_000)
-    )
-    assert frame_delivery(d, a, b, FAIL_AT_S) == pytest.approx(drawn, abs=0.01)
-    assert frame_delivery(d, a, b, FAIL_AT_S) < d.delivery_at(a, b, FAIL_AT_S) - 0.05
-
-
 def test_a_route_is_priced_by_every_hop_and_a_broken_one_delivers_nothing():
     d = draw_field(13, RANGES)
     a, b, c = d.names[:3]
-    hops = [frame_delivery(d, x, y, FAIL_AT_S) for x, y in ((a, b), (b, c))]
+    hops = [d.average_delivery(x, y, FAIL_AT_S) for x, y in ((a, b), (b, c))]
     priced = route_delivery(d, (a, b, c), FAIL_AT_S, dead="n99")
     assert priced == pytest.approx(math.prod(hops))
     # A dead relay forwards nothing, however near it is.
