@@ -1,8 +1,8 @@
 # 72: Traffic classes, so that video cannot stop commands
 
-**Status:** Proposed. Merging this accepts the recommendations in §8. Nothing here is built. The numbers
-come from a throwaway change to the simulator's radio queue (§4), except one test on a real socket (§3.3). §3.5
-and decision 5 take effect only if design 70 is accepted, which this does not do.
+**Status:** Accepted (merged in #625, with §8's recommendations; decision 5 still waits on design 70). Building:
+`TrafficClass::of` (§3.1) is in `libs/wayfinder/src/class.rs`, and nothing calls it yet. The numbers come from a
+throwaway change to the simulator's radio queue (§4), except one test on a real socket (§3.3).
 
 **Scope:** a class for each frame, read by `libs/wayfinder`; a lowest class for each link, which keeps bulk off
 slow links, on every node; and a cap on what each class may have waiting, in the Linux driver. **Not touched:** the wire format,
