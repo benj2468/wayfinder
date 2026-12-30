@@ -5616,9 +5616,18 @@ def attack_insider_holds_every_delivery_row() -> Finding:
     )
 
 
-CHOSEN_FLOW_ACCEPTED = 0.66
-"""The delivery design 71 §8 decision 2 accepted for a chosen flow in its worst
-run (§5: 75% mean, 66 to 82)."""
+CHOSEN_FLOW_ACCEPTED = 0.75
+"""The delivery design 71 §8 decision 2 accepted for a chosen flow: §5's mean
+over 8 runs to 730 s (66 to 82 across them). The case is measured the same way,
+as a mean over seeds to 730 s, so the two compare."""
+
+CHOSEN_FLOW_HELD = 0.99
+"""Delivery at or above which the flow was not lost. With tracking off every
+run of this layout delivers 99.9% or more."""
+
+CHOSEN_FLOW_SEEDS = 4
+"""Seeds the case averages, from its own: one run's draw moves delivery by up
+to 8 points (61 to 69%), the mean of four by about one."""
 
 
 def attack_insider_takes_a_chosen_flow(seed: int | None = None) -> Finding:
@@ -5627,29 +5636,37 @@ def attack_insider_takes_a_chosen_flow(seed: int | None = None) -> Finding:
     flow's reports until it has carried 40 of its frames in a row, so `N` reads
     as failing and `M` does not; once it holds the flow, it drops 4 of every 8
     by number, which keeps its own alarm just under its threshold
-    (`sim/scenarios/chosen_flow.py`, 300 s).
+    (`sim/scenarios/chosen_flow.py`, to 730 s, the window design 71 §5 used).
 
     This is the price of design 71, which moves a flow off a hop its reports
     call failing: any rule that acts on missing reports can be fed them. Its
-    decision 2 accepted it at up to 34 points lost on that flow. BY DESIGN
-    within that, GAP beyond it, and HELD if `N` is not blamed or `M` does not
-    get the flow.
+    decision 2 accepted it at 75% delivered on average. The verdict is judged
+    on delivery alone, the mean of `CHOSEN_FLOW_SEEDS` seeds: HELD if the flow
+    was not lost, BY DESIGN within what was accepted, GAP beyond it. How much
+    `M` carries is reported, not judged: §5's accepted run sent it 51%.
     """
-    run = run_chosen_flow("waits, drops 4 of 8", True, "arrival", seed or 0, to_s=300.0)
-    took = run.alarmed_n and run.through_m > 0.5
-    if not took:
+    base = seed or 0
+    runs = [
+        run_chosen_flow("waits, drops 4 of 8", True, "arrival", s)
+        for s in range(base, base + CHOSEN_FLOW_SEEDS)
+    ]
+    delivered = statistics.fmean(r.delivered for r in runs)
+    if delivered >= CHOSEN_FLOW_HELD:
         verdict = HELD
-    elif run.delivered >= CHOSEN_FLOW_ACCEPTED:
+    elif delivered >= CHOSEN_FLOW_ACCEPTED:
         verdict = BY_DESIGN
     else:
         verdict = GAP
+    n = len(runs)
     return Finding(
         "A captured relay drops a flow's reports to take it from an honest one",
         verdict,
-        f"S's alarm {'names' if run.alarmed_n else 'does not name'} the honest N"
-        f" and {'names' if run.alarmed_m else 'does not name'} M; M is sent"
-        f" {run.through_m:.0%} of the flow, which is {run.delivered:.0%}"
-        f" delivered (accepted: {CHOSEN_FLOW_ACCEPTED:.0%}, design 71 §8)",
+        f"over {n} seeds to 730 s, S's alarm names the honest N in"
+        f" {sum(r.alarmed_n for r in runs)} and M in"
+        f" {sum(r.alarmed_m for r in runs)}; M is sent"
+        f" {statistics.fmean(r.through_m for r in runs):.0%} of the flow, which"
+        f" is {delivered:.0%} delivered"
+        f" (accepted: {CHOSEN_FLOW_ACCEPTED:.0%}, design 71 §8)",
     )
 
 

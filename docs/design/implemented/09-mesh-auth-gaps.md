@@ -45,7 +45,8 @@ passes it too, and nothing in the mesh measures latency. The seventh is that
 member repeating a recorded packet to the destination's host (§8.16, wf-7yh3).
 The eighth is the price of design 71's move: a captured relay that all of a
 flow's reports cross drops them to take the flow, then drops part of it, and
-the built router loses more of that flow than design 71 accepted (§8.16,
+the built router loses more of that flow than design 71 accepted (62 to 63%
+against 75%, both means to 730 s) (§8.16,
 wf-c8vn). The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
 held since the fetch stopped restarting on a fingerprint change. The seven "by
@@ -2229,7 +2230,7 @@ the battery's own schedule and on three drawn ones.
 | drops only the reports of a flow it does not carry | `BY DESIGN` | the honest `good` is blamed after 7.2 s; all data arrives, route unmoved |
 | replays old data to hold all 32 of `hq`'s rows | `BY DESIGN` | a member that starts then blames the honest `good` after 8.0 s; all data arrives, route unmoved |
 | sends a recorded packet again, 45 s later | `GAP` | `hq`'s host is handed it a second time, tracked or not |
-| drops a flow's reports to take it, then drops 4 of every 8 | `GAP` | the honest `N` is blamed and the flow moves to the attacker; 60% delivered over 300 s, where design 71 accepted 66% |
+| drops a flow's reports to take it, then drops 4 of every 8 | `GAP` | the honest `N` is blamed and the flow moves to the attacker; 62 to 63% delivered (mean of 4 seeds, 730 s), where design 71 accepted 75% |
 
 **What it cannot do** is drop data and have it read as delivered. That takes the
 end-to-end key, which only the two ends hold.
@@ -2241,16 +2242,20 @@ packet is lost. **So a change that routes by this signal (design 71) meets them
 here**, and has to answer them.
 
 **The chosen flow** is the case design 71 §5 found, and its decision 2
-accepted at about 25 points lost on that flow, 34 in the worst run. `S` has two
-relays to `D`; every report crosses `M`, the captured one. `M` passes the flow's
-reports only once it has carried 40 of its frames in a row, so the honest `N`
-reads as failing and the flow moves to `M`, which then drops the first 4 of
-every 8 by number. That keeps `M`'s own alarm just under its threshold. On the
-built router (#652) the flow is 60% delivered over 300 s, on seeds 0 to 3 alike,
-and 61 to 69% over 730 s, so it costs more than was accepted: `GAP`, wf-c8vn.
-The verdict reads `BY DESIGN` at 66% or more, and `HELD` if `N` is not blamed
-or `M` is not given the flow. It needs a layout where all of `D`'s reports cross
-the attacker, and tracking on; on design 71 §4's random fields the same
+accepted at 75% delivered on that flow, the mean of 8 runs to 730 s (66 to 82).
+`S` has two relays to `D`; every report crosses `M`, the captured one. `M`
+passes the flow's reports only once it has carried 40 of its frames in a row,
+so the honest `N` reads as failing and the flow moves to `M`, which then drops
+the first 4 of every 8 by number. That keeps `M`'s own alarm just under its
+threshold. The case is measured as §5 was, a mean over seeds to 730 s: a
+single run moves by up to 8 points, and before about 400 s `S`'s alarm on `M`
+has not yet acted in some seeds. On the built router (#652) the mean of 4
+seeds is 62 to 63% from any of seeds 0 to 3, so it costs more than was
+accepted: `GAP`, wf-c8vn. The verdict is judged on delivery alone: `BY DESIGN`
+at 75% or more, `HELD` at 99% or more (the flow was not lost; tracking off
+delivers 99.9%). How much of the flow `M` carries is reported, not judged:
+§5's accepted run sent it 51%. It needs a layout where all of `D`'s reports
+cross the attacker, and tracking on; on design 71 §4's random fields the same
 dropper costs about a point.
 
 **The repeated packet** is open: wf-7yh3 asks whether the destination should
@@ -2263,8 +2268,8 @@ Reproduced by `attack_insider_forwards_junk`,
 `attack_insider_holds_every_delivery_row`,
 `attack_insider_takes_a_chosen_flow` (which runs `sim/scenarios/chosen_flow.py`)
 and `attack_insider_replays_a_packet_to_the_host`.
-`test_a_chosen_flow_is_by_design_within_what_design_71_accepted` pins where that
-verdict turns.
+`test_a_chosen_flow_is_judged_on_delivery_against_design_71s_mean` pins where
+that verdict turns.
 `test_nobody_is_blamed_while_the_relay_is_honest` is the control for the false
 alarms.
 
