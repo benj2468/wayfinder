@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 from random import Random
+from statistics import fmean
 
 import pytest
 
@@ -14,6 +15,7 @@ pytest.importorskip("simpy")
 
 from wayfinder_sim import NoLinkError
 from wayfinder_sim.channel import (
+    Channel,
     ChannelSample,
     EarthOccluded,
     FreeSpacePathLoss,
@@ -37,16 +39,43 @@ def test_a_wire_always_delivers():
     assert PerfectWire().average_delivery(A, B) == 1.0
 
 
-def test_a_plain_radio_delivers_at_its_mean_signal():
-    """The per-frame noise is measurement error, not something the link does
-    for longer than a frame, so it is left out (as `Faded` leaves it out)."""
-    expected = RADIO.delivery_probability(RADIO.mean_rssi_dbm(A.distance_to(B)))
-    assert RADIO.average_delivery(A, B) == pytest.approx(expected)
+def _seen(channel: Channel, tx: Vec3, rx: Vec3) -> float:
+    """What `evaluate` says 20,000 frames would deliver."""
+    rng = Random(1)
+    return fmean(
+        channel.evaluate(tx, rx, 0.0, rng).delivery_probability for _ in range(20_000)
+    )
 
 
-def test_a_change_in_signal_moves_the_mean():
-    shifted = RADIO.delivery_probability(RADIO.mean_rssi_dbm(A.distance_to(B)) - 6.0)
-    assert RADIO.average_delivery(A, B, change_db=-6.0) == pytest.approx(shifted)
+def test_the_per_frame_noise_counts():
+    """The noise decides each frame's fate in `evaluate`, so a good link
+    delivers less than its mean signal says (wf-c02w)."""
+    noisy = FreeSpacePathLoss(noise_sigma_db=4.0, delivery_steepness=0.6)
+    near = Vec3(300.0, 0.0, 2.0)
+    at_mean = noisy.delivery_probability(noisy.mean_rssi_dbm(A.distance_to(near)))
+    assert noisy.average_delivery(A, near) == pytest.approx(
+        _seen(noisy, A, near), abs=0.005
+    )
+    assert noisy.average_delivery(A, near) < at_mean - 0.03
+
+
+def test_the_noise_counts_under_a_fade_too():
+    """Shadowing only, so that `evaluate` does not move with the time."""
+    noisy = FreeSpacePathLoss(noise_sigma_db=4.0, delivery_steepness=0.6)
+    faded = Faded(noisy, Fading(shadow_sigma_db=3.0, rician_k_db=None), seed=3)
+    near = Vec3(300.0, 0.0, 2.0)
+    assert faded.average_delivery(A, near) == pytest.approx(
+        _seen(faded, A, near), abs=0.005
+    )
+
+
+def test_a_radio_without_noise_delivers_at_its_mean_signal():
+    quiet = FreeSpacePathLoss(noise_sigma_db=0.0)
+    mean_dbm = quiet.mean_rssi_dbm(A.distance_to(B))
+    assert quiet.average_delivery(A, B) == quiet.delivery_probability(mean_dbm)
+    assert quiet.average_delivery(A, B, change_db=-6.0) == quiet.delivery_probability(
+        mean_dbm - 6.0
+    )
 
 
 def test_a_radio_delivers_nothing_beyond_its_range():

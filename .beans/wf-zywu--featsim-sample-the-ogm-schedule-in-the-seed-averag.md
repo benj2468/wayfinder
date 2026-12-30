@@ -33,4 +33,5 @@ Measured so far (README.sim.md, 'A seed picks the OGM schedule too'): over 200 s
 - Anti-jam is re-measured in full on two draws, with the numbers in its docstring and a note in design 53 §2. The order of the responses holds for every attack. One claim did not: after a jammer on every channel not all 40 fields are whole again within 55 s. That was too small a sample and not a later change (wf-r3gp), and a radio or two can stay apart for minutes (wf-7bj6).
 - Found on the way: past the originator table, delivery to HQ depends on the schedule (wf-4s5x).
 - Signed runs are done: `captured_device.mesh` draws the mesh root from the seed, and `captured_device.py`, `selective_forwarding.py` and `delivery_reports.py` take `--mac-offset`. Re-measured on four draws, with the numbers in each docstring: no conclusion moved. The red-team battery's outsider sweeps are wf-94t4.
-- Still to do: re-measuring the `ml` results on data generated with drawn schedules.
+- The `ml` results computed from labels are re-measured on drawn schedules (wf-c02w).
+- Still to do: the link-forecast and next-hop-choice tables, which wf-lob3 re-runs.

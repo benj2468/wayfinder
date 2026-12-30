@@ -101,9 +101,10 @@ placebo for such a paired comparison (`ml/src/wayfinder_ml/insider_signal.py`).
 drawn from its own stream of the seed (`random_field.py:build_faded_simulation`).
 `FieldDraw.delivery_at` and `FieldDraw.reaches` answer the planner's questions
 about a drawn field at any time (a link's noiseless delivery; whether two radios
-connect, optionally without some), and `build_simulation(keepalive_ms=...)`
+connect, optionally without some), `FieldDraw.average_delivery` gives the share
+of frames a link really delivers, and `build_simulation(keepalive_ms=...)`
 gives every radio a keep-alive heartbeat. `sim/scenarios/reroute_sweep.py`
-uses all three to kill the relay a flow is crossing on each of 40 fields and
+uses them to kill the relay a flow is crossing on each of 40 fields and
 time the reroute, comparing keep-alive settings on the fields measured under
 every one. It charges every packet lost before the failure, and after each
 reroute's first clean 2 s, to a cause (a loop, a marginal or a strong link,

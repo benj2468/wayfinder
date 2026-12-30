@@ -21,12 +21,12 @@ each says which.
 > did not predict; the fourth is the proof-starvation scare, which was a
 > mismeasurement rather than a gap.
 
-**Where the red team stands.** It runs 69 attacks and reports **59 held, 5 by
-design, 5 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
+**Where the red team stands.** It runs 75 attacks and reports **61 held, 7 by
+design, 7 gaps**. The wormhole (#121, §4's "Residual: wormhole") was the first
 gap, measured as a blackhole, and design 36 holds it except where the honest way
 reads TQ 0 after few hops: because one of its links is poor, because the
 outsider forges an advert that says so, or because both her radios hear relays of
-a longer way and those tell each other so. Those are three of the five, and need a
+a longer way and those tell each other so. Those are three of the seven, and need a
 mark on the wire (wf-rjwp, design 36 §11.2). The same wormhole beside
 honest links that lose a fifth of their frames is held on the ten seeds judged, but
 in one run of 60 it keeps the route for longer than the case allows (wf-7acx). An outsider
@@ -37,18 +37,22 @@ kind of jammer, and design 68 holds them (#296, §8.14). On LoRa they are held b
 slow: 8.5% of victims still lack the revocation 125 s after the jam, and the
 slowest seen learned it after 1,308 s (wf-rwt8, filed in #618). The fourth gap is now a
 captured member that relays adverts and drops data (§8.15), which no
-control-plane check can see. The fifth is the same captured member holding
+control-plane check can see. Delivery reports name it (design 46), but the route
+stays on it; where nothing is tracked, nothing names it either, which is the
+sixth. The seventh is that member repeating a recorded packet to the
+destination's host (§8.16, wf-7yh3). The fifth is the same captured member holding
 every frame for a second instead (§8.15): nothing is lost, so a delivery count
 passes it too, and nothing in the mesh measures latency. The same
 outsider naming one originator whose fingerprint changes every frame (#194) is
-held since the fetch stopped restarting on a fingerprint change. The five "by
+held since the fetch stopped restarting on a fingerprint change. The seven "by
 design" verdicts are not gaps in waiting: they are properties this mesh
 deliberately does not claim (no confidentiality; a revocation stamped in the
 same second as the certificate it cancels resolving toward revoked; an
 unbounded certificate lifetime being accepted while active revocation remains
 the backstop; no availability against a transmitter that spends the air, §8.13;
-and a wormhole that carries over a quarter of the data keeping the route, design
-36 §11.2). Each is argued where it is reported.
+a wormhole that carries over a quarter of the data keeping the route, design
+36 §11.2; and two ways for a captured member to have an honest one named in a
+delivery alarm, §8.16). Each is argued where it is reported.
 
 `sim/tests/test_red_team.py`'s `BASELINE` is the authority on that count. A
 regression flips a verdict in `red_team.py` and fails `BASELINE`; a new finding
@@ -2122,8 +2126,18 @@ close it. Design 36 sets it aside as a non-goal (§2): a member that accepts
 directed frames and drops them onward passes a per-hop delivery count, so its
 tail is an end-to-end problem for the data-plane signal of roadmap 2.1 (ml
 lane). In the diamond, `relay` receives every frame `field` sends it, so a
-per-hop count kept at `field` passes it too, and this verdict should stay
-`GAP` when design 36 ships.
+per-hop count kept at `field` passes it too, and this verdict stayed `GAP`
+when design 36 shipped.
+
+Design 46's end-to-end reports do see it. With every link tracking its data,
+`field` raises `data_not_delivered` against `relay` 8.0 s after the attack. The
+route does not move and delivery is still 0%, so the verdict is still `GAP`: an
+alarm does not deliver the data. Design 46 §4.4 expected "PARTIAL"; the battery
+has no such verdict, and one that reads better than `GAP` while everything is
+lost would mislead. Design 71 (proposed) would move the route. With tracking
+off, the default, there is no alarm at all, and that is a case of its own
+(`attack_insider_drops_where_nothing_is_tracked`, `GAP`). It also stands for a
+flow drawn onto a first link that does not track (design 46 §4.2).
 
 **Silence: held.** The firmware transmits nothing, control included. To its
 neighbours that is a member that died. Its OGMs stop, its path ages out, and
@@ -2177,6 +2191,45 @@ through `relay` before the attack.
 `test_insider.py::test_selective_forwarding_drops_data_while_the_route_looks_perfect`
 and `test_a_delaying_relay_delivers_late_while_the_route_looks_perfect` pin the
 primitive's own behaviour on a three-node chain.
+
+---
+
+## 8.16 The same member against delivery reports
+
+Design 46 has the destination report what arrived, and the source raise an alarm
+against the next hop whose data does not. These cases (wf-l9q7) ask what a
+captured member can do to those reports. All are on a signed mesh over perfect
+wires, so every loss is the attacker's. All but the fourth give the same verdict on
+the battery's own schedule and on three drawn ones.
+
+| The captured member | Verdict | Measured |
+|---|---|---|
+| forwards each header with its payload zeroed or stripped | `HELD` | blamed after 8.0 s, as when it just drops |
+| drops the data and replays recorded data and reports | `HELD` | blamed after 8.0 s; replaying while it carries everything blames nobody |
+| drops only the reports of a flow it does not carry | `BY DESIGN` | the honest `good` is blamed after 7.2 s; all data arrives, route unmoved |
+| replays old data to hold all 32 of `hq`'s rows | `BY DESIGN` | a member that starts then blames the honest `good` after 8.0 s; all data arrives, route unmoved |
+| sends a recorded packet again, 45 s later | `GAP` | `hq`'s host is handed it a second time, tracked or not |
+
+**What it cannot do** is drop data and have it read as delivered. That takes the
+end-to-end key, which only the two ends hold.
+
+**What it can do** is have an honest relay named. Both ways are limits design 46
+states (§4.2, §4.4) and Ben accepted. They are `BY DESIGN` only while the alarm
+is all they cost: both cases turn to `GAP` if the route leaves `good` or a
+packet is lost. **So a change that routes by this signal (design 71) meets them
+here**, and has to answer them.
+
+**The repeated packet** is open: wf-7yh3 asks whether the destination should
+refuse it. The attacker needs a member's keys, and can repeat only what it
+carried, but at a time of its choosing. The verdict follows that decision.
+
+Reproduced by `attack_insider_forwards_junk`,
+`attack_insider_replays_over_its_dropping`,
+`attack_insider_drops_delivery_reports`,
+`attack_insider_holds_every_delivery_row` and
+`attack_insider_replays_a_packet_to_the_host`.
+`test_nobody_is_blamed_while_the_relay_is_honest` is the control for the false
+alarms.
 
 ---
 

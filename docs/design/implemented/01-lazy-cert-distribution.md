@@ -345,10 +345,23 @@ and drops it. So:
   anchor-verified. Truncation to 8 bytes only needs collision-resistance among
   legitimate certs.
 - **Rotation/replay:** a changed fingerprint triggers a re-fetch; an attacker
-  can't forge a cert that verifies. Replaying an old `(fingerprint, OGM, sig)`
-  triple is bounded by existing OGM seqno replay protection and by cert validity
-  windows (expired certs are rejected by `verify_cert`). No new replay surface
-  beyond today.
+  can't forge a cert that verifies. An OGM is verified, and its cert cached,
+  before the engine looks at its seqno, so one recorded before a renewal put the
+  old cert back in the cache for as long as that was valid. The member's own
+  OGMs then missed on their fingerprint. So `cache_neighbor` refuses a cert
+  issued before the one it holds, unless that one has not come in for ten
+  minutes (`NEWER_CERT_KEPT_SECS`): a node that restarts without its renewed cert
+  goes back to the older one. Any OGM under the newer cert counts, also one with
+  only its fingerprint. An outsider who replays recorded OGMs can still do two
+  things:
+  - Put the old cert in the cache of a node that has not heard the newer one for
+    ten minutes, or no longer holds it (it restarted, or reused the slot). The
+    next full cert undoes that.
+  - Keep a member that did restart under its older cert from being taken back, by
+    replaying an OGM from under the newer one at least every ten minutes. The
+    member's fingerprint OGMs and its `CertReply` are then refused until it renews
+    again or the older cert expires. Its OGMs with the full cert still verify.
+    Before this check the same replay did the same harm.
 - **Logging:** obey the repo rules — never log cert bytes. Fingerprints, MACs,
   and lengths only; parse failures of remotely-supplied req/reply frames are
   `trace!`, not `warn!`.

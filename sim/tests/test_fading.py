@@ -305,7 +305,12 @@ def test_the_planners_view_includes_the_shadows():
     assert isinstance(field.radio, Faded)
     a, b = field.names[:2]
     at = [m.position(0.0) for m in field.mobilities]
-    assert field.delivery_at(a, b, 0.0) == field.radio.average_delivery(at[0], at[1])
+    radio = field.radio
+    quiet = dataclasses.replace(
+        radio, base=dataclasses.replace(radio.base, noise_sigma_db=0.0)
+    )
+    assert field.delivery_at(a, b, 0.0) == quiet.average_delivery(at[0], at[1])
+    assert field.average_delivery(a, b, 0.0) == radio.average_delivery(at[0], at[1])
 
 
 def test_a_faded_field_runs_with_traffic():

@@ -59,9 +59,11 @@ heap = 1_024
 
 # NUCLEO-WL55JC relay, the tightest part. CI measured flash 211,112 of
 # 258,048, statics 30,024 of 65,536. Its stack (`just stack-budget-wl55jc`)
-# runs out before its statics budget would.
+# runs out before its statics budget would. The flash budget was raised by 1 KiB
+# on 2026-12-29: with #622, #627 and #643 merged, a local build measured 232,552,
+# over the old budget of 232,448. The part has 25 KB beyond that.
 [boards.wl55jc]
-flash = 232_448
+flash = 233_472
 statics = 33_792
 heap = 2_048
 

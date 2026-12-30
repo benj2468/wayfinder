@@ -265,8 +265,10 @@ jobs:
           fetch-depth: 0
       # A PR's checkout is the PR merged onto its base, so `HEAD^1..HEAD` is
       # what merging would add.
+      # The template picks what a public log says about a leak: `--verbose` also
+      # prints the text beside it, which can hold part of another secret.
       # As the runner user, so git does not refuse a checkout it does not own.
-      - run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 git --no-banner --redact --exit-code 1 --log-opts="$LOG_OPTS" .
+      - run: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 git --no-banner --redact --report-format=template --report-template=.github/gitleaks-report.tmpl --report-path=- --exit-code 1 --log-opts="$LOG_OPTS" .
         env:
           LOG_OPTS: ${{ github.event_name == 'pull_request' && 'HEAD^1..HEAD' || '--full-history --all' }}
   # clippy fully subsumes a plain `cargo build` (it still fails on any compile
@@ -810,7 +812,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: >-
-          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock -- sh -c 'uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
+          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock --extra .github/gitleaks-report.tmpl --extra .github/workflows/secret-scan.yml --extra containers/Dockerfile -- sh -c 'uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

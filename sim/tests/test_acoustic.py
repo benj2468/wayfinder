@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 from random import Random
+from statistics import fmean
 
 import pytest
 
@@ -91,12 +92,16 @@ def test_a_higher_pitch_does_not_carry_as_far():
     assert low.mean_snr_db(3000.0) > CLEAN.mean_snr_db(3000.0)
 
 
-def test_noise_varies_a_frames_snr_but_not_the_average():
+def test_noise_varies_a_frames_snr_and_lowers_a_good_links_average():
     noisy = dataclasses.replace(CLEAN, noise_sigma_db=3.0)
-    a, b = Vec3(0, 0, -10), Vec3(3300, 0, -10)
+    a, b = Vec3(0, 0, -10), Vec3(3000, 0, -10)
     rng = Random(1)
     assert len({noisy.evaluate(a, b, 0.0, rng).metrics.quality for _ in range(20)}) > 1
-    assert noisy.average_delivery(a, b) == CLEAN.average_delivery(a, b)
+    seen = fmean(
+        noisy.evaluate(a, b, 0.0, rng).delivery_probability for _ in range(20_000)
+    )
+    assert noisy.average_delivery(a, b) == pytest.approx(seen, abs=0.01)
+    assert noisy.average_delivery(a, b) < CLEAN.average_delivery(a, b) - 0.02
     assert isinstance(noisy, Averaging)
 
 

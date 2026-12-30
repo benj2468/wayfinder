@@ -3,6 +3,15 @@
 
 use super::*;
 
+/// How long after a member's certificate last came in an older one of the
+/// member's is still refused, in seconds. Some certificate comes with most OGMs,
+/// and those are at most 128 s apart on the slowest link.
+///
+/// Not until the newer one expires: a member that restarts without its renewed
+/// certificate goes back to the one before. Replaying an OGM from under the
+/// newer one keeps that member waiting (design 01 §8).
+const NEWER_CERT_KEPT_SECS: u32 = 600;
+
 impl<
     const MAX_NEIGHBOR_KEYS: usize,
     const MAX_REVOKED: usize,
@@ -671,6 +680,13 @@ impl<
     /// take every slot that comes free and shut newcomers out until it stops.
     /// It cannot take a slot from a neighbor in use.
     ///
+    /// # When the member has a newer certificate
+    ///
+    /// Refused while the newer one came in within [`NEWER_CERT_KEPT_SECS`]. A
+    /// certificate stays valid for days after a renewal replaced it, and anyone
+    /// can send an OGM from that time again. Taking the old one back would cost
+    /// this node every OGM that names the new one by fingerprint.
+    ///
     /// # When the address is taken
     ///
     /// One address, one identity, for as long as that identity's certificate
@@ -760,7 +776,7 @@ impl<
     ///   boundary. It can no longer obtain one, so what remains is the ordering
     ///   between two genuine colliding members — and the alarm is what makes
     ///   the collision visible either way.
-    pub(super) fn cache_neighbor(&mut self, keys: NeighborKeys) -> Cached {
+    pub(super) fn cache_neighbor(&mut self, mut keys: NeighborKeys) -> Cached {
         if self.identity_conflict(keys.cert.mac, &keys.cert.ed_pubkey) {
             Self::report_identity_conflict(keys.cert.mac, &keys.cert.ed_pubkey);
             return Cached::RefusedLiveIdentity;
@@ -773,21 +789,25 @@ impl<
             self.unjudged_admissions = self.unjudged_admissions.saturating_add(1);
         }
 
+        let now = self.now_secs();
+        keys.cert_heard = now;
         if let Some(slot) = self
             .neighbors
             .iter_mut()
             .find(|n| n.cert.mac == keys.cert.mac)
         {
-            // The hold was earned by an identity, not by an address.
-            let held_until = if slot.cert.ed_pubkey == keys.cert.ed_pubkey {
-                slot.held_until
-            } else {
-                0
-            };
+            // The hold was earned by an identity, not by an address, and only
+            // one identity's certificates replace each other in order.
+            if slot.cert.ed_pubkey == keys.cert.ed_pubkey {
+                if keys.raw_cert.not_before.get() < slot.raw_cert.not_before.get()
+                    && now.saturating_sub(slot.cert_heard) < NEWER_CERT_KEPT_SECS
+                {
+                    return Cached::RefusedOlder;
+                }
+                keys.held_until = slot.held_until;
+            }
             *slot = keys;
-            slot.held_until = held_until;
         } else if self.neighbors.push(keys).is_err() {
-            let now = self.now_secs();
             let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now) else {
                 crate::load::report_full_table(Severity::Warning, "neighbor_keys");
                 return Cached::RefusedFull;
@@ -2529,5 +2549,118 @@ mod tests {
         }
         assert!((1..=2).all(|n| !node.has_live_key(mac(n))));
         assert!((3..=6).all(|n| node.has_live_key(mac(n))));
+    }
+
+    /// Member 2 before and after a renewal, and a node that heard it renew. The
+    /// old certificate is still valid, as it is for a quarter of its life.
+    fn renewed(authority: &Authority) -> (OgmAuth, OgmAuth, OgmAuth<4, 4, 2, 2>) {
+        let clock = Clocked::At(100);
+        let mut old = member_issued_at(authority, 2, mac(2), 10, 1000, clock);
+        let mut new = member_issued_at(authority, 2, mac(2), 90, 4000, clock);
+        let mut node = small_node(authority);
+        hear_again(&mut node, &mut old, 1);
+        hear_again(&mut node, &mut new, 2);
+        old.spend_cert_announcement();
+        new.spend_cert_announcement();
+        (old, new, node)
+    }
+
+    /// `node`'s verdict on `peer`'s OGM `seqno` with only a fingerprint in it.
+    fn hears_fingerprint(
+        node: &mut OgmAuth<4, 4, 2, 2>,
+        peer: &mut OgmAuth,
+        seqno: u32,
+    ) -> OgmVerdict {
+        let (mut buf, len) = bare_ogm(Mac(peer.cert.node_mac), seqno);
+        let len = peer.augment_ogm_lazy(0, &mut buf, len).expect("augment");
+        node.verify_ogm(&buf[..len])
+    }
+
+    /// Anyone can record an OGM and send it again after its sender renewed. It
+    /// must not bring the old certificate back, or the member's own OGMs, which
+    /// name the new one by fingerprint, are refused.
+    #[test]
+    fn a_replayed_ogm_does_not_bring_back_the_certificate_from_before_a_renewal() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut old, mut new, mut node) = renewed(&authority);
+        for seqno in 3..=12 {
+            hear_again(&mut node, &mut old, 1);
+            assert_eq!(
+                hears_fingerprint(&mut node, &mut new, seqno),
+                OgmVerdict::Verified,
+                "OGM {seqno}"
+            );
+        }
+    }
+
+    /// The old certificate stays out for as long as the member is heard, even if
+    /// all it sends is fingerprints: on the slowest link its full certificates
+    /// are 1024 s apart, longer than [`NEWER_CERT_KEPT_SECS`].
+    #[test]
+    fn fingerprints_alone_keep_the_certificate_from_before_a_renewal_out() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut old, mut new, mut node) = renewed(&authority);
+        for (seqno, t) in (3..).zip((220..=940).step_by(120)) {
+            node.set_time(Duration::from_secs(t), Clocked::At(t));
+            hear_again(&mut node, &mut old, 1);
+            // Never due a full certificate.
+            new.spend_cert_announcement();
+            assert_eq!(
+                hears_fingerprint(&mut node, &mut new, seqno),
+                OgmVerdict::Verified,
+                "at {t} s"
+            );
+        }
+    }
+
+    /// The same without lazy certificates. Over BLE a revocation rides only
+    /// beside a fingerprint, so the revoked radio itself could keep a node from
+    /// hearing of it.
+    #[test]
+    fn a_replayed_ogm_does_not_hold_back_a_revocation_over_ble() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut old, mut new, mut node) = renewed(&authority);
+        hears_neighbor_without_revocations(&mut new, 100, 0);
+        assert!(new.ingest_revocation(&authority.revoke(mac(9), 95, 5000)));
+        for seqno in 3..=12 {
+            hear_again(&mut node, &mut old, 1);
+            let (mut buf, len) = bare_ogm(mac(2), seqno);
+            // What BLE leaves an OGM: 270 B less the link header.
+            let len = new.augment_ogm(0, &mut buf[..256], len).expect("augment");
+            let _ = node.verify_ogm(&buf[..len]);
+        }
+        assert!(node.revoked_macs().any(|m| m == mac(9)));
+    }
+
+    /// A `CertReply` is not signed by its sender either. The old certificate in
+    /// one does not count as the answer, so the fetch stays open.
+    #[test]
+    fn a_reply_with_the_certificate_from_before_a_renewal_is_refused() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (old, new, mut node) = renewed(&authority);
+        let mut buf = [0u8; 512];
+        node.build_cert_request(mac(2), [0xAA; 8], mac(2), &mut buf)
+            .expect("the first request is sent");
+        assert!(!node.ingest_cert_reply(old.cert.as_bytes()));
+        assert_eq!(node.in_flight_cert_requests_occupancy().0, 1);
+        assert!(node.ingest_cert_reply(new.cert.as_bytes()));
+    }
+
+    /// A node that did not save its renewed certificate restarts under the one
+    /// before. Its neighbours take the old one back once the newer one has not
+    /// come in for a while. Someone who replays an OGM from under the newer one
+    /// can prevent that (design 01 §8).
+    #[test]
+    fn a_node_that_restarts_under_its_older_certificate_is_heard_again() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut old, _, mut node) = renewed(&authority);
+        for (seqno, t) in (1..).zip((120..=720).step_by(60)) {
+            node.set_time(Duration::from_secs(t), Clocked::At(t));
+            hear_again(&mut node, &mut old, seqno);
+        }
+        assert_eq!(
+            hears_fingerprint(&mut node, &mut old, 20),
+            OgmVerdict::Verified
+        );
     }
 }

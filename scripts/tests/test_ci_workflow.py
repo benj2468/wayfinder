@@ -39,6 +39,9 @@ def hashed_paths(step):
         ("python", "www/sim/sandbox/presets"),
         ("python", "www/sim/data"),
         ("python", "libs/wayfinder-sandbox/tests/parity"),
+        ("python", ".github/gitleaks-report.tmpl"),
+        ("python", ".github/workflows/secret-scan.yml"),
+        ("python", "containers/Dockerfile"),
         ("web", "assets/logo"),
     ],
 )
@@ -118,3 +121,31 @@ def test_ci_runs_every_benchmark_once():
         WORKFLOW,
         re.MULTILINE,
     )
+
+
+def gitleaks_args(workflow):
+    """The image and arguments of the workflow's one gitleaks command, less the
+    commits it scans."""
+    [command] = re.findall(r"docker run .*gitleaks:.*", workflow)
+    args = shlex.split(command)
+    image = next(i for i, arg in enumerate(args) if "gitleaks:" in arg)
+    return [arg for arg in args[image:] if not arg.startswith("--log-opts=")]
+
+
+def test_a_failed_secret_scan_names_the_commit_and_not_the_secret():
+    """gitleaks alone prints only how many leaks it found. `--verbose` prints
+    the text around each one, which can hold part of another secret, and the
+    log is public. So a template picks the fields."""
+    args = gitleaks_args(WORKFLOW)
+    template = ".github/gitleaks-report.tmpl"
+    assert {
+        "--redact",
+        "--report-format=template",
+        f"--report-template={template}",
+        "--report-path=-",
+    } <= set(args)
+    assert "--verbose" not in args
+    fields = set(re.findall(r"\.[A-Z]\w*", (ROOT / template).read_text()))
+    assert fields == {".RuleID", ".File", ".StartLine", ".Commit"}
+    daily = (ROOT / ".github/workflows/secret-scan.yml").read_text()
+    assert gitleaks_args(daily) == args

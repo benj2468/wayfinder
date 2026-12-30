@@ -480,7 +480,8 @@ def run_episode(
         if turned and any(h.receiver == insider.node for h in route[:-1]):
             return False
         return all(
-            dice.random() < drawn.delivery_at(h.sender, h.receiver, t_s) for h in route
+            dice.random() < drawn.average_delivery(h.sender, h.receiver, t_s)
+            for h in route
         )
 
     counts = [

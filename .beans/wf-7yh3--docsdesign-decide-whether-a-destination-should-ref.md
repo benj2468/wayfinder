@@ -27,3 +27,5 @@ parent: wf-7m5g
 2. Have the destination refuse a repeat of tracked data on a signed mesh, by its sequence number. That covers only sources that hold a ledger row (32 on a host), and must not refuse data that is only late.
 
 Recommended: 1, unless a host on the mesh is known to act on unprotected datagrams. Encrypting all traffic (#601) may settle it too. wf-l9q7 judges this insider in the red-team battery and should weigh it.
+
+**In the red-team battery (wf-l9q7).** `attack_insider_replays_a_packet_to_the_host` sends one recorded packet again 45 s later and the host is handed it twice, on a tracked link and on an untracked one, so the gap in untracked unicast is now measured. The case is `GAP` until this is decided: with option 1 it becomes `BY DESIGN`, with option 2 `HELD` for tracked data only.
