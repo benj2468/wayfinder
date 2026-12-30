@@ -126,7 +126,7 @@ BASELINE = {
     "attack_spread_jammed_revocation_flood_on_hopping_lora": red_team.HELD,  # design 68
     "attack_replayed_ogms_keep_revocations_on_the_air": red_team.HELD,  # design 68 §6
     # --- a captured member: genuine keys, misbehaving firmware (§8.15) ---
-    "attack_insider_selective_forwarding": red_team.GAP,
+    "attack_insider_selective_forwarding": red_team.HELD,  # design 71
     "attack_insider_goes_silent": red_team.HELD,
     "attack_insider_holds_every_frame": red_team.GAP,
     # --- the same member against delivery reports (design 46, §8.16) ---
@@ -452,9 +452,9 @@ def test_each_delivery_report_verdict_is_not_one_seeds_draw(attack, seed):
 
 
 def test_tracking_names_the_dropper_and_nobody_else():
-    """`attack_insider_selective_forwarding` is a GAP with tracking on or off,
-    because the route never moves. What tracking adds is the alarm, so it is
-    pinned here."""
+    """The alarm is what `attack_insider_selective_forwarding`'s HELD rests on:
+    with tracking on it names the relay, and design 71 moves the route off it.
+    With tracking off nobody is named, so it is pinned here."""
     drops = red_team.Insider.selective_forwarding()
     tracked = red_team._insider_run(drops, tracked=True)
     assert set(tracked.blamed) == {"relay"} and tracked.blamed["relay"] < 15.0
