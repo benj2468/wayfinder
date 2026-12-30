@@ -135,6 +135,7 @@ BASELINE = {
     "attack_insider_replays_over_its_dropping": red_team.HELD,
     "attack_insider_drops_delivery_reports": red_team.BY_DESIGN,
     "attack_insider_holds_every_delivery_row": red_team.BY_DESIGN,
+    "attack_insider_takes_a_chosen_flow": red_team.GAP,  # wf-c8vn, design 71 §5
     "attack_insider_replays_a_packet_to_the_host": red_team.GAP,  # wf-7yh3
 }
 """Expected verdict per attack — the baseline the ``09-mesh-auth-gaps.md`` design
@@ -444,6 +445,7 @@ def test_the_replayed_proof_verdict_is_not_one_seeds_draw(seed):
         "attack_insider_replays_over_its_dropping",
         "attack_insider_drops_delivery_reports",
         "attack_insider_replays_a_packet_to_the_host",
+        "attack_insider_takes_a_chosen_flow",
     ],
 )
 def test_each_delivery_report_verdict_is_not_one_seeds_draw(attack, seed):
@@ -469,6 +471,29 @@ def test_nobody_is_blamed_while_the_relay_is_honest():
     assert honest.blamed == {} and honest.after == 1.0
     assert honest.path == ("field", "good", "hq")
     assert honest.way_back == ("hq", "relay", "field")
+
+
+def test_a_chosen_flow_is_by_design_within_what_design_71_accepted(monkeypatch):
+    """Design 71 §8 decision 2 accepted the chosen flow at up to 34 points lost
+    in the worst run. The case is a gap only beyond that, so it reads BY DESIGN
+    once the router pays no more than was accepted (wf-c8vn), and GAP again if
+    the honest relay is no longer what the alarm names."""
+    real = red_team.run_chosen_flow
+
+    def at(delivered, alarmed_n=True):
+        def run(*args, **kwargs):
+            return dataclasses.replace(
+                real(*args, **kwargs), delivered=delivered, alarmed_n=alarmed_n
+            )
+
+        return run
+
+    monkeypatch.setattr(red_team, "run_chosen_flow", at(0.70))
+    assert red_team.attack_insider_takes_a_chosen_flow().verdict == red_team.BY_DESIGN
+    monkeypatch.setattr(red_team, "run_chosen_flow", at(0.60))
+    assert red_team.attack_insider_takes_a_chosen_flow().verdict == red_team.GAP
+    monkeypatch.setattr(red_team, "run_chosen_flow", at(1.0, alarmed_n=False))
+    assert red_team.attack_insider_takes_a_chosen_flow().verdict == red_team.HELD
 
 
 def test_junk_that_no_alarm_answers_is_a_gap(monkeypatch):
