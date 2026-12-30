@@ -120,4 +120,9 @@ for required in index.html styles.css mesh.js favicon.svg wayfinder-mark.svg _he
   [ -f "$out/$required" ] || { echo "build-site: missing $required in $out" >&2; exit 1; }
 done
 
+# Last, once every asset holds its final bytes: give each stylesheet and
+# script link a content hash, so a deploy can never be served with a stale
+# copy from Cloudflare's edge cache or a browser's (see the script).
+python3 "$root/scripts/stamp-assets.py" "$out"
+
 echo "build-site: $out ($(find "$out" -type f | wc -l | tr -d ' ') files)"
