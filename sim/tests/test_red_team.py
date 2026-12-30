@@ -129,6 +129,13 @@ BASELINE = {
     "attack_insider_selective_forwarding": red_team.GAP,
     "attack_insider_goes_silent": red_team.HELD,
     "attack_insider_holds_every_frame": red_team.GAP,
+    # --- the same member against delivery reports (design 46, §8.16) ---
+    "attack_insider_drops_where_nothing_is_tracked": red_team.GAP,
+    "attack_insider_forwards_junk": red_team.HELD,
+    "attack_insider_replays_over_its_dropping": red_team.HELD,
+    "attack_insider_drops_delivery_reports": red_team.BY_DESIGN,
+    "attack_insider_holds_every_delivery_row": red_team.BY_DESIGN,
+    "attack_insider_replays_a_packet_to_the_host": red_team.GAP,  # wf-7yh3
 }
 """Expected verdict per attack — the baseline the ``09-mesh-auth-gaps.md`` design
 doc records. A newly-succeeding attack (or a fix that closes a gap) must flip the
@@ -422,6 +429,67 @@ def test_the_replayed_proof_verdict_is_not_one_seeds_draw(seed):
     the defence."""
     finding = red_team.attack_replayed_proof_after_restart(seed=seed)
     assert finding.verdict == red_team.HELD, finding.detail
+
+
+# --- a captured member against delivery reports (design 46) ------------------
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize(
+    "attack",
+    [
+        "attack_insider_selective_forwarding",
+        "attack_insider_drops_where_nothing_is_tracked",
+        "attack_insider_forwards_junk",
+        "attack_insider_replays_over_its_dropping",
+        "attack_insider_drops_delivery_reports",
+        "attack_insider_replays_a_packet_to_the_host",
+    ],
+)
+def test_each_delivery_report_verdict_is_not_one_seeds_draw(attack, seed):
+    finding = getattr(red_team, attack)(seed=seed)
+    assert finding.verdict == BASELINE[attack], finding.detail
+
+
+def test_tracking_names_the_dropper_and_nobody_else():
+    """`attack_insider_selective_forwarding` is a GAP with tracking on or off,
+    because the route never moves. What tracking adds is the alarm, so it is
+    pinned here."""
+    drops = red_team.Insider.selective_forwarding()
+    tracked = red_team._insider_run(drops, tracked=True)
+    assert set(tracked.blamed) == {"relay"} and tracked.blamed["relay"] < 15.0
+    assert red_team._insider_run(drops).blamed == {}
+
+
+def test_nobody_is_blamed_while_the_relay_is_honest():
+    """The control for the false alarms: the layouts raise none by themselves,
+    and the uneven one does send data and reports different ways."""
+    assert red_team._insider_run(None, tracked=True).blamed == {}
+    honest = red_team._report_path_run(None)
+    assert honest.blamed == {} and honest.after == 1.0
+    assert honest.path == ("field", "good", "hq")
+    assert honest.way_back == ("hq", "relay", "field")
+
+
+def test_junk_that_no_alarm_answers_is_a_gap(monkeypatch):
+    """The two HELD verdicts rest on the source's alarm, so losing it must turn
+    them, even though the plain dropper they are compared with loses it too."""
+    real_run = red_team._insider_run
+
+    def silent(*args, **kwargs):
+        return dataclasses.replace(real_run(*args, **kwargs), blamed={})
+
+    monkeypatch.setattr(red_team, "_insider_run", silent)
+    assert red_team.attack_insider_forwards_junk().verdict == red_team.GAP
+    assert red_team.attack_insider_replays_over_its_dropping().verdict == red_team.GAP
+
+
+def test_a_relay_that_replays_nothing_gets_no_verdict(monkeypatch):
+    """`Simulation.replay` sends nothing while the node holds no key for the
+    neighbour. The case would then read HELD without having been run."""
+    monkeypatch.setattr(red_team.Simulation, "replay", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="replayed only 0 of 600"):
+        red_team.attack_insider_replays_over_its_dropping()
 
 
 # --- a seed draws the members' ogm schedule ---------------------------------

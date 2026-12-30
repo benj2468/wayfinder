@@ -1144,7 +1144,10 @@ first hop that sends into it. It does not see the loop itself.
     attracts the route through an untracked first hop is **GAP** (§4.2): it
     drops unwatched, and only the §5 tracked/untracked split shows the move. A smaller `MAX_REPORTING_SOURCES` lowers that bar
     proportionally, which is one reason a host's profile keeps 32. The
-    verdict is the security engineer's to give (§7.4).
+    verdict is the security engineer's to give (§7.4). **Given (wf-l9q7):** `GAP`
+    in both configurations, because the battery has no `PARTIAL` and the data is
+    lost either way. With tracking on, the alarm names the relay after 8.0 s
+    (design 09 §8.15).
 
 - **No key for the other end.** Both tags need `K_SD`, which the key cache
   holds only while it has room for the other endpoint's certificate
@@ -1400,12 +1403,16 @@ None of this needs a Rust change from the ml lane (1 and 2 are built, wf-mcj9):
    cases on those primitives, **header-only/junk forwarding**, **frame and
    report replay** and **report-path dropper**, and re-judges the
    selective-forwarding case (roadmap S.4), **with `track_data` on every
-   interface**. For a design that detects and does not avoid, the expected
-   verdict there is PARTIAL: the forwarder is always flagged and keeps its
+   interface**. For a design that detects and does not avoid, the
+   verdict there is `GAP` (this doc first expected PARTIAL, which the battery
+   does not have, §4.4): the forwarder is always flagged and keeps its
    route, and the alarm can be made noisy by §4.4's replay-held rows and
    §4.2's report-path dropper. With any interface untracked, an insider that
    attracts the route through an untracked first hop is a GAP (§4.2), and
-   the case says which configuration it ran.
+   the case says which configuration it ran. **Built (wf-l9q7)**, with the
+   verdicts in design 09 §8.16: junk and replays do not hide a dropper
+   (`HELD`), and the report-path dropper and the replay-held rows have an
+   honest hop blamed without moving its route (`BY DESIGN`).
 
 
 ## 8. Alternatives considered
