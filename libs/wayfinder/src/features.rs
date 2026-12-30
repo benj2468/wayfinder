@@ -114,7 +114,11 @@ pub struct LinkFeatures {
     pub tx_data: bool,
     /// Receive data-plane traffic (unicast, multicast, *and* broadcast) on this
     /// link: accept it to deliver locally, forward onward, or bridge onto other
-    /// links.  `false` drops inbound data before the engine sees it.
+    /// links.  `false` drops inbound data before the engine sees it, and so also
+    /// withholds re-floods of others' OGMs here: each would offer a route
+    /// through this node that it then drops.  This node's own OGM still goes
+    /// out (with [`tx_ogm`](Self::tx_ogm)), so its neighbours there see it, and
+    /// data they send to it on this link is dropped as configured.
     pub rx_data: bool,
     /// Send keep-alive heartbeats on this link at the given cadence. `None`
     /// (the default) disables keep-alive transmission entirely — the
