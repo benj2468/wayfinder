@@ -812,7 +812,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: >-
-          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock --extra .github/gitleaks-report.tmpl --extra .github/workflows/secret-scan.yml -- sh -c 'uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
+          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock --extra .github/gitleaks-report.tmpl --extra .github/workflows/secret-scan.yml --extra containers/Dockerfile -- sh -c 'uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
