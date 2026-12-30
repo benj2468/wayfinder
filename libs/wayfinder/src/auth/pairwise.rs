@@ -2551,6 +2551,77 @@ mod tests {
         assert!((3..=6).all(|n| node.has_live_key(mac(n))));
     }
 
+    /// `node` verifies an OGM of member `n`'s that `sender` put on the air: the
+    /// member itself, or a relay.
+    fn heard_from(authority: &Authority, node: &mut OgmAuth<4, 4, 2, 2>, n: u8, sender: Mac) {
+        let mut peer = member(authority, n, mac(n), 1_000_000);
+        let (mut buf, len) = bare_ogm(mac(n), 1);
+        let len = peer.augment_ogm(0, &mut buf, len).expect("augment");
+        assert_eq!(
+            node.verify_ogm_from(sender, &buf[..len]),
+            OgmVerdict::Verified
+        );
+    }
+
+    /// wf-0mj5: a node hears of every originator in the mesh, and in a mesh far
+    /// larger than its key cache the distant ones arrive faster than a
+    /// neighbour can be challenged and answer. Their keys must not push out a
+    /// neighbour's before it has had the chance to earn a hold.
+    #[test]
+    fn relayed_originators_cannot_push_out_a_neighbours_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=3 {
+            heard_from(&authority, &mut node, n, mac(n));
+        }
+        for n in 4..40 {
+            heard_from(&authority, &mut node, n, mac(1));
+            assert!(
+                (1..=3).all(|m| node.has_live_key(mac(m))),
+                "pushed out by originator {n}"
+            );
+            assert!(node.has_live_key(mac(n)), "originator {n} got no slot");
+        }
+    }
+
+    /// The rule above must not lock a neighbour out: with every slot taken by a
+    /// neighbour nobody is using yet, a new neighbour still gets one, and an
+    /// originator heard only through a relay does not.
+    #[test]
+    fn a_new_neighbour_displaces_an_unused_one_but_a_relayed_originator_does_not() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=4 {
+            heard_from(&authority, &mut node, n, mac(n));
+        }
+        heard_from(&authority, &mut node, 5, mac(1));
+        assert!(
+            !node.has_live_key(mac(5)),
+            "a relayed originator took a slot"
+        );
+        assert!((1..=4).all(|m| node.has_live_key(mac(m))));
+
+        heard_from(&authority, &mut node, 6, mac(6));
+        assert!(node.has_live_key(mac(6)), "a new neighbour got no slot");
+        assert!(!node.has_live_key(mac(1)), "the first cached goes first");
+    }
+
+    /// A neighbour that has not been heard from itself for a hold's length is
+    /// treated as one heard through a relay: it may have moved away.
+    #[test]
+    fn a_neighbour_not_heard_directly_for_a_hold_gives_its_slot_up() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        node.set_key_hold(Duration::from_secs(60));
+        for n in 1..=4 {
+            heard_from(&authority, &mut node, n, mac(n));
+        }
+        node.set_time(Duration::from_secs(161), Clocked::At(161));
+        heard_from(&authority, &mut node, 5, mac(1));
+        assert!(node.has_live_key(mac(5)));
+        assert!(!node.has_live_key(mac(1)));
+    }
+
     /// Member 2 before and after a renewal, and a node that heard it renew. The
     /// old certificate is still valid, as it is for a quarter of its life.
     fn renewed(authority: &Authority) -> (OgmAuth, OgmAuth, OgmAuth<4, 4, 2, 2>) {

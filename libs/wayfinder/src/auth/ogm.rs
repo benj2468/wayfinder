@@ -411,6 +411,11 @@ impl<
     /// be resolved). Either way the signature is checked the same way, over
     /// the *whole* cert bytes (wire or cached) — the fingerprint only selects
     /// which cert to check against, it is never itself a trust boundary.
+    pub fn verify_ogm_from(&mut self, _sender: Mac, payload: &[u8]) -> OgmVerdict {
+        self.verify_ogm(payload)
+    }
+
+    #[allow(missing_docs)]
     pub fn verify_ogm(&mut self, payload: &[u8]) -> OgmVerdict {
         if payload.len() < OGM_HDR {
             tracing::trace!("auth: dropping OGM shorter than its header");
