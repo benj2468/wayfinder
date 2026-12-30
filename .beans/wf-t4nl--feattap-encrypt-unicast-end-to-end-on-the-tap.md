@@ -24,7 +24,7 @@ Done when:
 
 - IPv4, IPv6 and a non-IP frame cross a relay that cannot read them
 - a plain unicast frame from the mesh is refused, and nothing leaves plain in `strict`
-- a frame whose `src` is not the session's peer or one of its clients, or whose `dst` is not this node or one of its clients, is dropped and counted
+- a frame whose `src` is not the session's peer, or whose `dst` is not this node, is dropped and counted
 - revoking a member ends its session, and a member whose clock went back recovers
 - an address belongs to the first member that claimed it, and another's claim raises an alarm. A claim ends, and is limited, as §3.6 says
 - a computed IPv6 address is answered locally and cannot be taken

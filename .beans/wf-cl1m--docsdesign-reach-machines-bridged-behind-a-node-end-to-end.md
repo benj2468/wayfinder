@@ -1,0 +1,19 @@
+---
+# wf-cl1m
+title: 'docs(design): reach machines bridged behind a node end to end'
+status: draft
+type: feature
+priority: normal
+tags:
+    - area::auth
+    - type::security
+created_at: 2026-12-30T16:00:00Z
+updated_at: 2026-12-30T16:00:00Z
+parent: wf-w1rg
+blocked_by:
+    - wf-t4nl
+---
+
+🤖 Design 70 §3.2 seals unicast only for a member's own MAC. A machine bridged behind a node's TAP (the Orin's Ethernet port after wf-r5on) has no member to seal for: nothing on `main` records which node a machine is behind, since a destination with no route is taken to be one hop away (`libs/wayfinder/src/lib.rs:3710`).
+
+The design must say: how a node announces a machine behind it and how that announcement is signed, who may claim a MAC (a member must not be able to announce another's machine, the §3.6 problem one layer down), when a claim ends, the table's size, and the airtime. Until it lands, such machines' unicast is dropped under `strict` and plain under `check`.
