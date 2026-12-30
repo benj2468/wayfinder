@@ -30,13 +30,15 @@ The four pages publish the median of several runs, and the headlines give the ra
 
 | showcase | headline | now |
 | --- | --- | --- |
-| `crowded_lora.py`, 15 networks | sensors at 95% delivery, adverts every 30 minutes | 14 in half the networks, 8 in three in four |
+| `crowded_lora.py`, 15 networks | sensors at 95% delivery, adverts every 30 minutes | 14 (10 of 15 networks deliver there) |
 | `scale.py`, 5 runs | delivered at 144 radios, weaker direction (from HQ) | 88% (88-89%) |
 | `satellite_relay.py`, 5 flights | longest gap, one plane | 26-44 min |
 | `satellite_relay.py` | deepest path | replaced: 63% of routed time crosses between satellites |
 | `mountain_relay.py`, 15 flights | in touch, summit relays | 77% (75-80%) |
 
+- The LoRa figure is 14 on two more sets of 15 networks as well (seeds 15-29 and 30-44).
 - The 7-hop satellite path was a transient: 0 to 4 of about 6,560 samples per flight, so "deepest path" is gone from the page.
 - The satellite page said links only close inside a plane. That was wrong: the split shells cross between satellites for 44% and 35% of routed time. It now says only one plane of six forms a full ring.
 - The mountain page says when the flights do not separate its best two placements: the mix beats the summits on 4 of 15.
+- The lab's other pages that quote one run are `wf-t3q6`.
 - `www/sim/data` is not regenerated here. It was already out of date on `main`, and the site deploy recomputes it.

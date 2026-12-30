@@ -1147,8 +1147,10 @@ run's headline depends on the OGM schedule it draws. They take `--seeds` and
 - A mixed relay placement beats the summits on 4 of 15 mountain flights, though
   its median is a point lower (75.6% against 76.6%).
 - The longest satellite gap reads 26 or 44 minutes, by the flight.
-- LoRa capacity at 30-minute adverts is 14 sensors for half the networks and 8
-  for three in four, so the page gives both.
+- LoRa capacity at 30-minute adverts, the most sensors at which half the
+  networks deliver 95%, is 14 on each of three sets of 15 networks (seeds 0-14,
+  15-29 and 30-44). 10, 11 and 9 of the 15 deliver there. The count for three
+  networks in four read 8, 2 and 6, so the page does not quote it.
 
 `mountain_relay.py` and `satellite_relay.py` take `--export DIR` too, for the
 page's range-and-terrain section; with it they write the JSON and skip their

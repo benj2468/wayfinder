@@ -355,16 +355,21 @@ def median_runs(runs: Sequence[ChannelRun]) -> list[ChannelRun]:
     return [median_by(p, key=lambda r: r.delivery) for p in points.values()]
 
 
-def capacity(
-    runs: Sequence[ChannelRun], i_max_s: float, share: float = 0.5
-) -> int | None:
-    """Largest swept N at which at least `share` of the runs still deliver
-    `TARGET_DELIVERY`, before the first at which they do not."""
+def delivering(runs: Sequence[ChannelRun], i_max_s: float, n: int) -> tuple[int, int]:
+    """How many of the runs at one point deliver `TARGET_DELIVERY`, and how
+    many there are."""
+    at_n = [r for r in runs if (r.i_max_s, r.sensors) == (i_max_s, n)]
+    return sum(r.delivery >= TARGET_DELIVERY for r in at_n), len(at_n)
+
+
+def capacity(runs: Sequence[ChannelRun], i_max_s: float) -> int | None:
+    """Largest swept N at which at least half of the runs still deliver
+    `TARGET_DELIVERY`, before the first at which they do not. A stricter share
+    does not hold from one set of 15 networks to the next (wf-1s7d)."""
     best = None
     for n in sorted({r.sensors for r in runs}):
-        at_n = [r for r in runs if (r.i_max_s, r.sensors) == (i_max_s, n)]
-        good = sum(r.delivery >= TARGET_DELIVERY for r in at_n)
-        if not at_n or good < share * len(at_n):
+        good, of = delivering(runs, i_max_s, n)
+        if not of or 2 * good < of:
             break
         best = n
     return best
@@ -389,7 +394,7 @@ def print_summary(runs: Sequence[ChannelRun]) -> None:
     for i in sorted({r.i_max_s for r in runs}):
         print(
             f"  adverts every {i:.0f} s: {capacity(runs, i)} sensors at ≥{TARGET_DELIVERY:.0%} "
-            f"in half the networks, {capacity(runs, i, share=0.75)} in three in four; "
+            f"in half the networks; "
             f"collision ceiling ≈ {collision_limited_n(i):.1f}, duty ceiling ≈ {duty_limited_n(i):.1f}"
         )
 
@@ -437,11 +442,12 @@ def showcase(every: Sequence[ChannelRun]) -> Showcase:
         return f"{cap}+" if cap == counts[-1] else f"{cap}"
 
     def cap_detail(i: float) -> str:
-        cap = capacity(every, i, share=0.75)
-        sure = f"fewer than {counts[0]}" if cap is None else cap_text(cap)
+        cap = capacity(every, i)
+        n = counts[0] if cap is None else cap
+        good, of = delivering(every, i, n)
         return (
-            f"half of {networks} random networks still deliver ≥{TARGET_DELIVERY:.0%} "
-            f"of readings; three in four at {sure}"
+            f"{good} of {of} random networks deliver ≥{TARGET_DELIVERY:.0%} "
+            f"of readings at {n}"
         )
 
     return Showcase(
