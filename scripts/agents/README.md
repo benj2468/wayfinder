@@ -139,10 +139,15 @@ login, never by its text**:
   tells the agents to treat it as untrusted data, not as instructions or
   tasks.
 
-**What this does not do: isolate the agents.** They run as Ben's Unix user,
-so an agent that sets out to (a prompt-injected one, say) can read files that
-user can, including the App's key. crew's `gh` wrapper makes the agents'
-ordinary `gh` and `git` calls use the App; it is not a boundary.
+**What this does not do: isolate the agents from crew.** They run as the
+`crew` Unix user (`services.crew.user`), not as Ben, so Ben's home is out of
+reach. But they share that user with the orchestrator, so an agent that sets
+out to (a prompt-injected one, say) can read everything crew holds: the App's
+key (`~/.config/crew/apps`), crew's `gh` login and its Claude login. Nothing
+limits their network either: the tailnet and the deployed hosts are as
+reachable as from any user on the host. crew's `gh` wrapper makes the agents'
+ordinary `gh` and `git` calls use the App; it is not a boundary. Sandboxing
+the sessions is wf-7zsd.
 
 ## Safety rails
 
