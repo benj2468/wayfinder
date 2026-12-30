@@ -142,7 +142,8 @@ count as lower, so a clash of the 7 bits only brings back today's behaviour.
 - **Rings over two numbers.** They end when the newer one arrives.
 - **A next hop that dies.** The bound is dropped, because no route costs more.
 
-§6 counts what is left: fewer rings of one number than today, in every mesh tried.
+§6 counts what is left: fewer rings of one number than today, in all eight kinds of
+mesh tried. Rings over two numbers become more common on short poor paths.
 
 ### 3.5 A mesh of old and new relays
 
@@ -266,24 +267,46 @@ the lowest mark there is: 2.03 to 2.04 sent, and no loop.
 **Loops, looked for directly.** The runs above rarely lose or cross two adverts,
 which is where the loops found in review came from. So 3 to 6 real engines pass
 three numbers on in a random order, over random links, and refuse and accept their
-next hops at random. That is far rougher than a mesh. Runs in 100,000 with a ring
-of next hops whose offers are all of one number:
+next hops at random. That is far rougher than a mesh. "Short" paths have 4 to 23
+hops and "long" ones 28 to 45. "Old" means that about 40% of the relays are old, and
+"loss" that one copy in five between the engines is lost. `CASE` is the number §10's
+command takes. Runs in 100,000 with a ring of next hops whose offers are all of one
+number:
 
-| | now | before the review | its four changes | §3 as it stands |
+| `CASE` | | now | before the review | its four changes | §3 as it stands |
+|---|---|---|---|---|---|
+| 0 | short, all new | 320 | 415 | 59 | **47** |
+| 1 | short, old | 288 | 1,929 | 237 | **189** |
+| 2 | short, all new, loss | 132 | 175 | 20 | **19** |
+| 3 | short, old, loss | 144 | 1,286 | 154 | **115** |
+| 4 | long, all new | 385 | 430 | 296 | **268** |
+| 5 | long, old | 374 | 2,695 | 514 | **357** |
+| 6 | long, all new, loss | 164 | 175 | 93 | **69** |
+| 7 | long, old, loss | 164 | 2,014 | 248 | **137** |
+
+**The last column needs one rule more than the review asked for:** rule 1 of §3.2
+with the "no" for version 1 at TQ 0 in §3.3. Without it, an old relay that follows
+100's mark hides it from 50, and 100 → 50 → old → 100 closes (rows 3, 5 and 7).
+
+**Rings of any kind, over two numbers too, get more common on short poor paths.**
+Share of the same runs, now and with §3:
+
+| | any ring, now | §3 | left at the end of a number, now | §3 |
 |---|---|---|---|---|
-| paths of 4 to 23 hops, all new | 320 | 415 | 59 | **47** |
-| the same, 40% old relays | 288 | 1,929 | 237 | **189** |
-| paths of 28 to 45 hops, all new | 385 | 430 | 296 | **268** |
-| the same, 40% old relays | 374 | 2,695 | 514 | **357** |
+| 0: short, all new | 7.7% | 16.9% | 1.20% | 1.25% |
+| 1: short, old | 7.8% | 10.7% | 1.23% | 1.47% |
+| 2: short, all new, loss | 5.4% | 11.7% | 1.35% | 1.56% |
+| 3: short, old, loss | 5.5% | 7.5% | 1.40% | 1.58% |
+| 4: long, all new | 18.8% | 17.0% | 0.58% | 0.59% |
+| 5: long, old | 18.9% | 18.1% | 0.57% | 0.49% |
+| 6: long, all new, loss | 14.1% | 12.4% | 1.45% | 1.34% |
+| 7: long, old, loss | 14.1% | 13.4% | 1.47% | 1.35% |
 
-- **The last column needs one rule more than the review asked for:** rule 1 of
-  §3.2 with the "no" for version 1 at TQ 0 in §3.3. Without it, an old relay that
-  follows 100's mark hides it from 50, and 100 → 50 → old → 100 closes (last row).
-- **Rings over two numbers are twice as common on short poor paths:** 16.9% of
-  these runs with all relays new, against 7.7% now. Such a path is now used like a
-  long one, where it is 18.8% today and 17.0% with step 1. They pass: a ring is
-  left at the end of a number in 1.2% of the runs before and after, and with old
-  relays among them in 1.5% against 1.2%.
+- With all relays new, a short poor path has about twice as many rings as now,
+  because it is used like a long one. Most pass before the number has gone round.
+- **Those left when it has are 4% to 19% more on short paths**, 15% with loss and
+  all relays new. On long paths they are the same or fewer. A ring that is left
+  lasts until a later number breaks it.
 
 **Step 2 was not built, so its gain is a hypothesis** until `wf-3vay`'s red-team
 case is run. The trial stood in for the answer with a copy that says version 2 some
@@ -310,11 +333,12 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
   17,032 to 17,352 B. The marks are 5 of those 16; the rest is alignment, and
   holds step 2's "asked" flag.
 - **Flash: 632 B on the WL55**, the tightest board: 232,484 to 233,116 B, both
-  built here with CI's compiler and #643. That is 356 B under its budget, and the
-  part has 24.9 KB more. So it fits, and no board has to stay an old relay. 32 B of
-  it is the rule beyond the review's four. #652 is not in either figure, so the
+  built here with CI's compiler and #643. **Both
+  are over the budget on `main`, 232,448 B.** #643 proposes 233,472 B, which would
+  leave 356 B, but it is not merged. The part itself has 24.9 KB more, so no board has
+  to stay an old relay. 32 B of the 632 is the rule beyond the review's four. #652 is not in either figure, so the
   second of the two to land measures again.
-- **Step 2's flash is not known**, and 356 B will not hold it (decision 7).
+- **Step 2's flash is not known**, and those 356 B will not hold it (decision 7).
 - **Step 2's airtime:** two 50-byte frames with the link header, only while a node
   refuses its next hop and a neighbour says it gave up.
 
@@ -336,7 +360,7 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
   that a tunnel heard by two members holds the route (§6).
 - **Let a new relay say "in good order" about a path through an old one.** Mixed
   meshes would then gain too, but the old relay may have removed a mark. The
-  rules before the review did this, and §6 counts about 7 times today's loops.
+  rules before the review did this, and §6 counts 7 to 12 times today's loops.
 - **Believe a mark only when two numbers in a row carry it.** Nodes that share a
   relay would act on old offers for one more round, up to 32 s, which is the loop
   design 36 §11.3 measured.
@@ -347,7 +371,8 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
 ## 9. Decisions
 
 1. **Carry the mark in `PrevSender`'s `version`** (§3.1). *Recommended:* yes. It is
-   the only place that costs no bytes.
+   the only place that costs no bytes. The price is more short-lived rings on short
+   poor paths (§6); the simulated cases without an attacker lose nothing to them.
 2. **Include the order of §3.4.** *Recommended:* yes, in step 1.
 3. **Build step 2.** *Recommended:* yes, after step 1. Without it the forger keeps
    what she has today, and step 1 gives her nothing more. Its gain rests on a
@@ -360,8 +385,9 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
    node's firmware writes version 2. Removing it is a separate change.
 6. **A path through an old relay gains nothing** (§3.5). *Recommended:* accept it.
    The other way round adds loops to a mesh that is half updated.
-7. **The WL55 takes both steps.** *Recommended:* yes. Step 1 fits its budget. Step
-   2's PR raises the budget by what it measures, out of the 24.9 KB the part has
+7. **The WL55 takes both steps.** *Recommended:* yes. Step 1 fits only
+   once Ben has accepted the budget #643 proposes, 233,472 B; on `main`'s 232,448 B it
+   does not. Step 2's PR raises the budget by what it measures, out of the 24.9 KB the part has
    left. A board without step 2 asks nothing and answers nothing, which is step 1's
    behaviour, so leaving it out stays possible.
 8. **No new metric.** *Recommended:* the dissector shows the mark on the air, and
@@ -428,6 +454,16 @@ the same `rank`, and the two have not been tried together.
 the router without the mark, 53 is §3, 21 the review's four changes alone, 5 the
 rules before the review, 1 the mark without the order, and 9 following any other
 node's mark. `WF_OLD` is a bit mask of old relays, by the last byte of the address
-modulo 32. The loop counts: `cargo test -p batman --release rings -- --ignored
---nocapture`, with `CASE`, `VARIANTS` and `SEEDS` set. The flash:
+modulo 32. The flash:
 `WF_FIXED=53 just build-wl55jc`.
+
+The loop counts of §6 are from commit `9993a58b` of that branch, seeds 0 to 99,999:
+
+```
+CASE=0,1,2,3,4,5,6,7 VARIANTS=0,5,21,53 SEEDS=100000 FROM=0 \
+  cargo test -p batman --release rings -- --ignored --nocapture
+```
+
+Each line prints three counts: runs with a ring of one number, with any ring, and
+with one left at the end of a number. The variants are the first table's columns, in
+order. The seeds fix every draw, so the counts repeat exactly.
