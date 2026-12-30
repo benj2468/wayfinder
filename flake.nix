@@ -579,10 +579,7 @@
                 opentofu
                 nixos-anywhere
                 # The wayfndr.dev landing page (`www/`) has no build step, but
-                # its deploy does: `wrangler pages deploy` is npm-distributed,
-                # and `prettier` is what treefmt formats the page with. Node is
-                # here for those two and nothing else — the site itself ships
-                # no JavaScript toolchain.
+                # the sandbox module's tests run on Node (`just sandbox-wasm`).
                 nodejs_22
                 # ESP32 (Xtensa) toolchain management and flashing — see the
                 # `espupWrapped` comment above for why the compiler itself

@@ -485,7 +485,7 @@ cmd_purge() {
 deploy_site() {
     local code=0
 
-    need npx
+    need nix
 
     # The project name lives in terraform.tfvars, where `site.tf` creates the
     # project from it — so a rename is one edit rather than a hunt. The default
@@ -524,7 +524,7 @@ Put the token in $CF_TOKEN_FILE and run '$0 site'."
     fi
 
     info "publishing to Cloudflare Pages ($project)"
-    (cd "$REPO_ROOT" && npx --yes wrangler@4 pages deploy dist/site \
+    (cd "$REPO_ROOT" && nix shell --inputs-from . nixpkgs#wrangler --command wrangler pages deploy dist/site \
         --project-name "$project" \
         --branch main \
         --commit-dirty=true) || code=$?
