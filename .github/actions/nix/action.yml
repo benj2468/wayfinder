@@ -68,7 +68,7 @@ runs:
           cat "$RUNNER_TEMP/nix.conf.extra"
           echo EOF
         } >> "$GITHUB_OUTPUT"
-    - uses: cachix/install-nix-action@v31
+    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
       with:
         extra_nix_config: ${{ steps.conf.outputs.config }}
     # The daemon, not this shell, fetches from the substituter, so the R2

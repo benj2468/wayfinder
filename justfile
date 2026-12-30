@@ -431,7 +431,7 @@ sandbox-wasm out="dist/sandbox":
 
 [doc("Deploy the landing page to Cloudflare Pages (needs CLOUDFLARE_API_TOKEN).")]
 site-deploy branch="main": site-build
-    npx --yes wrangler@4 pages deploy dist/site \
+    nix shell --inputs-from . nixpkgs#wrangler --command wrangler pages deploy dist/site \
         --project-name wayfinder-site \
         --branch {{ branch }} \
         --commit-dirty=true
