@@ -42,8 +42,9 @@ route stops being ground-satellite-ground and starts crossing the ring.
 
 `run_constellation_sweep` re-runs the flight across constellation geometries.
 The result worth reading is that six satellites in one plane beat six split
-across two or three: only an in-plane ring closes here, so splitting them
-breaks the very links the long-haul route depends on.
+across two or three: only six in one plane are close enough to link up into a
+full ring. Split, they link in twos and threes across the planes, which carries
+the route less far.
 
 Run: `uv run --group sim python sim/scenarios/satellite_relay.py`
 """
@@ -51,6 +52,7 @@ Run: `uv run --group sim python sim/scenarios/satellite_relay.py`
 from __future__ import annotations
 
 import itertools
+import statistics
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -62,7 +64,7 @@ from wayfinder_sim.mobility import EarthOrbit, GreatCircle, Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.recorder import Recorder
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.sweep import SweepResult, run_sweep
+from wayfinder_sim.sweep import SweepResult, arguments, median_by, run_over, run_sweep
 from wayfinder_sim.topology import pair
 
 # matplotlib (and `wayfinder_sim.plotting` with it) is imported inside each plotting
@@ -211,6 +213,10 @@ when the ISLs start carrying traffic. Shorter runs show the pass pattern but
 never exercise the mesh."""
 
 ROUTE_DIRECT = "gcsa-low"
+
+EXPORT_SEEDS = 5
+"""Flights per geometry on the results page. The longest gap turns on the OGM
+schedule a seed draws (26 or 44 minutes), so no one flight is quoted."""
 
 
 def satellite_names(planes: int, per_plane: int) -> tuple[str, ...]:
@@ -467,16 +473,36 @@ def max_path_hops(rec: Recorder) -> int:
     return max((len(p) - 1 for p in rec.column("path") if p), default=0)
 
 
+def ring_share(recs: Sequence[Recorder]) -> float:
+    """Of the time the gateway had a route in any of `recs`, the share it
+    crossed from satellite to satellite: three hops or more.
+
+    A share, not the deepest route seen: that is a transient of a few samples
+    that takes every satellite, and some flights never record it."""
+    hops = [len(p) - 1 for rec in recs for p in rec.column("path") if p]
+    return sum(h >= 3 for h in hops) / len(hops) if hops else 0.0
+
+
 def run_constellation_sweep(
-    geometries: Sequence[tuple[int, int]] = CONSTELLATION_SWEEP,
+    geometries: Sequence[tuple[int, int]] = CONSTELLATION_SWEEP, *, seed: int = 0
 ) -> list[SweepResult[tuple[int, int]]]:
     """Re-run the flight once per `(planes, per_plane)` geometry."""
     return run_sweep(
-        lambda geometry: build_simulation(planes=geometry[0], per_plane=geometry[1]),
+        lambda geometry: build_simulation(
+            seed=seed, planes=geometry[0], per_plane=geometry[1]
+        ),
         geometries,
         until_s=DURATION_S,
         sample_interval_ms=5000,
     )
+
+
+def _fly(
+    point: tuple[tuple[int, int], int],
+) -> list[SweepResult[tuple[int, int]]]:
+    """One flight for `run_over`: a `(geometry, seed)`."""
+    geometry, seed = point
+    return run_constellation_sweep([geometry], seed=seed)
 
 
 def geometry_label(geometry: tuple[int, int]) -> str:
@@ -912,12 +938,39 @@ def write_sweep_report_page(
 
 def showcase(results: Sequence[SweepResult[tuple[int, int]]]) -> Any:
     """The results-page entry: the constellation geometries compared, and the
-    default shell's flight as path depth, gateway sky and distance over time."""
-    from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, downsample
+    default shell's flight as path depth, gateway sky and distance over time.
+    `results` may hold several flights per geometry: each figure is then their
+    median, and the flight drawn is the one with the median time in touch."""
+    from wayfinder_sim.showcase import (
+        Chart,
+        Headline,
+        Series,
+        Showcase,
+        downsample,
+        spread,
+    )
+
+    flights: dict[tuple[int, int], list[Recorder]] = {}
+    for r in results:
+        flights.setdefault(r.param, []).append(r.recorder)
+
+    def connected(rec: Recorder) -> float:
+        return stats_for(rec).connected_fraction
+
+    results = [
+        SweepResult(g, median_by(recs, key=connected)) for g, recs in flights.items()
+    ]
+
+    def gaps_min(geometry: tuple[int, int]) -> list[float]:
+        return [longest_gap_s(rec) / 60 for rec in flights[geometry]]
 
     labels = [geometry_label(r.param) for r in results]
     by_geometry = {r.param: r.recorder for r in results}
-    default = by_geometry.get((DEFAULT_PLANES, DEFAULT_PER_PLANE), results[-1].recorder)
+    shown = (DEFAULT_PLANES, DEFAULT_PER_PLANE)
+    if shown not in by_geometry:
+        shown = results[-1].param
+    default = by_geometry[shown]
+    ring = ring_share(flights[shown])
     split = [
         g
         for g in by_geometry
@@ -961,28 +1014,29 @@ def showcase(results: Sequence[SweepResult[tuple[int, int]]]) -> Any:
             Headline(
                 f"{d_stats.connected_fraction:.0%}",
                 "of five orbits with a route to the aircraft",
-                f"six satellites in one plane; longest gap {longest_gap_s(default) / 60:.0f} min",
+                f"six satellites in one plane; {spread(map(connected, flights[shown]))} over "
+                f"{len(flights[shown])} flights, longest gap {spread(gaps_min(shown), '.0f')} min",
             ),
             Headline(
                 f"{split_best:.0%}" if split_best is not None else "–",
                 "with the same six satellites split across planes",
-                "the inter-satellite ring only closes within one plane",
+                "split, they link in twos and threes, not in a full ring",
             ),
             Headline(
-                f"{max_path_hops(default)} hops",
-                "deepest route the mesh found",
-                "aircraft, satellites, gateway: routed hop by hop by BATMAN",
+                f"{ring:.0%}",
+                "of the one-plane route's time, it crosses between satellites",
+                "three hops or more, where one satellite would make it two",
             ),
         ],
         summary=(
             f"Six satellites in one plane keep a route to the aircraft "
-            f"{d_stats.connected_fraction:.0%} of the time, up to {max_path_hops(default)} hops deep."
+            f"{d_stats.connected_fraction:.0%} of the time"
             + (
-                f" Split across planes, that falls to {split_best:.0%}: the links between "
-                f"satellites only close inside a plane."
+                f", against {split_best:.0%} split across planes"
                 if split_best is not None
                 else ""
             )
+            + ": only one plane of six links up into a full ring."
         ),
         method=(
             f"The aircraft ends {farthest_km:,.0f} km from its gateway; the satellites orbit at "
@@ -995,7 +1049,8 @@ def showcase(results: Sequence[SweepResult[tuple[int, int]]]) -> Any:
             f"below {MIN_ELEVATION_DEG:.0f}° elevation and by the Earth itself. Inter-satellite links are "
             f"a high-gain RF stand-in for optical links with an {ISL_MAX_RANGE_M / 1e6:.0f},000 km "
             "acquisition range. Every node runs the real wayfinder router with 2–10 s adverts, sampled "
-            "every 5 s over five orbits per geometry."
+            f"every 5 s over five orbits. Each figure is the median of {len(flights[shown])} flights per "
+            "geometry, each on its own random advert schedule."
         ),
         charts=[
             Chart(
@@ -1027,7 +1082,7 @@ def showcase(results: Sequence[SweepResult[tuple[int, int]]]) -> Any:
                     Series(
                         "longest gap",
                         labels,
-                        [longest_gap_s(r.recorder) / 60 for r in results],
+                        [statistics.median(gaps_min(r.param)) for r in results],
                         kind="bar",
                     )
                 ],
@@ -1070,7 +1125,7 @@ def showcase(results: Sequence[SweepResult[tuple[int, int]]]) -> Any:
                 "aircraft reachable (of sky)",
                 "route",
                 "longest gap (min)",
-                "deepest path",
+                "between satellites (of route)",
             ]
         ]
         + [
@@ -1079,8 +1134,8 @@ def showcase(results: Sequence[SweepResult[tuple[int, int]]]) -> Any:
                 round(sky_stats(r.recorder)[0], 3),
                 round(sky_stats(r.recorder)[1], 3),
                 round(stats_for(r.recorder).connected_fraction, 3),
-                round(longest_gap_s(r.recorder) / 60, 1),
-                max_path_hops(r.recorder),
+                round(statistics.median(gaps_min(r.param)), 1),
+                round(ring_share(flights[r.param]), 3),
             ]
             for r in results
         ],
@@ -1090,31 +1145,28 @@ def showcase(results: Sequence[SweepResult[tuple[int, int]]]) -> Any:
             "flight_range_km": FLIGHT_RANGE_M / 1000,
             "geometries": [list(g) for g in CONSTELLATION_SWEEP],
             "orbits": 5,
+            "seeds": len(flights[shown]),
         },
     )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    import argparse
-
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument(
-        "--export",
-        type=Path,
-        help="write the results page's JSON into this directory and skip the charts",
-    )
+    # `--export` skips the charts; without it, seed 0's flights are charted.
+    parser = arguments(__doc__, seeds=EXPORT_SEEDS, mac_offset=False)
     args = parser.parse_args(argv)
     wf.init_tracing()  # quiet by default; set RUST_LOG to see mesh internals
 
     out_dir = Path(__file__).parent / "output"
-    results = run_constellation_sweep()
     if args.export:
         from wayfinder_sim.showcase import write_showcase
 
+        points = itertools.product(CONSTELLATION_SWEEP, range(args.seeds))
+        results, _ = run_over(_fly, points, jobs=args.jobs)
         for result in results:
             print_summary(result.recorder, result.param)
         print(f"wrote {write_showcase(showcase(results), args.export)}")
         return
+    results = run_constellation_sweep()
     for i, result in enumerate(results):
         rec = result.recorder
         print_summary(rec, result.param)

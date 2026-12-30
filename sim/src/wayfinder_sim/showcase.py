@@ -22,7 +22,7 @@ import dataclasses
 import itertools
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -37,6 +37,7 @@ __all__ = [
     "Setup",
     "SetupNode",
     "Showcase",
+    "spread",
     "write_showcase",
 ]
 
@@ -62,6 +63,15 @@ RouteStyle = Literal["before", "after"]
 
 CATEGORIES = ("resilience", "security", "range", "planning", "capacity")
 """The page's sections, in the order `lab.js` names them (its `CATEGORY`)."""
+
+
+def spread(values: Iterable[float], spec: str = ".0%") -> str:
+    """The lowest and highest of `values` as a headline quotes them,
+    "33%–35%", each in format `spec`: one figure if both round to it."""
+    ordered = sorted(values)
+    low, high = f"{ordered[0]:{spec}}", f"{ordered[-1]:{spec}}"
+    return low if low == high else f"{low}–{high}"
+
 
 _SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 

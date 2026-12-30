@@ -39,19 +39,26 @@ Run: `uv run --group sim python sim/scenarios/scale.py [--export DIR]`
 
 from __future__ import annotations
 
-import argparse
+import itertools
 import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim.channel import FreeSpacePathLoss
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+from wayfinder_sim.showcase import (
+    Chart,
+    Headline,
+    Series,
+    Showcase,
+    spread,
+    write_showcase,
+)
+from wayfinder_sim.sweep import arguments, median_by, run_over
 from wayfinder_sim.topology import shared_lan
 
 HQ = "hq"
@@ -67,6 +74,10 @@ STREAM_HZ = 0.5
 TABLE_CAPACITY = 128
 HOST_TABLE_CAPACITY = 4096
 SEED = 0
+SEEDS = 5
+"""Runs per size on the page: delivery past the table edge depends on the OGM
+schedule a seed draws (wf-1s7d), so the page gives the median run and the
+range."""
 FLAT_TRAFFIC_LIMIT = 1.5
 """Most per-node control traffic past the table edge, as a multiple of the
 edge's own, that the page may still call flat. Before #104 the eviction storm
@@ -107,6 +118,11 @@ class ScaleRun:
     median_table: int
     mean_hops: float
     max_hops: int
+
+    @property
+    def weaker(self) -> float:
+        """Delivery in the worse of the two directions."""
+        return min(self.to_hq, self.from_hq)
 
 
 def run_size(n: int, seed: int = SEED) -> ScaleRun:
@@ -150,6 +166,20 @@ def run_size(n: int, seed: int = SEED) -> ScaleRun:
     )
 
 
+def _run_point(point: tuple[int, int]) -> list[ScaleRun]:
+    """`run_size` for `run_over`: one `(nodes, seed)`."""
+    return [run_size(*point)]
+
+
+def median_runs(runs: Sequence[ScaleRun]) -> list[ScaleRun]:
+    """One run per size, in order of size: the one with the median delivery in
+    its weaker direction."""
+    return [
+        median_by([r for r in runs if r.nodes == n], key=lambda r: r.weaker)
+        for n in sorted({r.nodes for r in runs})
+    ]
+
+
 def print_summary(runs: Sequence[ScaleRun]) -> None:
     print(
         f"Scale — square grids, {SPACING_M:.0f} m spacing, adverts {TRICKLE[0]}–{TRICKLE[1]} ms"
@@ -165,24 +195,33 @@ def print_summary(runs: Sequence[ScaleRun]) -> None:
         )
 
 
-def showcase(runs: Sequence[ScaleRun]) -> Showcase:
+def showcase(every: Sequence[ScaleRun]) -> Showcase:
+    """The results-page entry, from any number of runs per size: each point is
+    the median run, and the headlines give the range."""
+    runs = median_runs(every)
     ns = [r.nodes for r in runs]
     fits = [r for r in runs if r.nodes - 1 <= TABLE_CAPACITY]
     over = [r for r in runs if r.nodes - 1 > TABLE_CAPACITY]
     edge = max(fits, key=lambda r: r.nodes)
-    # The healthy side's claims must hold for every size on it, both ways.
-    for r in fits:
-        if r.converged_s is None or min(r.to_hq, r.from_hq) < 0.95:
+    # The healthy side's claims must hold for every run on it, both ways.
+    healthy = [r for r in every if r.nodes - 1 <= TABLE_CAPACITY]
+    for r in healthy:
+        if r.converged_s is None or r.weaker < 0.95:
             raise RuntimeError(
                 f"{r.nodes} nodes fits the table but did not converge and deliver both ways"
             )
     past = min(over, key=lambda r: r.nodes) if over else None
-    worst = min(over, key=lambda r: min(r.to_hq, r.from_hq)) if over else None
+    worst = min(over, key=lambda r: r.weaker) if over else None
+    worst_runs = [r for r in every if worst and r.nodes == worst.nodes]
+    ready_s = max(r.converged_s or 0.0 for r in healthy if r.nodes == edge.nodes)
     # The page says control traffic stays flat past the edge (#104). That is a
     # claim about this run, so a run where it does not hold is not published
     # under it.
     growth = (
-        max(r.frames_per_node_s for r in over) / edge.frames_per_node_s if over else 1.0
+        max(r.frames_per_node_s for r in every if r.nodes - 1 > TABLE_CAPACITY)
+        / edge.frames_per_node_s
+        if over
+        else 1.0
     )
     if growth > FLAT_TRAFFIC_LIMIT:
         raise RuntimeError(
@@ -198,14 +237,17 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
             Headline(
                 f"{edge.nodes}",
                 "nodes on the default router profile, at full delivery",
-                f"{edge.to_hq:.0%} to HQ, {edge.from_hq:.0%} back; ready {edge.converged_s:.0f} s after power-on",
+                f"{edge.to_hq:.0%} to HQ, {edge.from_hq:.0%} back; ready within {ready_s:.0f} s of power-on",
             ),
             Headline(
-                f"{min(worst.to_hq, worst.from_hq):.0%}" if worst else "–",
+                f"{worst.weaker:.0%}" if worst else "–",
                 f"delivered past the edge, the weaker direction ({worst.nodes} nodes)"
                 if worst
                 else "past the edge",
-                f"each router can route to at most {TABLE_CAPACITY} others",
+                f"{spread(r.weaker for r in worst_runs)} over {len(worst_runs)} runs; "
+                f"each router can route to at most {TABLE_CAPACITY} others"
+                if worst
+                else "",
             ),
             Headline(
                 f"{past.frames_per_node_s / edge.frames_per_node_s:.2f}x"
@@ -219,7 +261,7 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
         ],
         summary=(
             f"Up to {edge.nodes} nodes, delivery stays at "
-            f"{min(min(r.to_hq, r.from_hq) for r in fits):.0%} or better both ways. Past the default "
+            f"{min(r.weaker for r in healthy):.0%} or better both ways. Past the default "
             f"{TABLE_CAPACITY}-node routing table it degrades"
             + (
                 f" ({worst.to_hq:.0%} to HQ and {worst.from_hq:.0%} from it at {worst.nodes} nodes)"
@@ -238,7 +280,9 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
             f"{TRICKLE[0] / 1000:g}–{TRICKLE[1] / 1000:g} s schedule. After {WARMUP_S:.0f} s of warm-up, "
             f"every node streams to HQ and HQ to every node at {STREAM_HZ:g} packets/s for "
             f"{MEASURE_S:.0f} s. Reachability is delivered packets; convergence is the first instant every "
-            "node held a route to HQ, sampled every 0.5 s."
+            "node held a route to HQ, sampled every 0.5 s. "
+            f"Each point is the median of {len(every) // len(runs)} runs by delivery in the weaker "
+            "direction, each on its own random advert schedule."
         ),
         charts=[
             Chart(
@@ -316,25 +360,21 @@ def showcase(runs: Sequence[ScaleRun]) -> Showcase:
             "trickle_ms": list(TRICKLE),
             "table_capacity": TABLE_CAPACITY,
             "stream_hz": STREAM_HZ,
+            "seeds": len(every) // len(runs),
         },
     )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
+    parser = arguments(__doc__, seeds=SEEDS, mac_offset=False)
     parser.add_argument("--quick", action="store_true", help="up to 100 nodes")
     args = parser.parse_args(argv)
     wf.init_tracing()
 
     sizes = [n for n in SIZES if n <= 100] if args.quick else list(SIZES)
-    runs = []
-    for n in sizes:
-        runs.append(run_size(n))
-        print_summary(runs[-1:])
-    print_summary(runs)
+    points = itertools.product(sizes, range(args.seeds))
+    runs, _ = run_over(_run_point, points, jobs=args.jobs)
+    print_summary(median_runs(runs))
     if args.export:
         print(f"wrote {write_showcase(showcase(runs), args.export)}")
 

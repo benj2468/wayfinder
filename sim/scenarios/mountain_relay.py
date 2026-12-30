@@ -40,6 +40,7 @@ Run: `uv run --group sim python sim/scenarios/mountain_relay.py`
 from __future__ import annotations
 
 import dataclasses
+import itertools
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -52,7 +53,7 @@ from wayfinder_sim.mobility import Static, Vec3, Waypoints
 from wayfinder_sim.node import Node
 from wayfinder_sim.recorder import Recorder
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.sweep import SweepResult, run_sweep
+from wayfinder_sim.sweep import SweepResult, arguments, median_by, run_over, run_sweep
 from wayfinder_sim.terrain import (
     Bounds,
     GaussianPeak,
@@ -225,6 +226,11 @@ PLACEMENTS: dict[str, Callable[[Terrain], tuple[Vec3, ...]]] = {
 }
 """The swept parameter: a named siting strategy -> the sites it picks."""
 
+EXPORT_SEEDS = 15
+"""Flights per placement on the results page. The summits and the mix are
+within a couple of points of each other, and 4 of 15 flights rank them the
+other way (wf-1s7d)."""
+
 
 def relay_name(index: int) -> str:
     """`r1`, `r2`, ... — relays are named by position in the placement."""
@@ -332,6 +338,12 @@ def run_placement_sweep(
         until_s=DURATION_S,
         sample_interval_ms=SAMPLE_INTERVAL_MS,
     )
+
+
+def _fly(point: tuple[str, int]) -> list[SweepResult[str]]:
+    """One transit for `run_over`: a `(placement, seed)`."""
+    placement, seed = point
+    return run_placement_sweep([placement], seed=seed)
 
 
 def stats_for(rec: Recorder) -> ConnectivityStats:
@@ -943,8 +955,11 @@ PLACEMENT_PROSE = {
 def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
     """The results-page entry: placements compared, a plan view, the flight's
     contact over time, and the ground between the drone and the nearest relay
-    at the worst moment — the cross-section that says *why*."""
+    at the worst moment — the cross-section that says *why*. `results` may hold
+    several flights per placement: each figure is then their median, and the
+    flight drawn is the one with the median time in touch."""
     import math
+    import statistics
 
     from wayfinder_sim.showcase import (
         Chart,
@@ -953,13 +968,44 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
         Series,
         Showcase,
         downsample,
+        spread,
     )
     from wayfinder_sim.terrain import elevation_profile, fresnel_radius_m
 
+    flights: dict[str, list[Recorder]] = {}
+    for r in results:
+        flights.setdefault(r.param, []).append(r.recorder)
+
+    def connected(placement: str) -> list[float]:
+        return [stats_for(rec).connected_fraction for rec in flights[placement]]
+
+    def median_of(
+        placement: str, metric: Callable[[ConnectivityStats], float]
+    ) -> float:
+        return statistics.median(metric(stats_for(rec)) for rec in flights[placement])
+
+    def longest(placement: str) -> float:
+        return median_of(placement, lambda s: s.longest_outage_s)
+
+    results = [
+        SweepResult(p, median_by(recs, key=lambda r: stats_for(r).connected_fraction))
+        for p, recs in flights.items()
+    ]
     ranked = sorted(
         results, key=lambda r: stats_for(r.recorder).connected_fraction, reverse=True
     )
     best, worst = ranked[0], ranked[-1]
+    per_placement = len(flights[best.param])
+    # The page names a best placement, so it says when the flights do not
+    # separate it from the next.
+    placement_caption = None
+    if len(ranked) > 1 and max(connected(ranked[1].param)) >= min(
+        connected(best.param)
+    ):
+        placement_caption = (
+            f"Medians. The flights of {best.param} and {ranked[1].param} overlap, "
+            "so a single flight can rank them either way."
+        )
     best_stats, worst_stats = stats_for(best.recorder), stats_for(worst.recorder)
     names = [r.param for r in results]
 
@@ -987,7 +1033,11 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
     # The cross-section at the worst outage of the worst placement.
     profile_chart = None
     moment = worst_outage_profile(worst.recorder, relay_sites(worst.param, terrain))
-    sep_m = None
+    worst_km = [
+        m[2].distance_to(m[3]) / 1000
+        for rec in flights[worst.param]
+        if (m := worst_outage_profile(rec, relay_sites(worst.param, terrain)))
+    ]
     why = "nothing was out of reach"
     why_short = ""
     if moment is not None:
@@ -1072,6 +1122,7 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
                 )
             ],
             y_range=(0.0, 1.0),
+            caption=placement_caption,
         ),
         Chart(
             title="Longest blackout, by placement",
@@ -1081,7 +1132,7 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
                 Series(
                     "longest outage",
                     names,
-                    [stats_for(r.recorder).longest_outage_s for r in results],
+                    [longest(r.param) for r in results],
                     kind="bar",
                 )
             ],
@@ -1110,17 +1161,19 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
             Headline(
                 f"{best_stats.connected_fraction:.0%}",
                 f"of the transit in touch, with {PLACEMENT_PROSE.get(best.param, best.param)}",
-                f"longest blackout {best_stats.longest_outage_s:.0f} s",
+                f"{spread(connected(best.param))} over {per_placement} flights; "
+                f"longest blackout typically {longest(best.param):.0f} s",
             ),
             Headline(
                 f"{worst_stats.connected_fraction:.0%}",
                 f"with {PLACEMENT_PROSE.get(worst.param, worst.param)}",
-                f"{worst_stats.outage_count} blackouts, the longest {worst_stats.longest_outage_s:.0f} s",
+                f"{spread(connected(worst.param))} over {per_placement} flights; "
+                f"longest blackout typically {longest(worst.param):.0f} s",
             ),
             Headline(
-                f"{sep_m / 1000:.1f} km" if sep_m else "–",
-                "to the nearest relay at the worst moment",
-                why_short,
+                f"{spread(worst_km, '.1f')} km" if worst_km else "–",
+                "to the nearest relay at each flight's worst moment",
+                f"on a typical flight, {why_short}" if why_short else "",
             ),
         ],
         summary=(
@@ -1132,13 +1185,15 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
         ),
         method=(
             f"Every relay has its own satellite backhaul, so the drone is in touch whenever it reaches "
-            f"any relay, directly or through another. At the worst moment {why}. "
+            f"any relay, directly or through another. At the worst moment of a typical flight, {why}. "
             "Terrain is a sum of Gaussian peaks over 8 × 6 km. Links are 900 MHz free-space loss at "
             f"{TX_POWER_DBM:.0f} dBm with a {MAX_RANGE_M / 1000:.0f} km hard range, minus single knife-edge "
             "diffraction (ITU-R P.526) over the worst obstruction on each path. The drone follows the "
             f"terrain at {AGL_M:.0f} m and {SPEED_M_S:.0f} m/s; relays sit on a {MAST_HEIGHT_M:.0f} m mast; "
             f"every link runs {KEEPALIVE_MS} ms keep-alives. Connected means any route to any relay, "
-            "sampled every 200 ms over one transit, with the real wayfinder router on every node."
+            "sampled every 200 ms over one transit, with the real wayfinder router on every node. "
+            f"Each figure is the median of {per_placement} flights per placement, each on its own "
+            "random advert schedule."
         ),
         charts=charts,
         table=[["placement", "connected", "blackouts", "longest (s)", "dark (s)"]]
@@ -1146,9 +1201,9 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
             [
                 r.param,
                 round(stats_for(r.recorder).connected_fraction, 3),
-                stats_for(r.recorder).outage_count,
-                round(stats_for(r.recorder).longest_outage_s, 1),
-                round(stats_for(r.recorder).disconnected_s, 1),
+                median_of(r.param, lambda s: s.outage_count),
+                round(longest(r.param), 1),
+                round(median_of(r.param, lambda s: s.disconnected_s), 1),
             ]
             for r in results
         ],
@@ -1158,14 +1213,14 @@ def showcase(results: Sequence[SweepResult[str]], terrain: Terrain) -> Any:
             "tx_power_dbm": TX_POWER_DBM,
             "agl_m": AGL_M,
             "placements": names,
+            "seeds": per_placement,
         },
     )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    import argparse
-
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
+    # `--export` skips the charts; without it, seed 0's flights are charted.
+    parser = arguments(__doc__, seeds=EXPORT_SEEDS, mac_offset=False)
     parser.add_argument(
         "--show",
         action="store_true",
@@ -1174,11 +1229,6 @@ def main(argv: Sequence[str] | None = None) -> None:
             "rotate). Needs a GUI session; the run blocks until you close it."
         ),
     )
-    parser.add_argument(
-        "--export",
-        type=Path,
-        help="write the results page's JSON into this directory and skip the charts",
-    )
     args = parser.parse_args(argv)
 
     wf.init_tracing()  # quiet by default; set RUST_LOG to see mesh internals
@@ -1186,15 +1236,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     out_dir = Path(__file__).parent / "output"
     terrain = build_terrain()
 
-    results = run_placement_sweep()
     if args.export:
         from wayfinder_sim.showcase import write_showcase
 
+        points = itertools.product(PLACEMENTS, range(args.seeds))
+        results, _ = run_over(_fly, points, jobs=args.jobs)
         for result in results:
             print_connectivity_summary(result.param, result.recorder)
         print_sweep_summary(results)
         print(f"wrote {write_showcase(showcase(results, terrain), args.export)}")
         return
+    results = run_placement_sweep()
     for result in results:
         placement = result.param
         slug = placement.replace(" ", "_")

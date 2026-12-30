@@ -111,7 +111,7 @@ def _mountain(summits: tuple[int, ...], mixed: tuple[int, ...]) -> dict:
 
 
 def test_mountain_headlines_are_the_median_flight_with_the_range():
-    """On 4 of 11 seeds the mixed placement beat the summits, so one flight
+    """On 4 of 15 seeds the mixed placement beat the summits, so one flight
     each can publish the wrong winner. Here the mix has the best flight and
     the summits the better median."""
     data = _mountain(summits=(77, 74, 79), mixed=(70, 85, 75))
@@ -126,7 +126,7 @@ def test_mountain_headlines_are_the_median_flight_with_the_range():
 
 def test_mountain_export_says_when_the_best_two_placements_are_not_separated():
     def caption(data: dict) -> str:
-        return data["charts"][1]["caption"]
+        return data["charts"][1]["caption"] or ""
 
     assert "overlap" in caption(_mountain((77, 74, 79), (70, 85, 75)))
     assert "overlap" not in caption(_mountain((77, 74, 79), (60, 65, 62)))

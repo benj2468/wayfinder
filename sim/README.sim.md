@@ -154,7 +154,7 @@ only the last three drawn bytes and the number, so there are 2^24 schedules.
 
 Do not quote one schedule as a result: on a grid of 132 radios, delivery to HQ was
 99.5% on the fixed MACs and 90 to 96% on five drawn schedules
-(`scale.py`), and in `pulse_jam_sweep.py` one cost read 13.6 points and is 8 to
+(`scale.py`, before wf-4s5x's fix; at least 99% on five schedules since), and in `pulse_jam_sweep.py` one cost read 13.6 points and is 8 to
 9.
 
 Over seeds 0-199 of each parity scene (`libs/wayfinder-sandbox/tests/parity/`,
@@ -1138,6 +1138,17 @@ results page (`www/sim/`, wayfndr.dev/sim) draws — see
 `www/sim/data`. Each has a `sim/tests/test_<name>.py` pinning the claims its
 page states (for `scale.py`, the healthy side only: the collapse past the
 table takes minutes to simulate).
+
+`crowded_lora.py` and `mountain_relay.py` (15 seeds) and `scale.py` and
+`satellite_relay.py` (5) publish the median run and the range, because one
+run's headline depends on the OGM schedule it draws. They take `--seeds` and
+`--jobs`. On `main` at 8e1fdd1:
+
+- A mixed relay placement beats the summits on 4 of 15 mountain flights, though
+  its median is a point lower (75.6% against 76.6%).
+- The longest satellite gap reads 26 or 44 minutes, by the flight.
+- LoRa capacity at 30-minute adverts is 14 sensors for half the networks and 8
+  for three in four, so the page gives both.
 
 `mountain_relay.py` and `satellite_relay.py` take `--export DIR` too, for the
 page's range-and-terrain section; with it they write the JSON and skip their

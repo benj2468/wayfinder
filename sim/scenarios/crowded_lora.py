@@ -60,12 +60,12 @@ Run: `uv run --group sim python sim/scenarios/crowded_lora.py [--export DIR] [--
 
 from __future__ import annotations
 
-import argparse
+import functools
+import itertools
 import math
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 import wayfinder_py as wf
 from wayfinder_sim import forge
@@ -75,6 +75,7 @@ from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+from wayfinder_sim.sweep import arguments, median_by, run_over
 from wayfinder_sim.topology import shared_lan
 from wayfinder_sim.traffic import Flow
 
@@ -310,6 +311,10 @@ def collision_limited_n(i_max_s: float, loss: float = 1.0 - TARGET_DELIVERY) -> 
 SEEDS = (0, 1, 2)
 """Near its limit the channel is chaotic — one seed collapses where its
 neighbour holds — so every point is the median-delivery run of several."""
+PAGE_SEEDS = 15
+"""Networks drawn per point for the page. Delivery falls slowly near the
+target, so the median of three moved the capacity between 10 and 20 sensors
+(wf-1s7d)."""
 
 
 def median_run(
@@ -317,35 +322,56 @@ def median_run(
 ) -> ChannelRun:
     """The run with the median delivery across `seeds`: a real run rather
     than an average of runs, so its airtime split still adds up."""
-    runs = sorted(
-        (run_point(n, i_max_s, seed=s, timing=timing) for s in seeds),
+    return median_by(
+        [run_point(n, i_max_s, seed=s, timing=timing) for s in seeds],
         key=lambda r: r.delivery,
     )
-    return runs[len(runs) // 2]
+
+
+def _run_seeded(point: tuple[float, int, int], timing: str) -> list[ChannelRun]:
+    """`run_point` for `run_over`: one `(i_max_s, sensors, seed)`."""
+    i_max_s, n, seed = point
+    return [run_point(n, i_max_s, seed=seed, timing=timing)]
 
 
 def run_sweep(
     counts: Sequence[int] = SENSOR_COUNTS,
     schedules: Sequence[float] = ADVERT_I_MAX_S,
-    seeds: Sequence[int] = SEEDS,
+    seeds: Sequence[int] = range(PAGE_SEEDS),
     *,
     timing: str = TIMING,
+    jobs: int = 1,
 ) -> list[ChannelRun]:
-    return [median_run(n, i, seeds, timing=timing) for i in schedules for n in counts]
+    """Every run of every (schedule, count) point, one per seed."""
+    points = itertools.product(schedules, counts, seeds)
+    return run_over(functools.partial(_run_seeded, timing=timing), points, jobs=jobs)[0]
 
 
-def capacity(runs: Sequence[ChannelRun], i_max_s: float) -> int | None:
-    """Largest swept N still delivering `TARGET_DELIVERY`, before the first
-    that does not."""
+def median_runs(runs: Sequence[ChannelRun]) -> list[ChannelRun]:
+    """One run per (schedule, count) point: the one with the median delivery."""
+    points: dict[tuple[float, int], list[ChannelRun]] = {}
+    for r in runs:
+        points.setdefault((r.i_max_s, r.sensors), []).append(r)
+    return [median_by(p, key=lambda r: r.delivery) for p in points.values()]
+
+
+def capacity(
+    runs: Sequence[ChannelRun], i_max_s: float, share: float = 0.5
+) -> int | None:
+    """Largest swept N at which at least `share` of the runs still deliver
+    `TARGET_DELIVERY`, before the first at which they do not."""
     best = None
-    for r in sorted((r for r in runs if r.i_max_s == i_max_s), key=lambda r: r.sensors):
-        if r.delivery < TARGET_DELIVERY:
+    for n in sorted({r.sensors for r in runs}):
+        at_n = [r for r in runs if (r.i_max_s, r.sensors) == (i_max_s, n)]
+        good = sum(r.delivery >= TARGET_DELIVERY for r in at_n)
+        if not at_n or good < share * len(at_n):
             break
-        best = r.sensors
+        best = n
     return best
 
 
 def print_summary(runs: Sequence[ChannelRun]) -> None:
+    """The median run of each point, and each schedule's capacity."""
     print(
         f"Crowded LoRa — SF7/125 kHz, {DUTY_CYCLE:.0%} duty cycle, one reading per {REPORT_S:.0f} s"
     )
@@ -353,7 +379,7 @@ def print_summary(runs: Sequence[ChannelRun]) -> None:
     print(
         "  adverts  sensors  delivered  channel  busiest radio  routing share  advert amp.  queue drops"
     )
-    for r in runs:
+    for r in median_runs(runs):
         total = r.routing_airtime_s + r.data_airtime_s + r.other_airtime_s
         share = r.routing_airtime_s / total if total else 0.0
         print(
@@ -362,7 +388,8 @@ def print_summary(runs: Sequence[ChannelRun]) -> None:
         )
     for i in sorted({r.i_max_s for r in runs}):
         print(
-            f"  adverts every {i:.0f} s: {capacity(runs, i)} sensors at ≥{TARGET_DELIVERY:.0%}; "
+            f"  adverts every {i:.0f} s: {capacity(runs, i)} sensors at ≥{TARGET_DELIVERY:.0%} "
+            f"in half the networks, {capacity(runs, i, share=0.75)} in three in four; "
             f"collision ceiling ≈ {collision_limited_n(i):.1f}, duty ceiling ≈ {duty_limited_n(i):.1f}"
         )
 
@@ -378,7 +405,11 @@ def _median_amp(runs: Sequence[ChannelRun]) -> float:
     return values[len(values) // 2]
 
 
-def showcase(runs: Sequence[ChannelRun]) -> Showcase:
+def showcase(every: Sequence[ChannelRun]) -> Showcase:
+    """The results-page entry, from any number of runs per point: each charted
+    point is the median run, and capacity counts every run."""
+    runs = median_runs(every)
+    networks = len(every) // len(runs)
     schedules = sorted({r.i_max_s for r in runs})
     counts = sorted({r.sensors for r in runs})
 
@@ -396,7 +427,7 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
         ]
 
     fast, slow = schedules[0], schedules[-1]
-    cap_fast, cap_slow = capacity(runs, fast), capacity(runs, slow)
+    cap_fast, cap_slow = capacity(every, fast), capacity(every, slow)
 
     def cap_text(cap: int | None) -> str:
         # None: even the smallest count swept missed the target; the top of
@@ -404,6 +435,14 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
         if cap is None:
             return f"<{counts[0]}"
         return f"{cap}+" if cap == counts[-1] else f"{cap}"
+
+    def cap_detail(i: float) -> str:
+        cap = capacity(every, i, share=0.75)
+        sure = f"fewer than {counts[0]}" if cap is None else cap_text(cap)
+        return (
+            f"half of {networks} random networks still deliver ≥{TARGET_DELIVERY:.0%} "
+            f"of readings; three in four at {sure}"
+        )
 
     return Showcase(
         slug="crowded-lora",
@@ -415,12 +454,12 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
             Headline(
                 cap_text(cap_fast),
                 f"sensors at {label(fast).replace('adverts every ', 'adverts every ')}",
-                f"most that still deliver ≥{TARGET_DELIVERY:.0%} of readings",
+                cap_detail(fast),
             ),
             Headline(
                 cap_text(cap_slow),
                 f"sensors at {label(slow)}",
-                "capacity grows only with the square root of the advert interval",
+                cap_detail(slow),
             ),
             Headline(
                 f"{_median_amp(runs):.1f}x",
@@ -430,9 +469,8 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
         ],
         summary=(
             f"Routing adverts, not readings, fill the channel: every node repeats every advert, so "
-            f"N sensors cost N² frames. With adverts every {fast:g} s, {cap_text(cap_fast)} sensors "
-            f"deliver ≥{TARGET_DELIVERY:.0%}; slowing them to {slow / 60:g} minutes only lifts that to "
-            f"{cap_text(cap_slow)}."
+            f"N sensors cost N² frames. A typical network manages {cap_text(cap_fast)} sensors with "
+            f"{label(fast)} and {cap_text(cap_slow)} with {label(slow)}."
         ),
         method=(
             f"Each sensor sends one short reading every {REPORT_S / 60:g} minutes. LoRa radios don't "
@@ -446,7 +484,8 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
             f"per-transmission off-time for a {DUTY_CYCLE:.0%} duty cycle. Sensors are uniform over a "
             f"{RADIUS_M / 1000:g} km disc at {TX_POWER_DBM:.0f} dBm. Each point warms up for two advert rounds "
             f"and then measures one hour. Routing and data airtime are split by packet type from a "
-            f"wiretap on the channel. Each point is the median-delivery run of {len(SEEDS)} seeds. "
+            f"wiretap on the channel. Each point is the median-delivery run of {networks} networks, each with its "
+            "own sensor sites and advert schedule. "
             "This showcase is still on the lab's older transmit timing, where a node sends only "
             "on its own tick, and will be re-measured under the new one."
         ),
@@ -497,10 +536,10 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
                 y_label="sensors",
                 series=[
                     Series(
-                        "simulated (≥95% delivered)",
+                        "simulated (≥95% delivered by half the networks)",
                         schedules,
                         [
-                            None if (c := capacity(runs, i)) is None else float(c)
+                            None if (c := capacity(every, i)) is None else float(c)
                             for i in schedules
                         ],
                         kind="line",
@@ -550,15 +589,13 @@ def showcase(runs: Sequence[ChannelRun]) -> Showcase:
             "sensor_counts": list(SENSOR_COUNTS),
             "advert_i_max_s": list(ADVERT_I_MAX_S),
             "measure_s": MEASURE_S,
+            "seeds": networks,
         },
     )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
+    parser = arguments(__doc__, seeds=PAGE_SEEDS, mac_offset=False)
     parser.add_argument("--quick", action="store_true", help="fewer points")
     parser.add_argument(
         "--timing",
@@ -572,7 +609,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     runs = (
         run_sweep((4, 8, 14), (60, 300), seeds=(0,), timing=args.timing)
         if args.quick
-        else run_sweep(timing=args.timing)
+        else run_sweep(seeds=range(args.seeds), timing=args.timing, jobs=args.jobs)
     )
     print_summary(runs)
     if args.export:
