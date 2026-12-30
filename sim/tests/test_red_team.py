@@ -500,8 +500,10 @@ def test_a_relay_that_replays_nothing_gets_no_verdict(monkeypatch):
     [
         lambda seed: red_team._outsider_run(1500.0, 5.0, seed=seed),
         lambda seed: red_team.attack_replayed_proof_after_restart(seed=seed),
+        lambda seed: red_team._wormhole_run(seed, lambda _: red_team.control_only),
+        lambda seed: red_team._jammed_revocation_run(jam=True, seed=seed),
     ],
-    ids=["outsider", "replayed-proof"],
+    ids=["outsider", "replayed-proof", "wormhole", "jammed-revocation"],
 )
 def test_each_seed_draws_its_members_an_ogm_schedule(monkeypatch, run):
     """A signed node's Trickle jitter comes from its MAC, its MAC from its key,
