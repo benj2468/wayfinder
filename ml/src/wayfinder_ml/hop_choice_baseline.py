@@ -10,7 +10,7 @@ unless `--ranges default`, read once per simulated second
 seeds' links, exactly as in `link_trend_baseline`, and then rank the
 candidate next hops on the held-out seeds (`hop_choice.choices`). The routing
 itself is untouched: each policy is scored on the same routes, against the
-noiseless delivery map, so this measures the pick a forecast would make and
+average-delivery map, so this measures the pick a forecast would make and
 not the traffic it would then attract. `hop_choice` holds the numpy-only half.
 
 The fourth table re-ranks the same rows under each `path_metric` metric
@@ -99,7 +99,7 @@ class Episode:
     routes: list[Route]
     """Every router's paths toward every originator it held, per second."""
     delivery: dict[Edge, np.ndarray]
-    """Each directed pair's noiseless delivery per whole second."""
+    """Each directed pair's average delivery per whole second."""
 
 
 def _routes(t: int, snap: RouterSnapshot) -> list[Route]:
@@ -128,7 +128,7 @@ def run(
     field: FieldDraw, *, duration_s: int = DURATION_S, gnss: Gnss = CONSUMER_GNSS
 ) -> Episode:
     """Run `field` for `duration_s` seconds, recording each router's links,
-    its routes with a next hop, and the field's noiseless delivery map."""
+    its routes with a next hop, and the field's average-delivery map."""
     routes: list[Route] = []
     series = collect(
         field,
@@ -138,7 +138,7 @@ def run(
     )
     seconds = range(duration_s + 1)
     delivery = {
-        (a, b): np.array([field.delivery_at(a, b, t) for t in seconds])
+        (a, b): np.array([field.average_delivery(a, b, t) for t in seconds])
         for a in field.names
         for b in field.names
         if a != b
@@ -416,7 +416,7 @@ def _miss_table(parts: Sequence[hop_choice.Miss]) -> str:
     """One row per `hop_choice.MISS_KINDS` and one for all misses: each kind's
     share of the misses and of their regret, then within the kind the share
     by age (`AGE_BINS_S`, then `Miss.standing`, then a miss that never fit
-    but whose look-back the run's start cut short), by the noiseless delivery of the
+    but whose look-back the run's start cut short), by the average delivery of the
     link to the router's pick, by whether the cheapest candidate's own first
     hop is strong while the pick's is not (`WEAK_FIRST_HOP`: wf-227's shape),
     and with the router's TQ through its pick strictly higher than through

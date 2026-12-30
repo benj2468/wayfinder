@@ -49,7 +49,7 @@ def _series(quality, *, tq=None, frames=None, delivery=None) -> LinkSeries:
 
 def test_windows_pair_the_present_with_the_delivery_horizon_seconds_later() -> None:
     """Row at second t reads the router's view at t and is labelled with the
-    link's noiseless delivery at t + horizon; `present` is the delivery at t,
+    link's average delivery at t + horizon; `present` is the delivery at t,
     the floor no observation of the present can beat."""
     s = _series([0.1 * i for i in range(10)], delivery=[i / 10 for i in range(10)])
     w = windows(s, horizon_s=3, history_s=2)
@@ -208,7 +208,7 @@ def test_score_with_no_moving_rows_reports_nan_for_them() -> None:
 
 def test_evaluate_scores_every_forecaster_and_the_present_truth() -> None:
     """Held-out series are scored by each of `FORECASTERS`, fitted on the
-    training series alone, and by the link's own noiseless delivery at t:
+    training series alone, and by the link's own average delivery at t:
     the floor no estimate of the present can beat."""
     train = [_series([0.1 * (i % 10) for i in range(30)])]
     test = [_series([0.05 * (i % 20) for i in range(30)])]

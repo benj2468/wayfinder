@@ -8,7 +8,7 @@ path's TQ by how much of what we send its neighbour hears), and a product
 metric (BATMAN IV multiplies TQs, so a hop costs a fraction of the path, not a
 fixed 10/255). This module re-ranks the rows `hop_choice.choices` already
 prices under each, so the two can be compared on the same choices, against the
-same noiseless map, before either is built.
+same average-delivery map, before either is built.
 
 A metric is a `Step`: what a path through a neighbour is worth, given the
 neighbour's own best value toward the destination (`onward`), the router's
@@ -19,7 +19,7 @@ metric makes in a **settled** mesh. It is not a simulation of the change: it
 leaves out the transient after a link moves, and the traffic a different pick
 would then attract.
 
-The delivery a step is handed is the noiseless map's, as the root of the
+The delivery a step is handed is the average-delivery map's, as the root of the
 round trip (design 41 §3.3 counts echoes of our own OGMs). That is an
 infinitely long, collision-free echo window, so it is the best that design
 41's 16-emission ratio could read. `TODAY` is a model of the router's own
@@ -119,7 +119,7 @@ def links_at(
     series: Sequence[LinkSeries], delivery: Mapping[Edge, np.ndarray], t: int
 ) -> dict[Edge, tuple[float, float]]:
     """Every link a router held a row for at second `t`, with its quality
-    and the root of its round-trip delivery on the noiseless map. A link
+    and the root of its round-trip delivery on the average-delivery map. A link
     with no reverse entry in `delivery` reads 0."""
     out = {}
     for s in series:
