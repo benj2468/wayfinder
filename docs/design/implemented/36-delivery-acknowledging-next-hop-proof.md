@@ -773,7 +773,7 @@ the rule in `select_path`:
 
 (`32bdcfa7`: 8 seeds.)
 
-**The second row was a GAP in the battery**
+**The second row is a GAP in the battery**
 (`attack_wormhole_beside_lossy_links`, wf-7acx). It allows the tunnel 12% of the
 time, and asks for 85% of what arrives without a tunnel. Seeds 5 and 9 of 0-9
 missed that, and 6 of 60. With an advert schedule drawn for each seed (wf-chj7) it
@@ -781,8 +781,9 @@ was seed 6, and 5 of 60, with the route held 7% of the time on average and 13% a
 worst. The rule in `select_path` caused most of this: without it, it was 1 of 60.
 Since a number is passed on only when a neighbour that can carry data brings it
 (design 29 §8), it is 1 of 60 with the rule too (seed 40, measured before wf-chj7).
-The tunnel then holds the route 6.6% of the time and 12% at worst, and the case
-is HELD. Why it improved was not traced.
+The tunnel then held the route 6.6% of the time and 12% at worst. Why it
+improved was not traced, and on wf-chj7's schedules it did not: seed 6 still
+misses, with the same 7% and 13%, so the case stays a GAP.
 
 The runs that miss are probably those where a lost honest advert leaves `field` no offer of the
 newest number, so it stays on the tunnel for another round (from reading, not

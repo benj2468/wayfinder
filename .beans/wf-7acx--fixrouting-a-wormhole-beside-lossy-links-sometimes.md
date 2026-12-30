@@ -25,4 +25,6 @@ Part of what design 36 leaves open. A wormhole that carries no data is caught by
 
 **Since #643** (2026-12-29, the same 60 seeds on both builds, before wf-chj7's per-seed schedules): 1 run of 60 misses the limit (seed 40, just: held 12.1%), against 6 on `main`. The tunnel holds the route 6.6% of the time and 12% at worst, against 7.2% and 19%. Delivery is the same, 37%. Where a second member hears it, it still holds the route 15% of the time (17% on `main`) and 32% is delivered. Why it improved was not traced. Measured again with #650 merged: the same figures.
 
-**Test:** `attack_wormhole_beside_lossy_links` in `sim/scenarios/red_team.py` is HELD on its ten seeds, with its limits unchanged. What is left is the one run in 60, and the second member.
+**With #643 merged onto wf-chj7's schedules** (seeds 0-9): seed 6 still misses, the tunnel holds the route 7% of the time and 13% at worst, and delivery is 37% against 40% without the tunnel, the same as without #643. So the 1-in-60 figure above did not survive the per-seed schedules.
+
+**Test:** `attack_wormhole_beside_lossy_links` in `sim/scenarios/red_team.py`, still GAP over ten seeds. It should turn HELD with its limits unchanged.
