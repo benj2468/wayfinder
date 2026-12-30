@@ -377,6 +377,10 @@ site-serve: site-build
     @echo "wayfndr.dev preview -> http://127.0.0.1:8899"
     cd dist/site && python3 -m http.server 8899
 
+[doc("Serve the landing page at http://127.0.0.1:8899, rebuilding and reloading on every save.")]
+site-dev port="8899":
+    ./scripts/site-dev.py {{port}}
+
 # The simulation lab (`www/sim/`) draws JSON the scenario scripts export, so
 # refreshing its numbers is re-running them — never hand-editing the data. The
 # sim's compiled router does not rebuild itself (it is a Python extension), so
