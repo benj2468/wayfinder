@@ -20,7 +20,7 @@ from wayfinder_sim.randomise import FieldRanges, draw_field
 _SMALL = FieldRanges(nodes=(3, 3), side_m=(300.0, 300.0), mobile_fraction=(1.0, 1.0))
 
 
-def test_collect_records_each_link_the_router_holds_against_its_noiseless_delivery() -> (
+def test_collect_records_each_link_the_router_holds_against_its_average_delivery() -> (
     None
 ):
     field = draw_field(0, _SMALL)
@@ -32,7 +32,7 @@ def test_collect_records_each_link_the_router_holds_against_its_noiseless_delive
         assert len(s.quality) == len(s.delivery) == len(s.tq) == len(s.frames) == 9
         for t in range(9):
             assert s.delivery[t] == pytest.approx(
-                field.delivery_at(s.node, s.neighbor, t)
+                field.average_delivery(s.node, s.neighbor, t)
             )
         seen = s.quality[~np.isnan(s.quality)]
         assert len(seen) > 0

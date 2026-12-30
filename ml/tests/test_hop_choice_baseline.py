@@ -33,12 +33,13 @@ def test_run_records_each_routers_candidates_and_its_own_pick() -> None:
         assert len(r.tq) == len(r.neighbors)
         assert all(0.0 <= q <= 1.0 for q in r.tq)
         assert 1 <= r.t_s <= 20
-    # Every directed pair carries its noiseless delivery for every second.
+    # Every directed pair carries the share of frames it delivers, noise
+    # included, for every second.
     for a in field.names:
         for b in field.names:
             if a != b:
                 assert episode.delivery[(a, b)][7] == pytest.approx(
-                    field.delivery_at(a, b, 7)
+                    field.average_delivery(a, b, 7)
                 )
 
 
