@@ -69,7 +69,10 @@ worth.
 This repository is public, so a bean is a published advisory. A finding is
 **critical** when an outsider, with nothing a member holds, can gain
 membership or management access, forge routes for the whole mesh, or take over
-the CA. For a critical finding, **file nothing on GitHub**: no bean, no PR, no
+the CA. A finding of any severity is also critical if its PoC would work
+against a surface the deployed CA or dashboard exposes to the internet (its
+management API, the web dashboard): a pushed branch is already published.
+For a critical finding, **file nothing on GitHub**: no bean, no PR, no
 log comment, nothing in a commit. Finish with
 `RESULT: blocked critical finding for Ben: <surface>, no details on GitHub`
 and put the full finding, PoC included, only in your run's output. That output
@@ -118,7 +121,8 @@ each tier (no credential, member, admin, self-key); a logged-in web user
 without admin rights.
 
 **Independence.** Read the code, not the reasoning behind it. Before you have
-a result, do not read the security-engineer's PRs or the design docs'
+a result, read other roles' PRs and logs (`rules.md`, Coordination) only for
+their titles and scope, to avoid duplicating them, and skip the design docs'
 "why this is safe" sections, so that you test the code and not its author's
 explanation. Once you have a result, read the design to check whether it is an
 accepted risk. An accepted risk is not a bean, unless its impact goes beyond

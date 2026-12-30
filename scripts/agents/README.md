@@ -151,7 +151,7 @@ All of these are crew's, configured in `.crew/crew.yaml`:
 | Risk | Rail |
 |---|---|
 | An agent edits its own rules | Prompts, config and `settings.json` are read at `origin/main`. `scripts/agents/**`, `.crew/**` and `.github/**` are also edit-denied for every role but `infra`, which has its own `settings-infra.json` and whose changes to them wait for Ben. |
-| Merge, force-push, labels, closing things | crew's tool policy (every tool call, before it runs) plus `settings.json`'s deny list |
+| Merge, force-push, labels, closing things | crew's tool policy (every tool call, before it runs) plus `settings.json`'s deny list. A role's own `settings` file replaces that list, so `settings-infra.json` and `settings-penetration-tester.json` copy it: change all three together. |
 | Reach beyond the repo (Gmail, Drive, browser) | Sessions load **no MCP servers**; crew logs a warning if one loads anyway. |
 | OOM on a small box | Each session runs in a `systemd-run --user --scope` capped at `env.memoryMax`, with `env.buildJobs` cargo jobs |
 | Disk | One shared `target/` for every worktree (`env.sharedDirs`); incremental caches cleared below `env.prune.belowGb` free; no run below `env.minFreeGb` |
