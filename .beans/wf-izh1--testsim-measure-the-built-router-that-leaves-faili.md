@@ -30,3 +30,5 @@ Read the router's alarms from `driver.alarms()`. `record_alarms` in `delivery_re
 **Measured so far** (`delivery_rank_shadow.py`'s fields, 25 to 89 s, seeds 0-19 on one OGM schedule): delivery from 70.2% to 74.2% with one captured relay that drops data, and from 36.0% to 43.4% with four. The honest arms are within noise.
 
 The ml-engineer has offered to add the missing arms to `sim/` (#621).
+
+**Shared relay, measured** (`sim/scenarios/shared_relay.py`, seeds 0-5, ebde41b9). Under `timing="arrival"` the rule costs 9-33% more radio sends with reports lost and 13-44% with the 60%-lossy relay (prototype: 6-18%), delivers the same, and loops up to 29 packets a run with five or six senders (`wf-zs1n`). Under `timing="tick"` it never moves a packet. Still to do: the fields to 240 s, the waiting dropper and the droppers by number, each under arrival timing, and the figures in `delivery_rank_shadow.py` and `delivery_reports.py`.
