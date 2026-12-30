@@ -62,9 +62,12 @@ interval over the 8 seeds.
   captured relays that drop data it delivers 4 to 9 points more, early and
   late; with one, 3 to 4 (most intervals touch 0 with 8 seeds). The droppers
   that wait and then drop 3 or 4 of 8 by number cost the mesh 19 to 27 points
-  with four captured, and the rule wins back 2 to 7 of them. So the route does
-  not go back to a dropper for good past §4's window: `late` gains as much as
-  `early`, under `timing="arrival"` too (design 71 §11's fear was tick-only).
+  with four captured, and the rule wins back 2 to 7 of them. Its effect does
+  not fade by 239 s: `late` gains as much as `early`, under `timing="arrival"`
+  too (design 71 §11's fear was tick-only). These are means over flows and
+  seeds, so they do not say no single flow goes back to a dropper: with the
+  rule on, about half of all packets still cross a captured radio, and that
+  share does not rise late.
 - **Where it costs, it costs little.** Four relays that drop only reports,
   under arrival timing: -1.3 [-2.1, -0.6] early, nothing late. Honest relays,
   tick timing: -0.8 to -0.9 late. The waiting 25% dropper with four captured,
@@ -80,7 +83,7 @@ interval over the 8 seeds.
   raise 49 to 72 pairs.
 
 Run: `uv run --group sim python sim/scenarios/failing_fields.py [--seeds N]
-[--mac-offset N] [--jobs N] [--quick]`
+[--mac-offset N] [--jobs N] [--timing tick|arrival ...] [--quick]`
 """
 
 from __future__ import annotations
@@ -99,7 +102,9 @@ from wayfinder_sim.scenario import TIMINGS
 from wayfinder_sim.sweep import arguments, run_over
 
 LATE_TO_S = LATE.to_s
+"""End of the `late` window, s: design 71 §4's run to 240 s, shared with `delivery_rank_shadow.py`."""
 ALARM_POLL_S = 1.0
+"""How often each source's `driver.alarms()` is read, s; an alarm up for less may be missed."""
 
 
 @dataclasses.dataclass(frozen=True)
