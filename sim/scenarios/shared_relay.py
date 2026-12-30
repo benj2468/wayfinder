@@ -22,12 +22,12 @@ as it was before design 71 on this layout.
 
 **What is measured**, over the packets sent from `MEASURE_FROM_S` to
 `MEASURE_TO_S`: the share delivered, radio sends per packet (`Flow.hops`, every
-transmission of it), the share that looped (some radio sent it twice,
-`Flow.fate`), and how many senders' routers raised `data_not_delivered`
+transmission of it), the share that looped (some radio sent it twice, whether
+or not it then arrived), and how many senders' routers raised `data_not_delivered`
 against `N` (`driver.alarms()`, read every `ALARM_POLL_S`).
 
-**What it finds.** Seeds 0-5, `--mac-offset` 0, on ebde41b9, about 10 minutes
-on four cores. Means over seeds; "off / on" is tracking off and on:
+**What it finds.** Seeds 0-5, `--mac-offset` 0, on ebde41b9, about 12 minutes
+on three cores. Means over seeds; "off / on" is tracking off and on:
 
 | timing | senders | arm | sends per packet, off / on | looped, off / on | delivered, off / on | senders alarmed on N |
 |---|---|---|---|---|---|---|
@@ -39,25 +39,33 @@ on four cores. Means over seeds; "off / on" is tracking off and on:
 | arrival | 3 | lossy relay | 1.40 / 1.58 | 0.0% / 0.0% | 40.1% / 40.1% | 3 of 3 |
 | arrival | 4 | reports lost | 2.00 / 2.28 | 0.0% / 0.0% | 100.0% / 100.0% | 4 of 4 |
 | arrival | 4 | lossy relay | 1.40 / 1.67 | 0.0% / 0.0% | 40.0% / 40.0% | 4 of 4 |
-| arrival | 5 | reports lost | 2.00 / 2.66 | 0.0% / 0.0% | 100.0% / 100.0% | 5 of 5 |
+| arrival | 5 | reports lost | 2.00 / 2.66 | 0.0% / 0.1% | 100.0% / 100.0% | 5 of 5 |
 | arrival | 5 | lossy relay | 1.40 / 1.99 | 0.0% / 0.1% | 40.0% / 40.0% | 5 of 5 |
-| arrival | 6 | reports lost | 2.00 / 2.65 | 0.0% / 0.0% | 100.0% / 100.0% | 6 of 6 |
-| arrival | 6 | lossy relay | 1.40 / 2.02 | 0.0% / 0.1% | 39.9% / 39.9% | 6 of 6 |
+| arrival | 6 | reports lost | 2.00 / 2.65 | 0.0% / 0.1% | 100.0% / 100.0% | 6 of 6 |
+| arrival | 6 | lossy relay | 1.40 / 2.02 | 0.0% / 0.2% | 39.9% / 39.9% | 6 of 6 |
 
 The honest arm is 2.00 (2.03-2.06 for five and six senders under tick) with
 tracking on and off, delivers everything, and raises no alarm. Tick timing with
 four or five senders reads like three and six.
 
-- **Under arrival timing the rule costs far more radio sends than design 71
-  measured**: 9 to 33% more with reports lost and 13 to 44% with the lossy
-  relay, against the prototype's 6 to 18%. It delivers no more, because there
-  is no other way to D. This is what §8 decision 1 accepted, at about twice
-  the price.
-- **A few packets loop** with five and six senders: 0 to 29 a run, 0.25% at
-  worst, none with tracking off. Design 71 §4 found none. Each goes round the
-  senders for 30-40 ms as a new advert from D reaches them, then out through
-  N (`wf-zs1n`, pinned in `sim/tests/test_shared_relay.py`). The router's own
-  test of this layout runs on the synchronous harness and cannot see it.
+- **Under arrival timing the rule costs radio sends**: 9 to 33% more with
+  reports lost and 13 to 44% with the lossy relay. It delivers no more, because
+  there is no other way to D. Design 71 §4 measured 6 to 18% on this layout,
+  but not like for like: its prototype (`shared.py`, on #621) ran under the
+  default `tick` timing, on one `shared_lan` with free-space path loss rather
+  than perfect wires. On these wires tick timing costs nothing (below), so
+  that prototype's cost came from its channel, and the two figures are not
+  comparable. Neither is the price on real radios.
+- **A few packets loop**, with three to six senders: 0 to 36 a run, 0.30% at
+  worst, more with more senders; none with tracking off or under tick timing.
+  Counted from `Flow.hops`: with reports lost N carries everything, so a looped
+  packet still arrives, and `Flow.fate` would call it delivered. Design 71 §4's
+  "no packet looped" was counted that way (`wf-izh1`). Each loop goes round
+  the senders for 30-40 ms as a new advert from D reaches them, then out
+  through N. It is the case design 71 §5 leaves open: some senders keep a hop
+  that is not failing on the older number while N brings the newest, and the
+  ones that move off N close the circle through them (`wf-zs1n`, pinned in
+  `sim/tests/test_shared_relay.py`).
 - **Under tick timing the rule never moves a packet.** Every sender's record
   holds the others' offers (TQ 225 against N's 235, five senders, seed 1), but
   N's advert always comes first, so the bound of design 47 keeps each on N:
@@ -192,9 +200,16 @@ def run_one(
         seed=seed,
         delivered=sum(seq in f.received for f, seq in packets) / len(packets),
         sends_per_packet=sum(len(f.hops(seq)) for f, seq in packets) / len(packets),
-        looped=sum(f.fate(seq) == "looped" for f, seq in packets) / len(packets),
+        looped=sum(_revisits(f.hops(seq)) for f, seq in packets) / len(packets),
         alarmed=len(alarmed),
     )
+
+
+def _revisits(hops: list) -> bool:
+    """Some radio sent the packet twice. Not `Flow.fate`, which says
+    `"delivered"` first and so hides every loop that then reached `D`."""
+    senders = [h.sender for h in hops]
+    return len(set(senders)) < len(senders)
 
 
 def _cell(key: tuple[int, str, bool, str, int], **kw) -> list[Run]:
@@ -224,13 +239,14 @@ def table(runs: list[Run]) -> str:
         )
         if not off or not on:
             continue
-        alarm = sorted({r.alarmed for r in on})
+        lo, hi = min(r.alarmed for r in on), max(r.alarmed for r in on)
+        alarm = f"{lo}" if lo == hi else f"{lo}-{hi}"
         rows.append(
             f"| {timing} | {senders} | {arm} "
             f"| {mean(off, 'sends_per_packet'):.2f} / {mean(on, 'sends_per_packet'):.2f} "
             f"| {mean(off, 'looped'):.1%} / {mean(on, 'looped'):.1%} "
             f"| {mean(off, 'delivered'):.1%} / {mean(on, 'delivered'):.1%} "
-            f"| {alarm[0]}-{alarm[-1]} of {senders} |"
+            f"| {alarm} of {senders} |"
         )
     return "\n".join(rows)
 

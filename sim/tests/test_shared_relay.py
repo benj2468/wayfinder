@@ -3,6 +3,7 @@ relay, on the router that leaves a failing next hop (design 71 §4, §5)."""
 
 from __future__ import annotations
 
+import functools
 import sys
 from pathlib import Path
 
@@ -41,8 +42,17 @@ def test_under_tick_timing_the_senders_stay_on_the_failing_relay():
     assert run.sends_per_packet == 2.0
 
 
+@functools.cache
+def _lossy_relay_run():
+    return run_one(5, "lossy relay", True, "arrival", 2, to_s=90.0)
+
+
+def test_every_sender_behind_a_lossy_relay_marks_it_failing():
+    """The guard has engaged in the run the loop test below reads, so that
+    test fails on the loop alone."""
+    assert _lossy_relay_run().alarmed == 5
+
+
 @pytest.mark.known_bug("wf-zs1n")
 def test_senders_behind_a_lossy_relay_do_not_loop():
-    run = run_one(5, "lossy relay", True, "arrival", 2, to_s=90.0)
-    assert run.alarmed == 5
-    assert run.looped == 0.0
+    assert _lossy_relay_run().looped == 0.0
