@@ -304,8 +304,9 @@ pub enum AlarmKind {
     /// about it did not come back (design 46).
     ///
     /// Raised against that first hop, which is not to say it dropped anything:
-    /// the loss may be past it, or on the way back. The node keeps routing
-    /// through it. `Warning`, repeated while it goes on, and cleared once the
+    /// the loss may be past it, or on the way back. On an authenticated mesh
+    /// the node uses any other next hop in good order instead, for that
+    /// destination (design 71). `Warning`, repeated while it goes on, and cleared once the
     /// data through that neighbour arrives again.
     DataNotDelivered,
     /// This node has no boot epoch, so it does not track the delivery of its

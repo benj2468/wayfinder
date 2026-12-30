@@ -85,7 +85,11 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   of 0 unless the profile names one, and nothing is tracked until
   `set_boot_epoch`, which only `wayfinder-tap` calls. After that, `track_data` decides
   per link, so `handle_local` settles the link itself and names it in
-  `LocalFrame::egress`; a shell must send the frame there, not look again.
+  `LocalFrame::egress`; a shell must send the frame there, not look again. On an
+  authenticated mesh each change of a delivery alarm is told to the engine
+  (`note_failing`), which ranks that next hop last for that destination, and
+  again after each OGM, since a path can age out while its verdict stands
+  (`docs/design/implemented/71-route-around-failing-hops.md`).
 - `router_ops.rs` (`RouterOps`, `RouterAuthOps`, `OgmAuthOps`) —
   `CentralRouter`'s **driver surface with the thirteen capacities erased**, so
   code that merely *drives* a router writes `R: RouterOps` instead of

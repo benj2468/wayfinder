@@ -142,6 +142,8 @@ impl PyOriginatorRecord {
             advertised_tq: _,
             advertised_ttl: _,
             withheld: _,
+            // Which paths the router's delivery ledger ranks last.
+            failing: _,
             last_seqno,
             // Re-flood dedup bookkeeping, not routing state a sim inspects.
             resync_watch: _,

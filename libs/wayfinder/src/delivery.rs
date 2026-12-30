@@ -191,7 +191,15 @@ pub enum HopAlarm {
         /// Share confirmed, as 0..=255 for 0..=1.
         ratio: u8,
     },
-    /// Nothing sent through `first_hop` is failing any more.
+    /// What goes to `dest` through `first_hop` is not failing any more, or this
+    /// node can no longer tell.
+    Cleared {
+        /// Where the frames were going.
+        dest: Mac,
+        /// The neighbour they were handed to.
+        first_hop: Mac,
+    },
+    /// Nothing sent through `first_hop` is failing any more, to any destination.
     Recovered {
         /// The neighbour it was about.
         first_hop: Mac,
@@ -508,10 +516,10 @@ pub struct SourceLedger<const DESTS: usize> {
     /// [`u32::MAX`] is never used, and means the seqnos have run out.
     seqno_floor: u32,
     rows: Vec<SourceRow, DESTS>,
-    /// First hops told as failing and not yet as recovered. Kept apart from the
-    /// rows, so that one that goes away still has its alarm taken down. Room for
-    /// every slot of every row.
-    told: [Vec<Mac, FIRST_HOPS>; DESTS],
+    /// Destinations and first hops told as failing and not yet as cleared. Kept
+    /// apart from the rows, so that one that goes away still has its alarm taken
+    /// down. Room for every slot of every row.
+    told: [Vec<(Mac, Mac), FIRST_HOPS>; DESTS],
 }
 
 impl<const DESTS: usize> Default for SourceLedger<DESTS> {
@@ -676,9 +684,10 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
 
     /// Hand `tell` every alarm change since the last call.
     ///
-    /// A first hop recovers when nothing through it is failing any more. That
-    /// includes a row that was evicted or cleared: this node can no longer
-    /// measure that condition, so it stops claiming it.
+    /// A first hop is cleared for a destination when data to it is not failing
+    /// any more, and recovers when nothing through it is. That includes a row
+    /// that was evicted or cleared: this node can no longer measure that
+    /// condition, so it stops claiming it.
     pub fn take_alarms(&mut self, now: Duration, mut tell: impl FnMut(HopAlarm)) {
         let now = Millis::from_duration(now);
         for slot in self.rows.iter_mut().flat_map(|row| &mut row.slots) {
@@ -689,9 +698,14 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
         // Before anything is added, so that there is always room.
         for i in 0..DESTS {
             for j in (0..self.told[i].len()).rev() {
-                let first_hop = self.told[i][j];
-                if !self.is_failing(first_hop) {
-                    self.told[i].swap_remove(j);
+                let (dest, first_hop) = self.told[i][j];
+                if self.is_failing(Some(dest), first_hop) {
+                    continue;
+                }
+                self.told[i].swap_remove(j);
+                tell(HopAlarm::Cleared { dest, first_hop });
+                let mut told = self.told.iter().flatten();
+                if !self.is_failing(None, first_hop) && told.all(|(_, hop)| *hop != first_hop) {
                     tell(HopAlarm::Recovered { first_hop });
                 }
             }
@@ -702,24 +716,35 @@ impl<const DESTS: usize> SourceLedger<DESTS> {
                     continue;
                 }
                 slot.alarm = AlarmState::Raised;
-                let first_hop = slot.first_hop;
+                let (dest, first_hop) = (row.dest, slot.first_hop);
                 tell(HopAlarm::Failing {
-                    dest: row.dest,
+                    dest,
                     first_hop,
                     ratio: u8::MAX - slot.lost_at(now),
                 });
-                if self.told.iter().flatten().all(|told| *told != first_hop)
+                let mut told = self.told.iter().flatten();
+                if told.all(|told| *told != (dest, first_hop))
                     && let Some(room) = self.told.iter_mut().find(|told| !told.is_full())
                 {
-                    let _ = room.push(first_hop);
+                    let _ = room.push((dest, first_hop));
                 }
             }
         }
     }
 
-    fn is_failing(&self, first_hop: Mac) -> bool {
+    /// The first hops [`take_alarms`](Self::take_alarms) last told as failing for
+    /// data to `dest`.
+    pub fn failing_hops(&self, dest: Mac) -> impl Iterator<Item = Mac> + '_ {
+        let told = self.told.iter().flatten();
+        told.filter(move |(d, _)| *d == dest).map(|(_, hop)| *hop)
+    }
+
+    /// Whether data through `first_hop` is failing, to `dest` or with `None` to
+    /// any destination.
+    fn is_failing(&self, dest: Option<Mac>, first_hop: Mac) -> bool {
         self.rows
             .iter()
+            .filter(|row| dest.is_none_or(|dest| row.dest == dest))
             .flat_map(|row| &row.slots)
             .any(|slot| slot.first_hop == first_hop && slot.alarm != AlarmState::Quiet)
     }
@@ -1409,11 +1434,19 @@ mod tests {
         assert_eq!(lost_at(3_600_000), 0);
     }
 
-    /// Every alarm change `ledger` has to tell, as of `now`.
-    fn alarms<const N: usize>(ledger: &mut SourceLedger<N>, now: u64) -> Vec<HopAlarm, 8> {
+    /// Every change `ledger` has to tell, as of `now`.
+    fn changes<const N: usize>(ledger: &mut SourceLedger<N>, now: u64) -> Vec<HopAlarm, 8> {
         let mut out = Vec::new();
         ledger.take_alarms(at(now), |alarm| out.push(alarm).expect("room"));
         out
+    }
+
+    /// The same, without those about one destination only.
+    fn alarms<const N: usize>(ledger: &mut SourceLedger<N>, now: u64) -> Vec<HopAlarm, 8> {
+        changes(ledger, now)
+            .into_iter()
+            .filter(|alarm| !matches!(alarm, HopAlarm::Cleared { .. }))
+            .collect()
     }
 
     /// Send `n` frames through `hop`, none of which is ever reported.
@@ -1514,6 +1547,37 @@ mod tests {
         assert_eq!(alarms(&mut ledger, 60_001).len(), 2);
         send(&mut ledger, at(60_100), mac(7), mac(6));
         assert!(alarms(&mut ledger, 60_100).is_empty());
+    }
+
+    /// Routing ranks a hop per destination, so it is told per destination.
+    #[test]
+    fn a_hop_is_cleared_for_each_destination_by_itself() {
+        let mut ledger = source::<2>();
+        lose(&mut ledger, 0, 16, mac(8), mac(5));
+        lose(&mut ledger, 0, 16, mac(9), mac(5));
+        assert_eq!(changes(&mut ledger, 60_000).len(), 2);
+        assert_eq!(ledger.failing_hops(mac(8)).collect::<Vec<_, 4>>(), [mac(5)]);
+        for _ in 0..32 {
+            send(&mut ledger, at(60_000), mac(8), mac(5));
+        }
+        ledger
+            .apply_report(at(60_100), mac(8), report(47, 0xffff_ffff))
+            .expect("known");
+        let cleared = |dest| HopAlarm::Cleared {
+            dest,
+            first_hop: mac(5),
+        };
+        assert_eq!(changes(&mut ledger, 60_100)[..], [cleared(mac(8))]);
+        assert_eq!(ledger.failing_hops(mac(8)).count(), 0);
+        assert_eq!(ledger.failing_hops(mac(9)).collect::<Vec<_, 4>>(), [mac(5)]);
+
+        // A row that makes way is no verdict any more.
+        send(&mut ledger, at(60_200), mac(7), mac(6));
+        send(&mut ledger, at(60_300), mac(8), mac(6));
+        assert_eq!(
+            changes(&mut ledger, 60_300)[..],
+            [cleared(mac(9)), HopAlarm::Recovered { first_hop: mac(5) }]
+        );
     }
 
     #[test]

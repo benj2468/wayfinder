@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
 from delivery_rank_shadow import (
     ARMS,
-    RULES,
     Candidate,
     Window,
     choose,
@@ -103,11 +102,12 @@ def test_the_expected_delivery_matches_what_arrived(episodes):
         assert row.in_use == pytest.approx(row.delivered, abs=0.08), arm
 
 
-@pytest.mark.parametrize("rule", RULES)
-def test_reports_move_the_source_off_a_radio_that_drops_data(episodes, rule):
-    row = summarise([episodes["drops data"]], rule)
-    assert row.moved > 0
-    assert row.in_use < row.with_factor <= row.best
+def test_the_router_itself_leaves_a_radio_that_drops_data(episodes):
+    # Design 71: it ranks a failing hop last, so the rule has nothing to add.
+    # The router before that delivered 0.51 here.
+    row = summarise([episodes["drops data"]], "failing")
+    assert row.delivered > 0.65
+    assert row.moved == 0
 
 
 def test_only_a_failing_hop_moves_a_flow_under_the_failing_rule(episodes):

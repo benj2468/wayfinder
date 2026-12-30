@@ -130,6 +130,10 @@ pub struct LinkFeatures {
     /// authenticated mesh and 14 on an open one, all the way to its
     /// destination, and a report back for every 16 frames or fewer.
     ///
+    /// On an authenticated mesh the node also routes by it: a next hop through
+    /// which most of the data to a destination is lost gives way to any other in
+    /// good order (design 71).
+    ///
     /// It needs a boot epoch
     /// ([`CentralRouter::set_boot_epoch`](crate::CentralRouter::set_boot_epoch))
     /// and does nothing without one. Every node on the way must know the packet
