@@ -386,7 +386,7 @@ def test_a_higher_coding_rate_does_not_save_the_flood_from_the_pulse(cr):
     has no correction and a 20 ms period lands in most 12.5 ms preambles,
     so at CR 4/7 and 4/8 the victim still misses the revocation while the
     jammer is on, and most learn it soon afterwards. The longer frames collide
-    more, so more are late than at CR 4/5: 12 and 19 of 100 seeds. The control at the same rate must
+    more, so a few more are late than at CR 4/5: 1 and 2 of 100 seeds. The control at the same rate must
     deliver it within that window, or the miss would be the slower link's rather
     than the jammer's."""
     phy = dataclasses.replace(red_team.JAMMED_REVOCATION_LORA_PHY, cr=cr)
@@ -500,8 +500,10 @@ def test_a_relay_that_replays_nothing_gets_no_verdict(monkeypatch):
     [
         lambda seed: red_team._outsider_run(1500.0, 5.0, seed=seed),
         lambda seed: red_team.attack_replayed_proof_after_restart(seed=seed),
+        lambda seed: red_team._wormhole_run(seed, lambda _: red_team.control_only),
+        lambda seed: red_team._jammed_revocation_run(jam=True, seed=seed),
     ],
-    ids=["outsider", "replayed-proof"],
+    ids=["outsider", "replayed-proof", "wormhole", "jammed-revocation"],
 )
 def test_each_seed_draws_its_members_an_ogm_schedule(monkeypatch, run):
     """A signed node's Trickle jitter comes from its MAC, its MAC from its key,

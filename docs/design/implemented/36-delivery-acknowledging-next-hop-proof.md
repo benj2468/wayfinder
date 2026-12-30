@@ -719,6 +719,12 @@ All on the four-hop chain of §1 unless noted, with the harness of `sim/scenario
 300 s, seeds 0-9. Before the check, delivery during the attack was 0%. "At the end" is the
 last quarter of the run.
 
+These seeds ran the members on one advert schedule, since it follows from their
+keys and the mesh root was fixed. The battery's cases were run again with a schedule
+drawn for each seed (wf-chj7), seeds 0-9. Every verdict is the same on every seed,
+and delivery over the whole run is within 4 points of the range given here. The case
+with lossy links is judged over ten seeds at once, and is covered below.
+
 | the tunnel carries | members repeated | holds the route | delivery | at the end |
 |---|---|---|---|---|
 | no data | 1 | 3-6% of the time | 94-97% | 94-100% |
@@ -767,7 +773,9 @@ the rule in `select_path`:
 **The second row is a GAP in the battery**
 (`attack_wormhole_beside_lossy_links`, wf-7acx). It allows the tunnel 12% of the
 time, and asks for 85% of what arrives without a tunnel. Seeds 5 and 9 of 0-9
-miss that, and 6 of 60. The rule in `select_path` causes most of this: without
+miss that, and 6 of 60. With an advert schedule drawn for each seed (wf-chj7) it is
+seed 6, and 5 of 60, with the route held 7% of the time on average and 13% at
+worst. The rule in `select_path` causes most of this: without
 it, it was 1 of 60. Probably a lost honest advert leaves `field` no offer of the
 newest number, so it stays on the tunnel for another round (from reading, not
 traced).

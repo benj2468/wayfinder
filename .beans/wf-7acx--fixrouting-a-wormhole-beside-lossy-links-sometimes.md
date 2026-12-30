@@ -19,4 +19,8 @@ Part of what design 36 leaves open. A wormhole that carries no data is caught by
 
 **Tried:** also accepting an older number that beats what the node advertised brings the loop back (routing-engineer, #596). A mark on the wire for a route given up (wf-rjwp) may let the node accept older offers safely. Not tested.
 
+**Measured again** with an advert schedule drawn for each seed (wf-chj7): 5 runs of 60 miss the limit, only seed 6 among 0-9. The tunnel holds the route 7% of the time on average and 13% at worst.
+
+**Check a fix over 60 seeds, not ten.** Seed 6 misses by half a point of delivery (32.6%, limit 33.0%), so an unrelated change could turn the case HELD with the fault still there.
+
 **Test:** `attack_wormhole_beside_lossy_links` in `sim/scenarios/red_team.py`, now GAP over ten seeds. It should turn HELD with its limits unchanged.
