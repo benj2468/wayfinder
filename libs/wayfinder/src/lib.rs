@@ -8363,6 +8363,24 @@ mod link_features_tests {
         assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
     }
 
+    /// A next-hop response proves to the challenger that it may send data
+    /// through this node over the link, so a link that takes no data in sends
+    /// none (wf-69ls). This node may still challenge there: it sends data out.
+    #[test]
+    fn rx_data_off_withholds_the_next_hop_response() {
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+        );
+        assert!(!r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)));
+        assert!(r.link_may_tx(0, Some(BatmanPacketType::NextHopChallenge)));
+        assert!(r.link_may_tx(1, Some(BatmanPacketType::NextHopResponse)));
+    }
+
     /// Egress goes to an interface the neighbor has shown it hears, however
     /// much louder it is heard on another.
     #[test]
