@@ -802,6 +802,19 @@
                   done
                   touch $out
                 '';
+            # A file no crate reads must not be in the source the crates are
+            # built from: each commit that touches it recompiles them all.
+            crate-sources = pkgs.runCommand "crate-sources" { } ''
+              for src in ${nixpkgs.wayfinder-tap-static.src} ${nixpkgs.firmware-esp32c6.src}; do
+                for kept in Cargo.toml libs/batman/src/lib.rs; do
+                  if [ ! -e "$src/$kept" ]; then echo "$src has no $kept" >&2; exit 1; fi
+                done
+                for other in .beans .gitleaks.toml docs ml nix scripts sim www; do
+                  if [ -e "$src/$other" ]; then echo "$src has $other" >&2; exit 1; fi
+                done
+              done
+              touch $out
+            '';
             # CI's cache push, on a throwaway store and a `file://` cache: a path
             # the cache already holds unsigned must end up signed, unless its
             # content is not what this job built. Nix refuses an unsigned path,
