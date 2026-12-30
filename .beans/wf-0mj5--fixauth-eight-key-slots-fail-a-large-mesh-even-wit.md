@@ -1,13 +1,13 @@
 ---
 # wf-0mj5
 title: 'fix(auth): eight key slots fail a large mesh even with full certificates'
-status: todo
+status: completed
 type: bug
 priority: low
 tags:
     - area::auth
 created_at: 2026-12-26T00:35:13Z
-updated_at: 2026-12-26T00:35:13Z
+updated_at: 2026-12-30T15:20:33Z
 ---
 
 🤖 **routing-engineer**: found while measuring wf-22cc for #592. Simulation only.
@@ -32,3 +32,28 @@ So the key slots cost the STM32 boards about 2 points at 30 radios and 51 at 60.
 **Not traced:** why 8 keys fail at 60 radios when each has at most 8 neighbours. A likely reason is that a neighbour's key is displaced by a distant one before it is ever held, as in wf-k3y5.
 
 **Worth taking up if** an STM32 board gets a faster link, or someone runs more than about 30 signed radios with one in the mesh.
+
+## Summary of Changes
+
+🤖 **security-engineer**: traced and fixed on `agent/security/neighbour-keys-before-relayed`.
+
+**Cause.** Every OGM a node verifies caches its originator's key, however far
+away. With 8 slots in a 60-radio mesh, distant originators displaced each
+neighbour's key before it could answer a challenge and earn a hold, so the
+neighbour was never proven and routes through it had no usable next hop. At
+75 s a node with 7 radio neighbours held keys for as few as 1 of them; the
+lost packets were nearly all `not_sent` with candidate next hops unkeyed.
+
+**Fix.** The router now passes the OGM's link source
+(`libs/wayfinder/src/lib.rs`, `verify_ogm_from(frame.src, …)` in the OGM gate
+every target's `CentralRouter` runs). A key heard from its originator itself
+is kept for a hold's length (`direct_until`) from originators heard through a
+relay; a relayed originator takes only a slot nobody holds and no such
+neighbour keeps, and is refused otherwise
+(`libs/wayfinder/src/auth/pairwise.rs`, `admit_neighbor`).
+
+**Measured** (the bean's harness, 60 radios, seeds 0-5, mean (worst)):
+128 routes / 8 keys 84.2% (76.0%) → 99.9% (99.8%); 16 routes / 8 keys
+22.2% (16.5%) → 69.2% (63.6%), which is the 16-route row with 64 keys
+(70.9%): the keys no longer cost anything. Default profile unchanged
+(99.9% both).
