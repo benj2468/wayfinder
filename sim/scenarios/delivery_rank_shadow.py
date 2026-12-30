@@ -153,6 +153,7 @@ from wayfinder_sim.insider import DATA_PACKET_TYPES, Insider, ReportDropper
 from wayfinder_sim.randomise import AttackRanges, draw_field
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.sweep import arguments, run_over
+from wayfinder_sim.traffic import Flow
 
 WAIT_FRAMES = 16
 """How long the waiting droppers carry a flow before they pass its reports: 8 s
@@ -294,14 +295,21 @@ class Episode:
     decisions: tuple[Decision, ...]
 
 
-def run_episode(
-    seed: int, insiders: int, arm: str, *, mac_seed: int = 0, window: Window = EARLY
-) -> Episode:
-    """Run `seed`'s field with its `insiders` busiest relays behaving as
+def build_field(
+    seed: int,
+    insiders: int,
+    arm: str,
+    *,
+    mac_seed: int,
+    until_s: float,
+    track_data: bool = True,
+    timing: str = "tick",
+) -> tuple[Simulation, tuple[str, ...], tuple[tuple[str, str], ...], list[Flow]]:
+    """`seed`'s signed field with its `insiders` busiest relays behaving as
     `ARMS[arm]` from `ONSET_S`, on the OGM schedule `mac_seed` draws, and
-    measure the packets sent in `window`. Raises `RuntimeError` if a flow has
-    no route at the onset."""
-    end_s = window.to_s + 1.0
+    `FLOWS` streams between the others until `until_s`. Returns the
+    simulation, the captured radios (named in the honest arm too), the flows
+    and their `Flow`s."""
     attack = AttackRanges(
         insiders=(insiders, insiders),
         behaviours=("selective_forwarding",),
@@ -321,7 +329,7 @@ def run_episode(
         else tuple(dataclasses.replace(i, insider=insider) for i in field.insiders)
     )
     sim = dataclasses.replace(field, insiders=turned).build_simulation(
-        track_data=True, mesh=mesh(MESH_ROOT_SEED, mac_seed)
+        track_data=track_data, mesh=mesh(MESH_ROOT_SEED, mac_seed), timing=timing
     )
     streams = [
         sim.stream(
@@ -329,10 +337,24 @@ def run_episode(
             b,
             rate_hz=RATE_HZ,
             start_s=STREAM_START_S,
-            duration_s=end_s - STREAM_START_S,
+            duration_s=until_s - STREAM_START_S,
         )
         for a, b in flows
     ]
+    return sim, captured, flows, streams
+
+
+def run_episode(
+    seed: int, insiders: int, arm: str, *, mac_seed: int = 0, window: Window = EARLY
+) -> Episode:
+    """Run `seed`'s field with its `insiders` busiest relays behaving as
+    `ARMS[arm]` from `ONSET_S`, on the OGM schedule `mac_seed` draws, and
+    measure the packets sent in `window`. Raises `RuntimeError` if a flow has
+    no route at the onset."""
+    end_s = window.to_s + 1.0
+    sim, captured, flows, streams = build_field(
+        seed, insiders, arm, mac_seed=mac_seed, until_s=end_s
+    )
     decisions: list[Decision] = []
 
     def sample() -> None:
