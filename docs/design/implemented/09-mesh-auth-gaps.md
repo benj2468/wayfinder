@@ -33,9 +33,9 @@ of ten it keeps the route for longer than the case allows (wf-7acx). An outsider
 naming a fresh originator in every lazy-distribution OGM was the second, and
 design 39 holds it (#197, §8.13). An outsider
 jamming one member through a revocation's flood was four more, one for each
-kind of jammer, and design 68 holds them (#296, §8.14). On LoRa they are held but
-slow: 8.5% of victims still lack the revocation 125 s after the jam, and the
-slowest seen learned it after 1,308 s (wf-rwt8, filed in #618). The fifth gap is now a
+kind of jammer, and design 68 holds them (#296, §8.14). On LoRa one
+victim in 200 still lacks the revocation 125 s after the jam, and the slowest of
+1,000 learned it after 201 s. The fifth gap is now a
 captured member that relays adverts and drops data (§8.15), which no
 control-plane check can see. Delivery reports name it (design 46), but the route
 stays on it; where nothing is tracked, nothing names it either, which is the
@@ -1928,23 +1928,36 @@ cases below show how cheap that is. Replaying a member's old OGM starts such an 
 too, so each link has a limit on them (design 68 §6,
 `attack_replayed_ogms_keep_revocations_on_the_air`).
 
-**On LoRa some victims wait much longer.** The median victim learns the order 16 s
-after the jam. But 125 s after it, 8.5% still lack it, and still take the revoked
-member's data (1,705 of 20,000 seeds, reactive jammer). The slowest seen took
-1,308 s (1,000 seeds on `main`, run to the end). With no jammer, none of 100
-seeds was late. The cause is
-the growing wait: a neighbour cannot tell a try that was lost from one that did
-not help, so it waits twice as long after each, and on this busy channel several
-in a row can be lost. That is wf-rwt8 (filed in #618), and it is not fixed here.
+**On LoRa a few victims wait longer.** The median victim learns the order 14 s
+after the jam, and the slowest of 1,000 after 201 s. After 125 s, 6 of 1,200 still
+lack it (0.5%, reactive jammer), because on this busy channel several of the
+neighbour's tries in a row can be lost. With no jammer, none of 100 seeds was late.
+It was 8.5% of 20,000 seeds until the first six waits between tries stopped growing
+(wf-rwt8, design 68 §4.2).
 
-So each LoRa case is judged on 20 seeds, and at most 5 may be late. That lets the
-8.5% pass. It fails a router with the repair taken out, where 19 of the 20 are
-late. It would not reliably catch a repair that got only a little worse: were a
-quarter late, it would still read HELD six times in ten. Reactive and spread give
-the same result on nearly every seed, so the three cases are not three independent
-measurements.
+So each LoRa case is judged on 20 seeds, and at most 1 may be late. A sound build is
+over that on one set of 20 in about 220. The limit was 5, set when 8.5% were late,
+and it would have passed the slow repair that wf-rwt8 fixed. Measured on two routers
+broken on purpose:
 
-*Design 36's delivery check adds 0.7 points of that.* Over 30,756 seeds on
+| router | late, 125 s after the jam | late among the case's 20 seeds |
+|---|---|---|
+| `main` | 6 of 1,200 | 0 |
+| the waits before wf-rwt8 | 70 of 1,000 | 2 |
+| no repair | 194 of 200 | 20 |
+
+The catch in the second row is partly luck: at that share, six sets of 20 in ten
+pass. Reactive and spread give the same result on nearly every seed, so the three
+cases are not three independent measurements.
+
+**Each seed draws its own advert schedule** (wf-chj7). Until then every seed ran the
+four members on one, as the outsider cases did (§8.13). No verdict moved: with
+each of the four jammers, none of the 20 seeds is late, before or after. On
+the one schedule 11 of 1,200 seeds were late, against 6 now, which is too small a
+difference to tell from chance. The figures in the paragraph below, and in the
+finding after it, are from that one schedule.
+
+*What design 36's delivery check cost, measured before wf-rwt8.* Over 30,756 seeds on
 each build, 8.0% were late without the check and 8.7% with it (+0.7 ± 0.2). The
 median stays 16 s. No node refused a next hop in any of the 20,000 runs watched
 for it. The cause is the extra proof round before a neighbour's first proof
@@ -2077,7 +2090,7 @@ run plus one more: the victim must have lost receptions to the jammer. Its bar
 for "takes the revoked member's data" was the control's 0% rather than the
 continuous case's 50%, since on 125 kHz LoRa even an accepted stream arrives
 at about half. It and the two LoRa cases below are now judged on 20 seeds, with at
-most 5 late (above), and "late" means the victim lacks the order or still admits
+most 1 late (above), and "late" means the victim lacks the order or still admits
 the revoked member.
 `test_a_reactive_jammer_denies_a_revocation_only_while_it_jams`
 pins its price, under 5% of the window, at the PHY's default bandwidth.
