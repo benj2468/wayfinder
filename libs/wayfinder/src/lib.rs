@@ -1063,7 +1063,7 @@ impl<
     ///
     /// A re-flood describes the route this node has now, not the one it had when the
     /// OGM arrived, and is dropped if that route is gone. The interface's
-    /// `tx_ogm` gate has been consulted.
+    /// transmit gate ([`link_may_tx`](Self::link_may_tx)) has been consulted.
     pub fn poll_reflood<'tx>(
         &mut self,
         now: Duration,
@@ -1075,7 +1075,7 @@ impl<
         }
         while let Some(due) = self.refloods.due(now) {
             let (reflood::Due::Reflood(_, idx) | reflood::Due::Echo(_, idx)) = due;
-            // An echo is gated by the same `tx_ogm`.
+            // An echo is gated as a re-flood is.
             if !self.link_may_tx(idx, Some(BatmanPacketType::Ogm)) {
                 self.refloods.sent(due);
                 continue;
@@ -1143,7 +1143,7 @@ impl<
             }
             Some(BatmanPacketType::OgmEcho) => {
                 // The re-flood only answers where it will be sent.
-                let reflooded = self.link_features(iface_idx).tx_ogm
+                let reflooded = self.link_may_tx(iface_idx, Some(BatmanPacketType::Ogm))
                     && batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
                         .is_ok_and(|(ogm, _)| self.refloods.absorb(ogm));
                 // An echo goes out everywhere: one that comes back on another
@@ -1189,7 +1189,11 @@ impl<
 
     /// Whether interface `idx`'s features permit **transmitting** an outgoing
     /// BATMAN frame of sub-type `packet_type` onto it.  OGM re-floods require
-    /// [`tx_ogm`]; data-plane frames (flooded broadcasts and directed
+    /// and their `OgmEcho` answers require [`tx_ogm`] and [`rx_data`]: a
+    /// re-flood offers a route through this node, and either one shows the
+    /// sender that this node hears it there, which verifies the link for the
+    /// sender's own route to this node (design 30). Where this node takes no
+    /// data in it can honour neither.  Data-plane frames (flooded broadcasts and directed
     /// unicast/multicast) require [`tx_data`]; any other sub-type (notably the
     /// lazy-cert control packets, which carry their own signature) is always
     /// permitted, as is `None` — a non-BATMAN frame or a sub-type this build
@@ -1198,12 +1202,16 @@ impl<
     /// suppressed class on the wire.
     ///
     /// [`tx_ogm`]: crate::features::LinkFeatures::tx_ogm
+    /// [`rx_data`]: crate::features::LinkFeatures::rx_data
     /// [`tx_data`]: crate::features::LinkFeatures::tx_data
     pub fn link_may_tx(&self, idx: usize, packet_type: Option<BatmanPacketType>) -> bool {
         let f = self.link_features(idx);
         match packet_type {
             // The echo is the answer an OGM re-flood would otherwise give.
-            Some(BatmanPacketType::Ogm) | Some(BatmanPacketType::OgmEcho) => f.tx_ogm,
+            // Either verifies a route into this node, which a link that takes
+            // no data in could not honour (wf-a4z6). This node's own OGM is
+            // emitted per link and is not gated here.
+            Some(BatmanPacketType::Ogm) | Some(BatmanPacketType::OgmEcho) => f.tx_ogm && f.rx_data,
             Some(BatmanPacketType::Bcast)
             | Some(BatmanPacketType::Unicast)
             | Some(BatmanPacketType::UnicastTracked)
@@ -8333,6 +8341,25 @@ mod link_features_tests {
             },
         );
         assert!(!r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
+        assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
+    }
+
+    /// A re-flood offers a route through this node, and an echo verifies the
+    /// link for one (design 30), so a link that takes no data in carries
+    /// neither.
+    #[test]
+    fn rx_data_off_withholds_refloods_and_echoes() {
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+        );
+        assert!(!r.link_may_tx(0, Some(BatmanPacketType::Ogm)));
+        assert!(!r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
+        assert!(r.link_may_tx(1, Some(BatmanPacketType::Ogm)));
         assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
     }
 
