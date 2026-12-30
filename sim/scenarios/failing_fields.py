@@ -33,6 +33,7 @@ import dataclasses
 import functools
 import itertools
 import statistics
+from random import Random
 
 import wayfinder_py as wf
 from compromised_sweep import MEASURE_FROM_S, MEASURE_TO_S, SEEDS
@@ -64,7 +65,8 @@ class Run:
     alarmed_captured: int
     """(source, captured radio) pairs a source's router raised the alarm on."""
     alarmed_honest: int
-    """(source, honest radio) pairs: every one is a false alarm."""
+    """(source, honest radio) pairs. Not all false: an honest relay on a poor
+    link can deliver under half of what it is sent."""
 
 
 def run_one(
@@ -131,6 +133,19 @@ def _cell(key: tuple[int, str, bool, str, int], **kw) -> list[Run]:
     return [run_one(*key, **kw)]
 
 
+def gain(off: list[Run], on: list[Run], field: str, draws: int = 10_000) -> str:
+    """Mean of on minus off in points, paired by seed, with a 95% bootstrap
+    interval over seeds."""
+    by_seed = {r.seed: getattr(r, field) for r in off}
+    diffs = [100 * (getattr(r, field) - by_seed[r.seed]) for r in on]
+    rng = Random(0)
+    means = sorted(
+        statistics.fmean(rng.choices(diffs, k=len(diffs))) for _ in range(draws)
+    )
+    low, high = means[int(0.025 * draws)], means[int(0.975 * draws)]
+    return f"{statistics.fmean(diffs):+.1f} [{low:+.1f}, {high:+.1f}]"
+
+
 def table(runs: list[Run]) -> str:
     """Means over seeds, one row per cell, tracking off beside on."""
 
@@ -146,20 +161,23 @@ def table(runs: list[Run]) -> str:
         by.setdefault((r.timing, r.count, r.arm, r.tracked), []).append(r)
     rows = [
         (
-            "| timing | captured | arm | delivered early, off / on | late, off / on "
-            "| sends per packet, off / on | looped, off / on "
-            "| alarms on captured / honest, on |"
+            "| timing | captured | arm | delivered early, off / on | change "
+            "| late, off / on | change | sends per packet, off / on "
+            "| looped, off / on | alarms on captured / others, on |"
         ),
-        "|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for timing, count, arm in itertools.product(TIMINGS, COUNTS, ARMS):
         off, on = (by.get((timing, count, arm, t)) for t in (False, True))
         if not off or not on:
             continue
+        late = "-" if on[0].delivered_late is None else gain(off, on, "delivered_late")
         rows.append(
             f"| {timing} | {count} | {arm} "
             f"| {mean(off, 'delivered_early')} / {mean(on, 'delivered_early')} "
+            f"| {gain(off, on, 'delivered_early')} "
             f"| {mean(off, 'delivered_late')} / {mean(on, 'delivered_late')} "
+            f"| {late} "
             f"| {mean(off, 'sends_per_packet')} / {mean(on, 'sends_per_packet')} "
             f"| {pct(off, 'looped')} / {pct(on, 'looped')} "
             f"| {sum(r.alarmed_captured for r in on)} / "
