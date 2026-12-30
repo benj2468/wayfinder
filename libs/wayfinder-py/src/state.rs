@@ -67,6 +67,7 @@ impl PyNeighborStats {
             last_tq,
             // Internal to selection; no Python reader needs it.
             last_ttl: _,
+            given_up: _,
             last_seqno,
             last_heard,
             interval_estimate_ms,
@@ -141,6 +142,7 @@ impl PyOriginatorRecord {
             // What this node last told its neighbours, a bound on selection.
             advertised_tq: _,
             advertised_ttl: _,
+            advertised_mark: _,
             // Re-flood bookkeeping, the same.
             unflooded: _,
             withheld: _,

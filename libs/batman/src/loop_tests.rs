@@ -43,6 +43,7 @@ fn relay(paths: &[(u8, u8)]) -> Engine {
         max_tq: 0,
         advertised_tq: None,
         advertised_ttl: 0,
+        advertised_mark: 0,
         last_seqno: SEQNO,
         resync_watch: None,
         paths: paths
@@ -51,6 +52,7 @@ fn relay(paths: &[(u8, u8)]) -> Engine {
                 neighbor_ident: mac(via),
                 last_tq: tq,
                 last_ttl: 45,
+                given_up: 0,
                 last_seqno: SEQNO,
                 last_heard: Millis::from_duration(NOW),
                 interval_estimate_ms: 1_000,

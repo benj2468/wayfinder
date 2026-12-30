@@ -283,6 +283,22 @@ impl<
                 return false;
             }
             bound.is_none_or(|advertised| {
+                // Trial: a good offer of the number this node gave up cannot
+                // have been built on what this node said.
+                if v(1)
+                    && record.advertised_mark != 0
+                    && p.last_seqno == record.reflooded_seqno()
+                    && (p.given_up == 0 || self.yields_to(p))
+                {
+                    return true;
+                }
+                if v(1)
+                    && record.advertised_mark == 0
+                    && p.given_up != 0
+                    && p.last_seqno == record.reflooded_seqno()
+                {
+                    return false;
+                }
                 (1..=since(record.last_seqno)).contains(&since(p.last_seqno))
                     || (p.last_seqno == record.reflooded_seqno()
                         && if p.last_tq > 0 {
@@ -406,12 +422,10 @@ impl<
         let on_time = !self.path_late(now_ms, path, others, seed_ms);
         let tier = if self.refused(path.neighbor_ident) {
             u8::from(alive)
-        } else if alive
-            && no_loop
-            && on_time
-            && !Self::offered_as_last_resort(path.last_tq, path.last_ttl)
-        {
+        } else if alive && no_loop && on_time && self.yields_to(path) {
             2
+        } else if alive && no_loop && on_time && !Self::gave_up(path) {
+            3
         } else {
             0
         };
@@ -432,6 +446,36 @@ impl<
     /// offered it as a last resort: at TQ 0, after too few hops for the hop
     /// penalty to explain that. The node's next hop is [unfit](Self::unfit). A
     /// poor link under a short path reads the same.
+    fn gave_up(path: &NeighborStats) -> bool {
+        if v(1) {
+            path.given_up != 0
+        } else {
+            Self::offered_as_last_resort(path.last_tq, path.last_ttl)
+        }
+    }
+
+    /// Trial: whether this node may route over a given-up offer rather than its
+    /// own refused hop, by who gave it up.
+    fn yields_to(&self, path: &NeighborStats) -> bool {
+        path.given_up != 0
+            && !self.refused(path.neighbor_ident)
+            && ((v(4) && path.given_up < self.mark_id())
+                || (v(8) && path.given_up != self.mark_id()))
+    }
+
+    fn mark_id(&self) -> u8 {
+        0x80 | self.self_ident.as_bytes()[5]
+    }
+
+    /// What a re-flood over `via` says: who gave the route up, or 0.
+    fn mark_for(&self, now: core::time::Duration, via: &NeighborStats) -> u8 {
+        if self.unfit(now, via.neighbor_ident) {
+            self.mark_id()
+        } else {
+            via.given_up
+        }
+    }
+
     fn offered_as_last_resort(tq: u8, ttl: u8) -> bool {
         let hops = u32::from(crate::EMIT_TTL.saturating_sub(ttl)) + 1;
         tq == 0 && hops * u32::from(crate::HOP_PENALTY) < u32::from(u8::MAX)
@@ -574,6 +618,9 @@ impl<
             }
             path.last_tq = 0;
             path.last_ttl = 0;
+            if v(2) {
+                path.given_up = 0;
+            }
         }
         self.refresh_selection(now, destination);
         true
@@ -2310,6 +2357,7 @@ impl<
                 max_tq: 0,
                 advertised_tq: None,
                 advertised_ttl: 0,
+                advertised_mark: 0,
                 unflooded: restored.map_or(0, |r| r.unflooded),
                 withheld: 0,
                 last_withheld: 0,
@@ -2455,6 +2503,7 @@ impl<
             self.ogm_refloods_suppressed = self.ogm_refloods_suppressed.saturating_add(1);
         }
 
+        let copy_mark = if v(1) { mark_of(ogm_tail) } else { 0 };
         // Judged per path, in wrapping arithmetic: a neighbor with no path
         // yet, or a number newer than the last one it brought, is news about
         // that path even when another path has already delivered a later one.
@@ -2480,7 +2529,12 @@ impl<
         let owed = !is_stale_for_path && from_usable && record.owes_reflood(incoming_seqno);
         // A copy that may have to wait for a better one is only passed on once
         // the selection below has shown which route is in use.
-        let doubtful = from_refused || Self::offered_as_last_resort(computed_tq, ogm.ttl);
+        let doubtful = from_refused
+            || if v(1) {
+                copy_mark != 0
+            } else {
+                Self::offered_as_last_resort(computed_tq, ogm.ttl)
+            };
         if owed && !doubtful {
             // Before the selection, which the old offer no longer binds.
             record.pass_on(incoming_seqno);
@@ -2527,6 +2581,7 @@ impl<
                 }
                 path.last_tq = computed_tq;
                 path.last_ttl = ogm.ttl;
+                path.given_up = copy_mark;
                 path.last_seqno = incoming_seqno;
                 path.last_heard = now_ms;
             } else {
@@ -2534,6 +2589,7 @@ impl<
                     neighbor_ident: frame.src,
                     last_tq: computed_tq,
                     last_ttl: ogm.ttl,
+                    given_up: copy_mark,
                     last_seqno: incoming_seqno,
                     last_heard: now_ms,
                     // Unsampled until a second OGM gives a gap to measure; the
@@ -2644,11 +2700,18 @@ impl<
                 // TQ no better than that path ranks at. With no next hop, or one
                 // this node sends no data to, there is no path to offer, and offering the copy's own let two
                 // nodes settle on each other (#120, design 29).
-                let Some((via, via_tq, via_ttl)) = self
+                let Some((via, via_tq, via_ttl, via_mark)) = self
                     .originator_table
                     .get(&orig_ident)
                     .and_then(|record| self.offered_path(now, record))
-                    .map(|p| (p.neighbor_ident, self.effective_tq(now, p), p.last_ttl))
+                    .map(|p| {
+                        (
+                            p.neighbor_ident,
+                            self.effective_tq(now, p),
+                            p.last_ttl,
+                            self.mark_for(now, p),
+                        )
+                    })
                 else {
                     trace!(
                         orig = ?orig_ident,
@@ -2659,6 +2722,13 @@ impl<
                     return RoutingAction::Consumed;
                 };
 
+                let out_mark = if via_mark != 0 {
+                    via_mark
+                } else if from_refused {
+                    self.mark_id()
+                } else {
+                    copy_mark
+                };
                 let mut outbound_ogm = ogm;
                 outbound_ogm.ttl -= 1;
                 // If no better copy came for `SINK_AFTER_OGMS` numbers, the route in use may be this node's
@@ -2724,6 +2794,9 @@ impl<
                     reply.dst = Mac::BROADCAST;
                     reply.protocol = ETH_P_BATMAN;
                     reply.payload[..size].copy_from_slice(&outbound_ogm.as_bytes()[..size]);
+                    if v(1) && out_mark != 0 {
+                        reply.payload[size + usize::from(wire_len) - 9] = out_mark;
+                    }
                 } else {
                     self.note_relay_oversize_drop("ogm_reflood", needed, reply.payload.len());
                 }
@@ -2760,7 +2833,12 @@ impl<
         };
         let better_in_use = self.offered_path(now, record).is_some_and(|via| {
             !self.unfit(now, via.neighbor_ident)
-                && (from_refused || self.effective_tq(now, via) > 0)
+                && (from_refused
+                    || if v(1) {
+                        via.given_up == 0
+                    } else {
+                        self.effective_tq(now, via) > 0
+                    })
         });
         // Counted by number, not by who brought it: copies are free to repeat.
         let counted = record.last_seqno.wrapping_sub(record.last_withheld)
@@ -2812,6 +2890,10 @@ impl<
         } else {
             ogm.tq.min(via_tq)
         };
+        let mark = match self.mark_for(now, path) {
+            0 if path.last_seqno != u32::from_be(ogm.seqno) => mark_of(tail),
+            m => m,
+        };
         Self::cap_ttl(&mut ogm, path.last_ttl);
         if ogm.ttl == 0 {
             return None;
@@ -2821,6 +2903,9 @@ impl<
             crate::wire::stamp_prev_sender(tail, out.get_mut(size..)?, path.neighbor_ident)?;
         ogm.tvlv_len = u16::try_from(tail_len).ok()?.to_be();
         out.get_mut(..size)?.copy_from_slice(ogm.as_bytes());
+        if v(1) && mark != 0 {
+            *out.get_mut(size + tail_len - 9)? = mark;
+        }
         Some(size + tail_len)
     }
 
@@ -2837,7 +2922,7 @@ impl<
     /// at. Anything that is not an OGM, or not the newest number passed on, is
     /// ignored.
     pub fn note_reflooded(&mut self, now: core::time::Duration, ogm: &[u8]) {
-        let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(ogm) else {
+        let Ok((ogm, tail)) = BatmanOgmPacket::read_from_prefix(ogm) else {
             return;
         };
         if ogm.packet_type != BatmanPacketType::Ogm.as_u8() {
@@ -2849,6 +2934,12 @@ impl<
         if let Some(record) = self.originator_table.get_mut(&ogm.orig)
             && record.reflooded_seqno() == u32::from_be(ogm.seqno)
         {
+            // Any good offer of this number counts, over any interface.
+            record.advertised_mark = if record.advertised_tq.is_none() {
+                mark_of(tail)
+            } else {
+                record.advertised_mark.min(mark_of(tail))
+            };
             record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
             record.advertised_ttl = record.advertised_ttl.max(ogm.ttl);
         }
@@ -8398,4 +8489,24 @@ mod tests {
         );
         assert!(!engine.keepalive_missed(secs(3600), mac(2)));
     }
+}
+
+/// Trial switches: 1 the mark, 2 a path a packet came back by loses its mark, 4 yield
+/// to a lower node, 8 yield to any other node. 0 is the router without them.
+pub static VARIANT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+fn v(bit: u8) -> bool {
+    VARIANT.load(core::sync::atomic::Ordering::Relaxed) & bit != 0
+}
+
+/// The trial's mark: the `version` of the `PrevSender` record.
+fn mark_of(tail: &[u8]) -> u8 {
+    let mut at = 0;
+    while let Some([kind, version, hi, lo]) = tail.get(at..at + 4) {
+        if *kind == 0x84 {
+            return if *version >= 0x80 { *version } else { 0 };
+        }
+        at += 4 + usize::from(u16::from_be_bytes([*hi, *lo]));
+    }
+    0
 }

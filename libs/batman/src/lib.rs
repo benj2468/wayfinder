@@ -10,7 +10,8 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-mod engine;
+/// Trial: public for its switches.
+pub mod engine;
 mod relay_log;
 mod symmetry;
 pub mod trickle;
@@ -775,6 +776,8 @@ pub struct NeighborStats {
     /// long from one a node on the way has given up on (design 36). Relays
     /// rewrite it, so no signature covers it.
     pub last_ttl: u8,
+    /// Trial: who gave this route up, or 0.
+    pub given_up: u8,
     /// Sequence number of the most recent OGM accepted on this path, used to
     /// reject stale/duplicate OGMs arriving out of order.
     pub last_seqno: u32,
@@ -856,6 +859,8 @@ pub struct OriginatorRecord {
     /// left. The bound on selection where [`advertised_tq`](Self::advertised_tq)
     /// is 0 (design 66).
     pub advertised_ttl: u8,
+    /// Trial: the mark this node re-flooded that number with, or 0.
+    pub advertised_mark: u8,
     /// How many of the newest sequence numbers, counting back from
     /// [`last_seqno`](Self::last_seqno), are still to be re-flooded because no
     /// neighbour this node can send data to has brought them, or only a copy
