@@ -1691,15 +1691,20 @@ fn tx_data_off_link_is_not_readvertised_to_peers() {
 ///          ───────── relay ───────
 /// ```
 fn a_listen_only_link_beside_a_relay() -> TestHarness {
+    a_partial_link_beside_a_relay(LinkFeatures {
+        tx_data: false,
+        ..Default::default()
+    })
+}
+
+/// The same shape, with `front`'s link to `origin` set to `features`.
+fn a_partial_link_beside_a_relay(features: LinkFeatures) -> TestHarness {
     let mut config = TestConfig::default();
     for sw in ["radio", "near", "far", "lan"] {
         config.switches.push(TestSwitchConfig::shared(sw));
     }
     let listen_only = LinkConfig {
-        features: LinkFeatures {
-            tx_data: false,
-            ..Default::default()
-        },
+        features,
         ..LinkConfig::test("radio")
     };
     let machine = |name: &str, links: Vec<LinkConfig>| TestMachineConfig {
@@ -1762,6 +1767,28 @@ fn a_route_around_a_link_that_sends_no_data_is_advertised_and_works() {
         .send_local(origin, b"from the station");
     harness.settle();
     assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
+}
+
+/// A link that takes no data in (`rx_data` off) carries no offer of a route
+/// through this node: `origin` reaches `station` through `relay`, not over
+/// `front`'s radio link, where `front` would drop it (wf-a4z6).
+#[test]
+fn a_link_that_accepts_no_data_advertises_no_route_through_it() {
+    setup();
+    let mut harness = a_partial_link_beside_a_relay(LinkFeatures {
+        rx_data: false,
+        ..Default::default()
+    });
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let station = harness.get_machine("station").ident;
+    let relay = harness.get_machine("relay").ident;
+    assert_eq!(best_hop(&harness, "origin", "station"), Some(relay));
+    harness
+        .get_machine_mut("origin")
+        .send_local(station, b"from the origin");
+    harness.settle();
+    assert_eq!(harness.get_machine("station").local_deliveries().len(), 1);
 }
 
 /// Turning `tx_data` off on a running node moves its traffic at once, in the
