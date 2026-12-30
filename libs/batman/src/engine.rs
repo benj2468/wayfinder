@@ -526,10 +526,13 @@ impl<
     ///   overdue by more than one and a half of its own intervals, and the
     ///   other holds a number at least [`LATE_SEQNO_LAG`] newer that it heard
     ///   that much later (design 34).
-    ///   The numbers of a [refused](Self::note_refused) neighbor do not count
+    ///   The numbers of a [refused](Self::note_refused) neighbor, or of one
+    ///   this node [sends no data to](Self::sends_no_data_to), do not count
     ///   here against one that is still heard from, about any originator. A
     ///   wormhole delivers every advert, and so makes an honest path that loses
-    ///   some look late beside it (design 36 §11.1).
+    ///   some look late beside it (design 36 §11.1). A neighbor on a link that
+    ///   carries no data can do the same, and a late path then ranks behind a
+    ///   refused one (wf-jcoh).
     /// - It has been silent for more than [`SINK_AFTER_OGMS`] of its intervals,
     ///   and another path holds any newer number (design 62). This is what puts
     ///   a silent route at the bottom long before
@@ -558,7 +561,8 @@ impl<
                     || (ahead >= crate::LATE_SEQNO_LAG
                         && q.last_heard.elapsed_since(path.last_heard) > late_ms
                         && (own_refused
-                            || !self.refused(q.neighbor_ident)
+                            || !(self.refused(q.neighbor_ident)
+                                || self.sends_no_data_to(q.neighbor_ident))
                             || !self.heard_within(now, path.neighbor_ident, late_ms)))
             })
     }
@@ -6947,6 +6951,30 @@ mod tests {
             feed(&mut engine, 20, &ogm_via(4, 2, 3, 255));
             let now = core::time::Duration::from_secs(20);
             assert_eq!(engine.next_hop(now, mac(4)), Some(mac(expected)));
+        }
+    }
+
+    /// A neighbour we send no data to can bring every number first, as a
+    /// wormhole does, and must not make the honest path late beside it either:
+    /// that put the refused one ahead of it (wf-jcoh). Once the honest
+    /// neighbour has fallen silent it is late again.
+    #[test]
+    fn a_neighbour_that_gets_no_data_makes_only_a_silent_one_late() {
+        for (alive, expected) in [(true, 3), (false, 2)] {
+            let mut engine = engine_refusing_2_for_3();
+            engine.set_sends_data(1, false);
+            engine.note_proven(core::time::Duration::ZERO, mac(5), 1);
+            feed(&mut engine, 10, &ogm_via(4, 5, 2, 255));
+            if alive {
+                feed(&mut engine, 18, &ogm_via(3, 3, 1, 255));
+            }
+            feed(&mut engine, 20, &ogm_via(4, 5, 3, 255));
+            let now = core::time::Duration::from_secs(20);
+            assert_eq!(
+                engine.next_hop(now, mac(4)),
+                Some(mac(expected)),
+                "alive: {alive}"
+            );
         }
     }
 

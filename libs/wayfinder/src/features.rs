@@ -114,7 +114,18 @@ pub struct LinkFeatures {
     pub tx_data: bool,
     /// Receive data-plane traffic (unicast, multicast, *and* broadcast) on this
     /// link: accept it to deliver locally, forward onward, or bridge onto other
-    /// links.  `false` drops inbound data before the engine sees it.
+    /// links.  `false` drops inbound data before the engine sees it, and so also
+    /// withholds re-floods and `OgmEcho`es here.  A re-flood would offer a
+    /// route through this node that it then drops; either one would show a
+    /// neighbour that this node hears it, which on an open mesh is what lets
+    /// that neighbour route to this node over the link (design 30's link
+    /// symmetry).  So neighbours there reach this node another way, or not at
+    /// all, and count it among their unverified neighbours.  This node's own
+    /// OGM still goes out (with [`tx_ogm`](Self::tx_ogm)), so it still sends
+    /// to them over the link.  An authenticated mesh does not read echoes, so
+    /// this node also answers no next-hop challenge on the link: a neighbour
+    /// there never proves it over this link, and so reaches it another way or
+    /// not at all, rather than sending it data here that is dropped.
     pub rx_data: bool,
     /// Send keep-alive heartbeats on this link at the given cadence. `None`
     /// (the default) disables keep-alive transmission entirely — the

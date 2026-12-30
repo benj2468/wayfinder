@@ -5264,8 +5264,9 @@ def attack_insider_selective_forwarding(seed: int | None = None) -> Finding:
     beside it the whole time, and the mesh never moves to it.
 
     What sees it is `hq`'s own reports of what arrived: `field` raises an alarm
-    that names the relay. Design 46 detects and does not avoid, so the traffic
-    is lost all the same and this stays a gap. Design 71 proposes the rest.
+    that names the relay (design 46), and design 71 ranks the relay last while
+    that alarm is up, so `field` moves to the honest path. The outage before the
+    alarm is the attacker's gain, and this is held.
     """
     return _judge_dropper(
         "A captured member relays adverts and drops data",

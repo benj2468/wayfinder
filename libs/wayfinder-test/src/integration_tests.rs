@@ -1691,15 +1691,20 @@ fn tx_data_off_link_is_not_readvertised_to_peers() {
 ///          ───────── relay ───────
 /// ```
 fn a_listen_only_link_beside_a_relay() -> TestHarness {
+    a_partial_link_beside_a_relay(LinkFeatures {
+        tx_data: false,
+        ..Default::default()
+    })
+}
+
+/// The same shape, with `front`'s link to `origin` set to `features`.
+fn a_partial_link_beside_a_relay(features: LinkFeatures) -> TestHarness {
     let mut config = TestConfig::default();
     for sw in ["radio", "near", "far", "lan"] {
         config.switches.push(TestSwitchConfig::shared(sw));
     }
     let listen_only = LinkConfig {
-        features: LinkFeatures {
-            tx_data: false,
-            ..Default::default()
-        },
+        features,
         ..LinkConfig::test("radio")
     };
     let machine = |name: &str, links: Vec<LinkConfig>| TestMachineConfig {
@@ -1762,6 +1767,149 @@ fn a_route_around_a_link_that_sends_no_data_is_advertised_and_works() {
         .send_local(origin, b"from the station");
     harness.settle();
     assert_eq!(harness.get_machine("origin").local_deliveries().len(), 1);
+}
+
+/// A link that takes no data in (`rx_data` off) carries no offer of a route
+/// through this node: `origin` reaches `station` through `relay`, not over
+/// `front`'s radio link, where `front` would drop it (wf-a4z6).
+#[test]
+fn a_link_that_accepts_no_data_advertises_no_route_through_it() {
+    setup();
+    let mut harness = a_partial_link_beside_a_relay(LinkFeatures {
+        rx_data: false,
+        ..Default::default()
+    });
+    harness.advance_trickle(Duration::from_secs(60));
+
+    let station = harness.get_machine("station").ident;
+    let relay = harness.get_machine("relay").ident;
+    assert_eq!(best_hop(&harness, "origin", "station"), Some(relay));
+    harness
+        .get_machine_mut("origin")
+        .send_local(station, b"from the origin");
+    harness.settle();
+    assert_eq!(harness.get_machine("station").local_deliveries().len(), 1);
+}
+
+/// The same holds for `front` itself, by link symmetry (design 30): `front`
+/// re-floods and echoes nothing on the link, so `origin` never learns there that
+/// `front` hears it, and takes `relay`. `front` still sends to `origin` over
+/// the link where it hears `origin`'s OGMs there. What `origin` sees of it: one
+/// neighbour heard but not verified, no echo ratio, and no alarm.
+#[test]
+fn a_link_that_accepts_no_data_is_routed_around_to_its_node_and_still_sends() {
+    setup();
+    for (features, back_direct) in [
+        (
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+            true,
+        ),
+        // An `OgmEcho` answers instead of a re-flood here, and must not
+        // verify the link either. `front` learns no route over it.
+        (
+            LinkFeatures {
+                rx_data: false,
+                rx_ogm: false,
+                ..Default::default()
+            },
+            false,
+        ),
+    ] {
+        let mut harness = a_partial_link_beside_a_relay(features);
+        harness.advance_trickle(Duration::from_secs(60));
+
+        let origin = harness.get_machine("origin").ident;
+        let front = harness.get_machine("front").ident;
+        let relay = harness.get_machine("relay").ident;
+        assert_eq!(
+            best_hop(&harness, "origin", "front"),
+            Some(relay),
+            "{features:?}"
+        );
+        assert_eq!(
+            best_hop(&harness, "front", "origin"),
+            Some(if back_direct { origin } else { relay }),
+            "{features:?}"
+        );
+        let at_origin = harness.get_machine("origin").router();
+        assert_eq!(at_origin.unverified_neighbor_count(), 1, "{features:?}");
+        assert_eq!(at_origin.echo_ratio(front), None, "{features:?}");
+        let alarms = harness.get_machine("origin").alarms();
+        assert!(alarms.is_empty(), "{features:?}: {alarms:?}");
+
+        harness
+            .get_machine_mut("origin")
+            .send_local(front, b"to the front");
+        harness
+            .get_machine_mut("front")
+            .send_local(origin, b"to the origin");
+        harness.settle();
+        assert_eq!(
+            harness.get_machine("front").local_deliveries().len(),
+            1,
+            "{features:?}"
+        );
+        assert_eq!(
+            harness.get_machine("origin").local_deliveries().len(),
+            1,
+            "{features:?}"
+        );
+    }
+}
+
+/// On an authenticated mesh the route into a node is proven by the next-hop
+/// challenge, not by the echo, so `front` must not answer one on a link that
+/// takes no data in: `origin` then proves `relay` and its data arrives
+/// (wf-69ls). A link that only sends no data still takes it in, so there
+/// `front` answers and `origin` keeps the direct route.
+#[test]
+fn an_authenticated_link_that_accepts_no_data_proves_no_route_into_its_node() {
+    setup();
+    for (features, direct) in [
+        (
+            LinkFeatures {
+                rx_data: false,
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            LinkFeatures {
+                tx_data: false,
+                ..Default::default()
+            },
+            true,
+        ),
+    ] {
+        let mut harness = a_partial_link_beside_a_relay(features);
+        let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+        for (i, name) in ["origin", "front", "relay", "station"].iter().enumerate() {
+            enable_auth(harness.get_machine_mut(name), &authority, i);
+        }
+        for _ in 0..6 {
+            harness.advance_trickle(Duration::from_secs(40));
+        }
+
+        let front = harness.get_machine("front").ident;
+        let relay = harness.get_machine("relay").ident;
+        assert_eq!(
+            best_hop(&harness, "origin", "front"),
+            Some(if direct { front } else { relay }),
+            "{features:?}"
+        );
+        harness
+            .get_machine_mut("origin")
+            .send_local(front, b"to the front");
+        harness.settle();
+        assert_eq!(
+            harness.get_machine("front").local_deliveries().len(),
+            1,
+            "{features:?}"
+        );
+    }
 }
 
 /// Turning `tx_data` off on a running node moves its traffic at once, in the
