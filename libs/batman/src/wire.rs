@@ -328,7 +328,70 @@ pub enum TvlvType {
     /// hostile relay declines the guard for free by simply not stamping —
     /// exactly as an un-upgraded peer does. It buys correct path selection
     /// among cooperating nodes; it buys nothing against an adversary.
+    ///
+    /// # Its header's `version` is a route status, not a format version
+    ///
+    /// Design 73 §3.1: [`ROUTE_UNSAID`], [`ROUTE_IN_ORDER`], or
+    /// [`ROUTE_GIVEN_UP`] with the low seven bits of the address of the node
+    /// that gave the route up. Nobody bumps it: if this record's format ever
+    /// changes, it takes a new type number. Like the TQ, it is not signed.
     RouteVia = 0x84,
+}
+
+/// A [`TvlvType::RouteVia`] status that says nothing about the route: what an
+/// older relay writes, and what a newer one writes when it cannot tell. Any
+/// status that is neither [`ROUTE_IN_ORDER`] nor marked reads as this.
+pub const ROUTE_UNSAID: u8 = 1;
+
+/// A [`TvlvType::RouteVia`] status saying the route is in good order, whatever
+/// its TQ.
+pub const ROUTE_IN_ORDER: u8 = 2;
+
+/// The high bit of a [`TvlvType::RouteVia`] status that says the route was given
+/// up. The low seven bits are those of the last address byte of the node that
+/// gave it up ([`route_given_up_by`]).
+pub const ROUTE_GIVEN_UP: u8 = 0x80;
+
+/// The status with which `node` marks a route it gives up.
+pub const fn route_given_up_by(node: Mac) -> u8 {
+    ROUTE_GIVEN_UP | (node.0[5] & 0x7f)
+}
+
+/// Whether a [`TvlvType::RouteVia`] status says the route was given up.
+pub const fn route_marked(status: u8) -> bool {
+    status & ROUTE_GIVEN_UP != 0
+}
+
+/// The route status of the OGM whose TVLV region is `tail` (design 73 §3.1): the
+/// `version` of its first [`TvlvType::RouteVia`] record, read as
+/// [`ROUTE_UNSAID`] unless it is [`ROUTE_IN_ORDER`] or marked.
+///
+/// An OGM with no such record comes from its originator, and is in good order.
+/// One whose records cannot be walked to the end says nothing. The records are
+/// walked rather than the last bytes read, which would take signature bytes for
+/// a status.
+pub fn route_status(tail: &[u8]) -> u8 {
+    let mut at = 0usize;
+    while at < tail.len() {
+        let Some((hdr, rest)) = tail
+            .get(at..)
+            .and_then(|t| BatmanTvlvHdr::ref_from_prefix(t).ok())
+        else {
+            return ROUTE_UNSAID;
+        };
+        let len = usize::from(u16::from_be(hdr.len));
+        if len > rest.len() {
+            return ROUTE_UNSAID;
+        }
+        if hdr.tvlv_type == TvlvType::RouteVia.as_u8() {
+            return match hdr.version {
+                v if route_marked(v) || v == ROUTE_IN_ORDER => v,
+                _ => ROUTE_UNSAID,
+            };
+        }
+        at += TVLV_HDR_LEN + len;
+    }
+    ROUTE_IN_ORDER
 }
 
 /// Length of a TVLV record header on the wire.
@@ -392,7 +455,7 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
 
 /// Copy the TVLV region `tail` into `out`, dropping any
 /// [`TvlvType::RouteVia`] and [`TvlvType::Revoke`] record already there and
-/// appending a stamp naming `prev`.  Returns the number of bytes written, or `None` if `out` cannot
+/// appending a stamp naming `prev` with route status `status` (design 73 §3.1).  Returns the number of bytes written, or `None` if `out` cannot
 /// hold the result, or a record in `tail` claims more bytes than `tail` holds.
 /// A trailing fragment shorter than a TVLV header is dropped rather than
 /// refused.
@@ -411,7 +474,7 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
 /// the signature over it and multicast memberships all propagate unchanged.
 /// A revocation is not the originator's word but the mesh root's, and travels in
 /// each node's own OGMs instead (design 68 §3.1).
-pub fn stamp_route_via(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize> {
+pub fn stamp_route_via(tail: &[u8], out: &mut [u8], prev: Mac, status: u8) -> Option<usize> {
     let mut read = 0usize;
     let mut written = 0usize;
 
@@ -434,7 +497,7 @@ pub fn stamp_route_via(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize> 
 
     let hdr = BatmanTvlvHdr {
         tvlv_type: TvlvType::RouteVia.as_u8(),
-        version: 1,
+        version: status,
         len: (ROUTE_VIA_LEN as u16).to_be(),
     };
     out.get_mut(written..written.checked_add(TVLV_HDR_LEN)?)?
@@ -1318,9 +1381,9 @@ mod tests {
         ]);
 
         let mut expected = [0u8; 128];
-        let expected_len = stamp_route_via(&without, &mut expected, mac(5)).unwrap();
+        let expected_len = stamp_route_via(&without, &mut expected, mac(5), ROUTE_UNSAID).unwrap();
         let mut out = [0u8; 128];
-        let len = stamp_route_via(&with, &mut out, mac(5)).unwrap();
+        let len = stamp_route_via(&with, &mut out, mac(5), ROUTE_UNSAID).unwrap();
         assert_eq!(out[..len], expected[..expected_len]);
         assert_eq!(stamped_len(&with), Some(len));
     }

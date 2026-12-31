@@ -381,12 +381,15 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// slot, which no longer fits beside the re-flood counts and costs a word.
 /// Plus 16 for the frames each link held below its lowest class (design 72
 /// §3.6): two `u32`s per interface slot (2 on this profile).
+/// Plus 256 for the route status of each path and the one last sent for each
+/// originator (design 73 §7): a byte that alignment makes four, on each of four
+/// paths, 16 B per originator slot.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 17_112,
-        "a board-sized router is {size} B, up from 17,112 B; if that growth is \
+        size <= 17_368,
+        "a board-sized router is {size} B, up from 17,368 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

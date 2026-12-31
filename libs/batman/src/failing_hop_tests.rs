@@ -27,6 +27,7 @@ fn path(via: u8, tq: u8) -> NeighborStats {
         neighbor_ident: mac(via),
         last_tq: tq,
         last_ttl: 45,
+        route_status: crate::wire::ROUTE_UNSAID,
         last_seqno: SEQNO,
         last_heard: Millis::from_duration(NOW),
         interval_estimate_ms: 1_000,
@@ -51,6 +52,7 @@ fn node(paths: &[NeighborStats]) -> Engine {
         max_tq: 0,
         advertised_tq: None,
         advertised_ttl: 0,
+        advertised_status: 0,
         unflooded: 0,
         withheld: 0,
         last_withheld: 0,
@@ -100,6 +102,7 @@ fn a_failing_hop_loses_to_a_poorer_one() {
 fn a_failing_hop_loses_to_a_long_path() {
     let long = NeighborStats {
         last_ttl: 10,
+        route_status: crate::wire::ROUTE_UNSAID,
         ..path(3, 0)
     };
     let mut engine = node(&[path(2, 200), long]);

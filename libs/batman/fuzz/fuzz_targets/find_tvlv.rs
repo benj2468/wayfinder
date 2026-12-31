@@ -31,15 +31,18 @@ fuzz_target!(|data: &[u8]| {
         for _ in iter_tvlv(data, ty) {}
     }
     let _ = route_via(data);
+    let _ = batman::wire::route_status(data);
 
     // The relay rewrite: a second attacker-reachable parse loop, and unlike
     // the scanners above it also *writes*. Two output buffers, one comfortably
     // larger than any tail a frame can carry and one deliberately tight, so
     // both the success path and the refusal path are exercised.
     let stamp = Mac([1, 2, 3, 4, 5, 6]);
+    // The status a relay writes, taken from the input so every value is tried.
+    let status = data.first().copied().unwrap_or(batman::wire::ROUTE_UNSAID);
     for cap in [4usize, 2048] {
         let mut out = vec![0u8; cap];
-        let written = stamp_route_via(data, &mut out, stamp);
+        let written = stamp_route_via(data, &mut out, stamp, status);
 
         // `stamped_len` is what the engine asks *before* stamping to tell a
         // malformed tail from a short buffer, so the two must agree about
@@ -53,6 +56,15 @@ fuzz_target!(|data: &[u8]| {
                     Some(stamp),
                     "a stamped tail must read back the stamp"
                 );
+                let read = batman::wire::route_status(&out[..n]);
+                let expected = if batman::wire::route_marked(status)
+                    || status == batman::wire::ROUTE_IN_ORDER
+                {
+                    status
+                } else {
+                    batman::wire::ROUTE_UNSAID
+                };
+                assert_eq!(read, expected, "a stamped tail must read back its status");
                 assert_eq!(
                     iter_tvlv(&out[..n], TvlvType::Revoke).count(),
                     0,

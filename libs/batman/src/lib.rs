@@ -779,6 +779,11 @@ pub struct NeighborStats {
     /// long from one a node on the way has given up on (design 36). Relays
     /// rewrite it, so no signature covers it.
     pub last_ttl: u8,
+    /// The route status the last copy on this path arrived with, from its
+    /// `RouteVia` record (design 73 §3.1): [`ROUTE_IN_ORDER`](crate::wire::ROUTE_IN_ORDER),
+    /// [`ROUTE_UNSAID`](crate::wire::ROUTE_UNSAID), or a mark naming who gave
+    /// the route up. Unsigned, like [`last_tq`](Self::last_tq).
+    pub route_status: u8,
     /// Sequence number of the most recent OGM accepted on this path, used to
     /// reject stale/duplicate OGMs arriving out of order.
     pub last_seqno: u32,
@@ -860,6 +865,11 @@ pub struct OriginatorRecord {
     /// left. The bound on selection where [`advertised_tq`](Self::advertised_tq)
     /// is 0 (design 66).
     pub advertised_ttl: u8,
+    /// The route status this node re-flooded that number with, the one that
+    /// counts first over several interfaces: in good order before unsaid, and
+    /// unsaid before a mark, of marks the lowest (design 73 §3.3). Read only
+    /// while [`advertised_tq`](Self::advertised_tq) is set.
+    pub advertised_status: u8,
     /// How many of the newest sequence numbers, counting back from
     /// [`last_seqno`](Self::last_seqno), are still to be re-flooded because no
     /// neighbour this node can send data to has brought them, or only a copy
