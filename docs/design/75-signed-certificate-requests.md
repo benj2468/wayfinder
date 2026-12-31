@@ -4,7 +4,7 @@
 order of §7, once this merges.
 
 **Scope:** `wayfinder-auth` (one signing and one verifying function),
-`wayfinder-protos` (one field on `SubmitCsrRequest`, one on `SecurityStatus`),
+`wayfinder-protos` (one field on `SubmitCsrRequest`, one on `GetSecurityStatusResponse`),
 the authority's `submit_csr` and the offline `cert approve`, and every caller
 that builds a `SubmitCsrRequest`. No change to the certificate format, to the
 mesh wire, to `renew_holder` (renewal over the mesh), to `AuthenticateUser`, or
@@ -87,11 +87,28 @@ key_binding_sig = Ed25519.sign(seed, "wayfinder-key-binding-v1" || ed_pubkey || 
   `verify_key_binding(ed: &[u8; 32], x: &[u8; 32], sig: &[u8; 64]) -> bool`
   checks it with the existing `verify_signature` (`verify_strict`).
   `no_std`, and heap-free: the message is 88 bytes on the stack.
-- The label is new, and it does not prefix any other message this key signs.
-  Those are the OGM signature body (binary, built by the node itself), the
-  certificate and revocation bodies (signed by the root, not by a node key),
-  and TLS 1.3's `CertificateVerify` (64 bytes of `0x20` first). So no other
-  signature the node makes can be read as a key binding.
+- The label is new, and no other message this key signs can begin with it.
+  The node's Ed25519 key signs these, each under its own domain prefix
+  (`libs/wayfinder/src/auth/mod.rs`, the `*_SIG_DOMAIN` constants):
+
+  | Message | Prefix | Who shapes the rest |
+  |---|---|---|
+  | OGM body | `wf-ogm-sig-v2` | the node |
+  | keep-alive | `wf-keepalive-sig-v1` | the node |
+  | multicast fan-out | `wf-mcast-fanout-sig-v1` | a digest of a frame the node forwards, so partly a peer |
+  | certificate request (`CertReq`) | `wf-certreq-sig-v1` | the node |
+  | renewal request (`RenewReq`) | `wf-renewreq-sig-v1` | the node, with a nonce |
+  | TLS 1.3 `CertificateVerify` | 64 bytes of `0x20` | the handshake |
+
+  Every one of them starts with a fixed prefix the signer writes before any
+  byte a peer can influence: five start `wf-`, which `wayfinder-key-binding-v1`
+  does not, and TLS starts with `0x20`, which `w` is not. So no signature the
+  node makes for another purpose can be read as a key binding, and a key
+  binding cannot be read as any of them. The certificate and revocation bodies
+  are signed by the mesh root, not by a node key, and are not in the table. A
+  new signed message must keep its own prefix that does not start
+  `wayfinder-key-binding-`; step 1's test vector pins this label so a rename
+  is visible.
 - Ed25519 already hashes the public key into each signature. `ed_pubkey` is
   in the message anyway, so the statement can be read without knowing that.
 - There is no MAC, mesh id or timestamp in it. The MAC derives from
@@ -113,7 +130,7 @@ message SubmitCsrRequest {
   bytes key_binding_sig = 5;
 }
 
-message SecurityStatus {
+message GetSecurityStatusResponse {
   ...
   // This node's key_binding_sig over own_ed_pubkey and own_x_pubkey (64
   // bytes), for a client building a SubmitCsrRequest on the node's behalf.
@@ -122,7 +139,7 @@ message SecurityStatus {
 }
 ```
 
-`SecurityStatus` is a viewer-tier read. The signature is not a secret: it
+`GetSecurityStatus` is a viewer-tier read. The signature is not a secret: it
 speaks only for keys the same response already reports, and the node chooses
 its message, so the read cannot be used to make the node sign anything else.
 That is why this needs no new request and no `rpc_table!` entry.
@@ -162,7 +179,7 @@ the held store:
 - A `key_binding_sig` that is not 64 bytes is an `Err`, as a malformed key
   already is.
 - A signature that does not verify, or one that is missing, gets
-  `CsrOutcome::Rejected("the request is not signed by the key it names")`.
+  `CsrOutcome::Rejected("the request is not signed by the key it names; upgrade the node")`.
   This is a rejection and not an `Err`, for the reason given in the comment
   above `check_mac_derives_from`: a rejected request must not clobber a
   legitimate held row.
@@ -172,9 +189,9 @@ the held store:
 `cert approve` (`bins/wayfinder-ctl/src/cert.rs`) runs the same
 `verify_key_binding` on the file before it signs. It is the offline door into
 the same act, and as the comment in `renew_holder` says, a binding enforced at
-one door is not enforced. `approve_csr` checks only that the held row carries
-a signature (§6). Every row written after the upgrade was verified by
-`submit_csr` on the way in.
+one door is not enforced. `approve_csr` verifies the held row's stored signature again before it
+signs (§6), so the binding holds of the stored row too, not only of the
+request that wrote it.
 
 The wf-kb4a live-holder check stays as it is. With signatures, the only party
 that can name a second X25519 key under a live holder's Ed25519 key is the
@@ -195,7 +212,7 @@ that does not derive from its seed, and it costs nothing.
 ### 5.2 Replay
 
 The signature is a fixed statement about a pair of keys, and anyone who reads
-the victim's `SecurityStatus` (or a request file) can resend it. Resending it
+the victim's `GetSecurityStatusResponse` (or a request file) can resend it. Resending it
 asks the CA to certify exactly the pair the victim chose, and a certificate is
 public and useless without the private keys. Two things follow:
 
@@ -232,11 +249,38 @@ why the statement needs no freshness.
   tell an old client from an attacker. **Decision (Ben's): what the CA does
   with an unsigned request.**
   - **A. Refuse it (recommended).** It is one rule, and it fails closed. What
-    breaks is limited: host nodes on an old build cannot renew over
-    `SubmitCsr` and keep their certificate until it expires, and old tooling
-    cannot enroll. Boards renew over the mesh (`renew_holder`), which proves
-    the key and is untouched. Rollout order: tooling and nodes first, CA last,
-    which is the order of §7's two PRs.
+    breaks:
+    - Host nodes on an old build cannot renew over `SubmitCsr`, and keep
+      their certificate until it expires.
+    - Old tooling cannot enroll anything.
+    - **A board on a pre-upgrade image cannot be enrolled by relay** if it is
+      new or its certificate has lapsed: `csr request` refuses a node that
+      reports no signature (§4.3), and the CA refuses the unsigned request
+      anyway. Only a board whose certificate is still valid keeps going, by
+      renewing over the mesh (`renew_holder`), which proves the key itself
+      and is untouched.
+
+    The way out for such a board is to reflash it with a signing image, after
+    which `csr request` works as before. The only other one is `cert issue`,
+    which this design leaves unchecked (§3), but it takes `--node-seed` and
+    derives both keys from it (`bins/wayfinder-ctl/src/cert.rs`, `issue`), so
+    it helps only an operator who provisioned the board's seed and still has
+    it. There is no door that certifies a board's public keys with no proof,
+    and adding one would reopen this bug, so a reflash is the price of A.
+
+    **Observability.** How an operator learns of a refused renewal before
+    the certificate expires: the CA logs the rejection only at `trace!` (§4.4), but the
+    reason travels back in `CsrOutcome::Rejected`, and the renewing node logs
+    it at `warn!` ("certificate renewal failed; will retry",
+    `libs/wayfinder-driver/src/driver.rs`, from `renew.rs`) on every retry,
+    so it reaches the node's own log and `GetLogs`. The reason text therefore
+    says what to do: "the request is not signed by the key it names; upgrade
+    the node". An alarm for it is not part of this design: a host node whose
+    renewal keeps failing is already a `warn!` per retry, and a CA-side
+    count of refusals belongs with wf-ot09's cert-request denial counters.
+
+    Rollout order: tooling and nodes first, CA last, which is the order of
+    §7's two PRs.
   - **B. Also accept the handshake key as proof.** An unsigned request is
     accepted when its `ed_pubkey` equals the connection's handshake key, as
     wf-68te does for `AuthenticateUser`. That keeps old host renewals working,
@@ -248,10 +292,13 @@ why the statement needs no freshness.
 - **Held rows parked before the upgrade** carry no signature, and some of them
   may be squats. Under A, `approve_csr` refuses a held row that the new
   `submit_csr` would have rejected. The held row gains
-  `key_binding_sig: Option<[u8; 64]>` (`HeldCsr`, which `persistence.rs`
-  snapshots), so a version-7 snapshot loads with `None` (`#[serde(default)]`)
-  and the state version does not change. The operator gets an error that says to have the node submit again. Held
-  rows expire at `pending_ttl` in any case.
+  `key_binding_sig: Option<Vec<u8>>` (`HeldCsr`, which `persistence.rs`
+  snapshots; serde derives arrays only up to 32 bytes), so a version-7
+  snapshot loads with `None` (`#[serde(default)]`) and the state version does
+  not change. `approve_csr` runs `verify_key_binding` on the row, which also
+  refuses a stored value that is not 64 bytes. The operator gets an error
+  that says to have the node submit again. Held rows expire at `pending_ttl`
+  in any case.
 - **Issued rows** are not touched. They are already certificates.
 
 ## 7. Implementation
@@ -276,7 +323,8 @@ wait for Ben.
      empty, and the victim's own signed request then parks as `Pending`.
    - An unsigned request is rejected under both postures (under decision A).
    - A replayed genuine request yields the victim's own pair and nothing else.
-   - `approve_csr` refuses a pre-upgrade held row.
+   - `approve_csr` refuses a pre-upgrade held row, and a row whose stored
+     signature does not verify.
    - `cert approve` refuses an unsigned or mis-signed file.
 
    Then the check itself, set wf-urxh `completed`, and move this doc to
