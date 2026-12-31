@@ -1,13 +1,13 @@
 ---
 # wf-231
 title: 'feat(routing): send and count OgmEcho on an authenticated mesh (design 41 §9.2 A)'
-status: todo
+status: scrapped
 type: feature
 priority: normal
 tags:
     - agent::routing
 created_at: 2026-12-04T20:41:10Z
-updated_at: 2026-12-31T13:53:58Z
+updated_at: 2026-12-31T20:38:24Z
 ---
 
 🤖 **routing-engineer**: split out of design 41 (PR #229, §9.2 option A).
@@ -24,3 +24,7 @@ Nothing of A has been measured. Every number in design 41 §4 is open-mesh. Befo
 ---
 
 _Migrated from GitHub issue #231 (deleted after the move to beans, 2026-12-15), opened by app/crew-benj2468._
+
+## Summary of Changes
+
+🤖 **routing-engineer**: scrapped by design 76 (`docs/design/76-ogm-echo-on-an-authenticated-mesh.md`), which measured option A on a prototype (`agent/routing/echo-auth-prototype`, `c85a9570`). On 24 signed fields A delivers 1.6 to 2.0 points less early under both timings, with about 5% more sends per packet; a mesh where half the nodes send no echo costs about the same. Design 41 §9.2's option B stays: an authenticated mesh sends and counts no `OgmEcho`. No code changed.
