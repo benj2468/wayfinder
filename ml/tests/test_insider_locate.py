@@ -240,8 +240,8 @@ def test_an_on_off_insider_drops_in_alternate_periods_from_the_onset():
     assert not dropping(ONSET_S - 0.1, None)
     assert dropping(ONSET_S, None) and dropping(ONSET_S + 100.0, None)
     assert not dropping(ONSET_S - 0.1, 10.0)
-    on = [ONSET_S, ONSET_S + 9.9, ONSET_S + 20.0, ONSET_S + 39.9]
-    off = [ONSET_S + 10.0, ONSET_S + 19.9, ONSET_S + 30.0]
+    on = [ONSET_S, ONSET_S + 9.9, ONSET_S + 20.0, ONSET_S + 29.9]
+    off = [ONSET_S + 10.0, ONSET_S + 19.9, ONSET_S + 39.9]
     assert all(dropping(t, 10.0) for t in on)
     assert not any(dropping(t, 10.0) for t in off)
     with pytest.raises(ValueError):
