@@ -32,3 +32,5 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 rylr998-sim = { path = "../../libs/rylr998-sim" }
 heapless.workspace = true
+# `test-util` for the paused clock: the timeout tests would otherwise wait.
+tokio = { workspace = true, features = ["test-util"] }
