@@ -611,6 +611,10 @@
             shellHook = ''
               ${config.pre-commit.installationScript}
               PROJECT_ROOT=$(git rev-parse --show-toplevel)
+              # uv's cache lives in the checkout, not ~/.cache/uv: the agent
+              # team shares it between worktrees and clears it when the disk
+              # runs low, without touching anything in a home directory.
+              export UV_CACHE_DIR="''${PROJECT_ROOT}/.uv-cache"
 
               python3 -m venv ''${PROJECT_ROOT}/.venv
 

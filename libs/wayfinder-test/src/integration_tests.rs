@@ -1641,6 +1641,114 @@ fn ogm_reflood_suppressed_on_tx_ogm_disabled_link() {
     );
 }
 
+/// An IPv4 frame from `src` to `dst` marked with `dscp`.
+fn ipv4_frame(dst: Mac, src: Mac, dscp: u8, tag: u8) -> Vec<u8> {
+    let mut f = [dst.as_bytes(), src.as_bytes(), &0x0800u16.to_be_bytes()].concat();
+    let mut ip = [0u8; 20];
+    ip[0] = 0x45;
+    ip[1] = dscp << 2;
+    ip[19] = tag; // tells the frames apart
+    f.extend_from_slice(&ip);
+    f
+}
+
+/// A relay whose far link is set to `urgent` (design 72 §3.2) passes urgent
+/// data and ARP on, and holds back everything else, through the real driver
+/// dispatch. A broadcast marked EF is held back too: relayed, it is only normal.
+#[test]
+fn a_relay_sends_only_urgent_data_and_arp_on_an_urgent_link() {
+    use wayfinder::class::TrafficClass;
+    setup();
+    let mut harness = line_of_three_mid_gated(LinkFeatures {
+        tx_priority_min: Some(TrafficClass::Urgent),
+        ..Default::default()
+    });
+    let m1 = harness.get_machine("machine1").ident;
+    let m3 = harness.get_machine("machine3").ident;
+    for round in [1, 3, 8, 20] {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+
+    let ef = ipv4_frame(m3, m1, 46, 1);
+    let unmarked = ipv4_frame(m3, m1, 0, 2);
+    let ef_bcast = ipv4_frame(Mac::BROADCAST, m1, 46, 3);
+    let mut arp = [
+        Mac::BROADCAST.as_bytes(),
+        m1.as_bytes(),
+        &0x0806u16.to_be_bytes(),
+    ]
+    .concat();
+    arp.extend_from_slice(&[0u8; 28]);
+    for (dst, frame) in [
+        (m3, &ef),
+        (m3, &unmarked),
+        (Mac::BROADCAST, &ef_bcast),
+        (Mac::BROADCAST, &arp),
+    ] {
+        harness
+            .get_machine_mut("machine1")
+            .send_local_eth(dst, frame);
+        harness.settle();
+    }
+
+    assert_eq!(
+        harness.get_machine("machine3").local_deliveries(),
+        vec![ef, arp.clone()],
+        "only the urgent unicast and the ARP request cross the urgent link"
+    );
+    assert_eq!(
+        harness.get_machine("machine2").local_deliveries(),
+        vec![ef_bcast, arp],
+        "the relay itself still takes both broadcasts"
+    );
+}
+
+/// Unset, a slow link's lowest class is `normal` (design 72 §3.2): a relay
+/// holds bulk back from it and passes unmarked data, through the real driver
+/// dispatch. Set to `bulk`, the same link carries both.
+#[test]
+fn a_relay_holds_bulk_off_a_slow_link_unless_it_is_set_to_bulk() {
+    use wayfinder::class::TrafficClass;
+    setup();
+    for (min, crosses) in [
+        (None, [false, true]),
+        (Some(TrafficClass::Bulk), [true, true]),
+    ] {
+        let mut harness = line_of_three_mid_gated(LinkFeatures {
+            tx_priority_min: min,
+            ..Default::default()
+        });
+        harness
+            .get_machine_mut("machine2")
+            .router_mut()
+            .set_link_speed(1, LinkSpeed::Slow);
+        let m1 = harness.get_machine("machine1").ident;
+        let m3 = harness.get_machine("machine3").ident;
+        for round in [1, 3, 8, 20] {
+            converge_at(&mut harness, Duration::from_secs(round));
+        }
+
+        let bulk = ipv4_frame(m3, m1, 8, 1);
+        let unmarked = ipv4_frame(m3, m1, 0, 2);
+        for frame in [&bulk, &unmarked] {
+            harness
+                .get_machine_mut("machine1")
+                .send_local_eth(m3, frame);
+            harness.settle();
+        }
+        let expected: Vec<_> = [bulk, unmarked]
+            .into_iter()
+            .zip(crosses)
+            .filter_map(|(f, c)| c.then_some(f))
+            .collect();
+        assert_eq!(
+            harness.get_machine("machine3").local_deliveries(),
+            expected,
+            "tx_priority_min {min:?}"
+        );
+    }
+}
+
 /// A `tx_data`-off link is not re-advertised: the fronting node learns the
 /// nodes behind it (local visibility) but never announces a route to them, so no
 /// peer can black-hole traffic toward nodes it can't deliver to. On the

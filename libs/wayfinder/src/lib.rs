@@ -36,6 +36,7 @@ use batman::wire::ETH_P_BATMAN;
 use batman::wire::McastAuthForm;
 use batman::wire::McastPacketView;
 use batman::wire::write_mcast;
+use class::Classified;
 use core::time::Duration;
 use interfaces::engine::FrameSink;
 use interfaces::engine::MeshRoutingEngine;
@@ -1078,7 +1079,7 @@ impl<
         while let Some(due) = self.refloods.due(now) {
             let (reflood::Due::Reflood(_, idx) | reflood::Due::Echo(_, idx)) = due;
             // An echo is gated as a re-flood is.
-            if !self.link_may_tx(idx, Some(BatmanPacketType::Ogm)) {
+            if !self.link_may_tx(idx, Some(BatmanPacketType::Ogm), Classified::CONTROL) {
                 self.refloods.sent(due);
                 continue;
             }
@@ -1145,9 +1146,10 @@ impl<
             }
             Some(BatmanPacketType::OgmEcho) => {
                 // The re-flood only answers where it will be sent.
-                let reflooded = self.link_may_tx(iface_idx, Some(BatmanPacketType::Ogm))
-                    && batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
-                        .is_ok_and(|(ogm, _)| self.refloods.absorb(ogm));
+                let reflooded =
+                    self.link_may_tx(iface_idx, Some(BatmanPacketType::Ogm), Classified::CONTROL)
+                        && batman::wire::BatmanOgmPacket::ref_from_prefix(&frame.payload)
+                            .is_ok_and(|(ogm, _)| self.refloods.absorb(ogm));
                 // An echo goes out everywhere: one that comes back on another
                 // interface still proves the one the OGM left on.
                 reflooded
@@ -1178,7 +1180,13 @@ impl<
     /// and on `neighbor`'s silence, never on where a frame claiming to be from
     /// it was heard, which anyone could forge.
     pub fn challenge_covers(&self, neighbor: Mac, idx: usize) -> bool {
-        let carries = |i: &usize| self.link_may_tx(*i, Some(BatmanPacketType::NextHopChallenge));
+        let carries = |i: &usize| {
+            self.link_may_tx(
+                *i,
+                Some(BatmanPacketType::NextHopChallenge),
+                Classified::CONTROL,
+            )
+        };
         if !carries(&idx) {
             return false;
         }
@@ -1206,7 +1214,52 @@ impl<
     /// [`tx_ogm`]: crate::features::LinkFeatures::tx_ogm
     /// [`rx_data`]: crate::features::LinkFeatures::rx_data
     /// [`tx_data`]: crate::features::LinkFeatures::tx_data
-    pub fn link_may_tx(&self, idx: usize, packet_type: Option<BatmanPacketType>) -> bool {
+    ///
+    /// `class` is what [`classify`](Self::classify) read from the frame. A
+    /// frame the features let through is also held to the link's lowest class
+    /// ([`tx_priority_min`](Self::tx_priority_min), design 72 §3.2), unless
+    /// it always passes.
+    pub fn link_may_tx(
+        &self,
+        idx: usize,
+        packet_type: Option<BatmanPacketType>,
+        class: crate::class::Classified,
+    ) -> bool {
+        (class.always_passes || class.class >= self.tx_priority_min(idx))
+            && self.features_may_tx(idx, packet_type)
+    }
+
+    /// The lowest class of user data interface `idx` sends: its
+    /// [`tx_priority_min`](crate::features::LinkFeatures::tx_priority_min),
+    /// or unset, `Normal` on a [`Slow`](crate::link::LinkSpeed::Slow) link and
+    /// `Bulk` elsewhere (design 72 §3.2).
+    pub fn tx_priority_min(&self, idx: usize) -> crate::class::TrafficClass {
+        use crate::class::TrafficClass;
+        self.link_features(idx)
+            .tx_priority_min
+            .unwrap_or(match self.link_speed(idx) {
+                crate::link::LinkSpeed::Slow => TrafficClass::Normal,
+                _ => TrafficClass::Bulk,
+            })
+    }
+
+    /// The class of an outgoing mesh packet, `packet` being the BATMAN packet
+    /// from its type byte on (design 72 §3.1). A broadcast is this node's own
+    /// when its origin is this node, and relayed otherwise. Any certificate
+    /// request or reply is read as relayed, since its header names no sender:
+    /// that lowers only its class, never whether it is sent.
+    // Out of line: inlined into each board's driver poll it cost the WL55 196 B.
+    #[inline(never)]
+    pub fn classify(&self, packet: &[u8]) -> crate::class::Classified {
+        let relayed = BatmanBroadcastPacket::ref_from_prefix(packet).map_or(true, |(h, _)| {
+            h.packet_type != BatmanPacketType::Bcast.as_u8() || h.orig != self.batman.self_ident
+        });
+        crate::class::TrafficClass::of(packet, relayed)
+    }
+
+    /// The part of [`link_may_tx`](Self::link_may_tx) the link's on/off
+    /// features decide.
+    fn features_may_tx(&self, idx: usize, packet_type: Option<BatmanPacketType>) -> bool {
         let f = self.link_features(idx);
         match packet_type {
             // The echo is the answer an OGM re-flood would otherwise give.
@@ -2334,7 +2387,7 @@ impl<
         // been copied into two tickets and a merge request as though
         // it still were.
         if packet_type == Some(BatmanPacketType::Ogm) {
-            let verdict = auth.verify_ogm(&frame.payload);
+            let verdict = auth.verify_ogm_from(frame.src, &frame.payload);
             if verdict == auth::OgmVerdict::Verified {
                 let i_max = i_max_ms(self.batman.ogm_timers.get(iface_idx));
                 let i_max = core::time::Duration::from_millis(i_max.into());
@@ -2412,7 +2465,11 @@ impl<
         if packet_type == BatmanPacketType::NextHopChallenge {
             // The answer goes out pinned, which dispatch does not re-gate, so
             // the link's gate is read here (wf-69ls).
-            if !self.link_may_tx(iface_idx, Some(BatmanPacketType::NextHopResponse)) {
+            if !self.link_may_tx(
+                iface_idx,
+                Some(BatmanPacketType::NextHopResponse),
+                Classified::CONTROL,
+            ) {
                 trace!(src = ?frame.src, "drop: next-hop challenge on a link we answer none on");
                 return RxOutcome::empty();
             }
@@ -3825,11 +3882,16 @@ impl<
             None
         };
         // The shell does not gate a frame that names its interface.
-        if egress.is_some_and(|idx| !self.link_may_tx(idx, Some(BatmanPacketType::Unicast))) {
+        let class = crate::class::TrafficClass::of_user_frame(payload);
+        if egress.is_some_and(|idx| !self.link_may_tx(idx, Some(BatmanPacketType::Unicast), class))
+        {
             trace_drop("tx gate disabled on egress link");
             return Err(LocalSendError::TxGated);
         }
-        let tracked = egress.is_some_and(|idx| self.link_features(idx).track_data);
+        let link_tracks = egress.is_some_and(|idx| self.link_features(idx).track_data);
+        // Bulk is dropped on purpose, here or on a relay; counted, it would
+        // raise a delivery alarm about a good next hop (design 72 §3.4).
+        let tracked = link_tracks && class.class != crate::class::TrafficClass::Bulk;
         if tracked {
             let Some(room) = tx_buf.len().checked_sub(self.tracked_header_len()) else {
                 self.note_oversize_drop();
@@ -3869,7 +3931,7 @@ impl<
         // Pack the header and data sequentially into the scratchpad
         tx_buf[..header_size].copy_from_slice(header.as_bytes());
         tx_buf[header_size..total_size].copy_from_slice(payload);
-        if egress.is_some() && !tracked {
+        if egress.is_some() && !link_tracks {
             self.count_untracked(dest);
         }
 
@@ -6953,6 +7015,30 @@ mod ogm_auth_integration {
         );
     }
 
+    /// wf-0mj5 through the router: OGMs of originators heard through a
+    /// neighbour, more than the key cache holds, leave the neighbours' keys in
+    /// place, because the OGM gate tells auth who put each OGM on the air.
+    #[test]
+    fn originators_heard_through_a_relay_do_not_push_out_a_neighbours_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = router_with_auth(&authority, 1);
+        let neighbours = [2u8, 3, 4];
+        for n in neighbours {
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+            feed(&mut node, mac(n), &ogm);
+            // Re-broadcast by another neighbour, as it is in a real mesh.
+            feed(&mut node, mac(if n == 2 { 3 } else { 2 }), &ogm);
+        }
+        for n in 5..=(crate::auth::MAX_NEIGHBOR_KEYS as u8 + 8) {
+            let ogm = poll_ogm_bytes(&mut router_with_auth(&authority, n));
+            feed(&mut node, mac(2), &ogm);
+        }
+        let auth = node.auth().expect("auth");
+        for n in neighbours {
+            assert!(auth.has_live_key(mac(n)), "neighbour {n} lost its key");
+        }
+    }
+
     /// A neighbour's key is held for as long as the proof answered with it
     /// lasts, whatever this node's OGM schedule, and not much longer: a LoRa
     /// relay proves its neighbours every two minutes, a WiFi node every few
@@ -8249,7 +8335,7 @@ mod link_features_tests {
         }
     }
 
-    /// `link_may_tx` maps each BATMAN sub-type to its transmit gate; cert-control
+    /// `features_may_tx`, the feature half of `link_may_tx`, maps each BATMAN sub-type to its transmit gate; cert-control
     /// and unknown sub-types are always permitted.
     #[test]
     fn link_may_tx_maps_subtype_to_gate() {
@@ -8263,48 +8349,150 @@ mod link_features_tests {
         };
         r.set_link_features(0, f);
         assert!(
-            !r.link_may_tx(0, Some(BatmanPacketType::Ogm)),
+            !r.features_may_tx(0, Some(BatmanPacketType::Ogm)),
             "tx_ogm gates OGM"
         );
         assert!(
-            !r.link_may_tx(0, Some(BatmanPacketType::Bcast)),
+            !r.features_may_tx(0, Some(BatmanPacketType::Bcast)),
             "tx_data gates BCAST"
         );
         assert!(
-            !r.link_may_tx(0, Some(BatmanPacketType::Unicast)),
+            !r.features_may_tx(0, Some(BatmanPacketType::Unicast)),
             "tx_data gates UNICAST"
         );
         assert!(
-            !r.link_may_tx(0, Some(BatmanPacketType::Mcast)),
+            !r.features_may_tx(0, Some(BatmanPacketType::Mcast)),
             "tx_data gates MCAST"
         );
         assert!(
-            !r.link_may_tx(0, Some(BatmanPacketType::NextHopChallenge)),
+            !r.features_may_tx(0, Some(BatmanPacketType::NextHopChallenge)),
             "tx_data gates a next-hop challenge: a link that never carries data \
              can never need a proven next hop, so proving one there is pure \
              airtime on a link an operator asked to stay quiet"
         );
         assert!(
-            r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)),
+            r.features_may_tx(0, Some(BatmanPacketType::NextHopResponse)),
             "tx_data does not gate a next-hop response: it proves this node \
              for data sent into it, which rx_data gates"
         );
         for ty in DELIVERY_TYPES {
             assert!(
-                !r.link_may_tx(0, Some(ty)),
+                !r.features_may_tx(0, Some(ty)),
                 "tx_data gates {ty:?}: it is data, or exists only because data flows"
             );
-            assert!(r.link_may_tx(1, Some(ty)));
+            assert!(r.features_may_tx(1, Some(ty)));
         }
         assert!(
-            r.link_may_tx(0, Some(BatmanPacketType::CertReq)),
+            r.features_may_tx(0, Some(BatmanPacketType::CertReq)),
             "cert-control always allowed"
         );
-        assert!(r.link_may_tx(0, None), "unknown sub-type allowed");
+        assert!(r.features_may_tx(0, None), "unknown sub-type allowed");
         // A full (unconfigured) interface permits every class.
-        assert!(r.link_may_tx(1, Some(BatmanPacketType::Ogm)));
-        assert!(r.link_may_tx(1, Some(BatmanPacketType::Bcast)));
-        assert!(r.link_may_tx(1, Some(BatmanPacketType::Unicast)));
+        assert!(r.features_may_tx(1, Some(BatmanPacketType::Ogm)));
+        assert!(r.features_may_tx(1, Some(BatmanPacketType::Bcast)));
+        assert!(r.features_may_tx(1, Some(BatmanPacketType::Unicast)));
+    }
+
+    /// A link set to `urgent` sends urgent data, control and what always
+    /// passes, and nothing else (design 72 §3.2). `tx_data` still stops it all.
+    #[test]
+    fn tx_priority_min_sends_only_its_class_and_up() {
+        use crate::class::Classified;
+        use crate::class::TrafficClass::*;
+        let c = |class, always_passes| Classified {
+            class,
+            always_passes,
+        };
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                tx_priority_min: Some(Urgent),
+                ..Default::default()
+            },
+        );
+        let unicast = Some(BatmanPacketType::Unicast);
+        assert!(r.link_may_tx(0, unicast, c(Urgent, false)));
+        assert!(!r.link_may_tx(0, unicast, c(Normal, false)), "unmarked");
+        assert!(!r.link_may_tx(0, unicast, c(Bulk, false)));
+        assert!(
+            r.link_may_tx(0, Some(BatmanPacketType::Bcast), c(Normal, true)),
+            "a relayed ARP request is normal and still passes"
+        );
+        assert!(r.link_may_tx(0, Some(BatmanPacketType::Ogm), Classified::CONTROL));
+
+        r.set_link_features(
+            1,
+            LinkFeatures {
+                tx_data: false,
+                tx_priority_min: Some(Bulk),
+                ..Default::default()
+            },
+        );
+        assert!(!r.link_may_tx(1, unicast, c(Urgent, false)));
+        assert!(!r.link_may_tx(1, unicast, c(Normal, true)));
+    }
+
+    /// Unset, the lowest class is `normal` on a slow link and `bulk` elsewhere
+    /// (design 72 §3.2); a set one wins on any link.
+    #[test]
+    fn tx_priority_min_defaults_by_link_speed() {
+        use crate::class::TrafficClass::*;
+        use crate::link::LinkSpeed;
+        let mut r = CentralRouter::new(mac(1));
+        r.set_link_speed(0, LinkSpeed::Slow);
+        r.set_link_speed(1, LinkSpeed::Fast);
+        assert_eq!(r.tx_priority_min(0), Normal);
+        assert_eq!(r.tx_priority_min(1), Bulk);
+        assert_eq!(r.tx_priority_min(2), Bulk, "an undeclared link is medium");
+        r.set_link_features(
+            0,
+            LinkFeatures {
+                tx_priority_min: Some(Bulk),
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.tx_priority_min(0), Bulk);
+    }
+
+    /// A broadcast is this node's own when it names this node as its origin;
+    /// any other is relayed, and so at most normal (design 72 §3.1).
+    #[test]
+    fn classify_reads_a_broadcast_by_its_origin() {
+        use crate::class::TrafficClass;
+        let ef = {
+            let mut f = vec![0xff; 6];
+            f.extend_from_slice(mac(1).as_bytes());
+            f.extend_from_slice(&0x0800u16.to_be_bytes());
+            let mut ip = [0u8; 20];
+            ip[0] = 0x45;
+            ip[1] = 46 << 2;
+            f.extend_from_slice(&ip);
+            f
+        };
+        let bcast = |orig: Mac| {
+            let h = BatmanBroadcastPacket {
+                packet_type: BatmanPacketType::Bcast.as_u8(),
+                version: BATMAN_VERSION,
+                ttl: 50,
+                seqno: 1u32.to_be(),
+                orig,
+            };
+            [h.as_bytes(), &ef].concat()
+        };
+        let r = CentralRouter::new(mac(1));
+        assert_eq!(r.classify(&bcast(mac(1))).class, TrafficClass::Urgent);
+        assert_eq!(r.classify(&bcast(mac(9))).class, TrafficClass::Normal);
+        let unicast = BatmanUnicastPacket {
+            packet_type: BatmanPacketType::Unicast.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: 50,
+            dest: mac(2),
+        };
+        assert_eq!(
+            r.classify(&[unicast.as_bytes(), &ef].concat()).class,
+            TrafficClass::Urgent
+        );
     }
 
     /// `apply_runtime_link_features` overrides a registered interface, marks the
@@ -8352,8 +8540,8 @@ mod link_features_tests {
                 ..Default::default()
             },
         );
-        assert!(!r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
-        assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
+        assert!(!r.features_may_tx(0, Some(BatmanPacketType::OgmEcho)));
+        assert!(r.features_may_tx(1, Some(BatmanPacketType::OgmEcho)));
     }
 
     /// A re-flood offers a route through this node, and an echo verifies the
@@ -8369,10 +8557,10 @@ mod link_features_tests {
                 ..Default::default()
             },
         );
-        assert!(!r.link_may_tx(0, Some(BatmanPacketType::Ogm)));
-        assert!(!r.link_may_tx(0, Some(BatmanPacketType::OgmEcho)));
-        assert!(r.link_may_tx(1, Some(BatmanPacketType::Ogm)));
-        assert!(r.link_may_tx(1, Some(BatmanPacketType::OgmEcho)));
+        assert!(!r.features_may_tx(0, Some(BatmanPacketType::Ogm)));
+        assert!(!r.features_may_tx(0, Some(BatmanPacketType::OgmEcho)));
+        assert!(r.features_may_tx(1, Some(BatmanPacketType::Ogm)));
+        assert!(r.features_may_tx(1, Some(BatmanPacketType::OgmEcho)));
     }
 
     /// A next-hop response proves to the challenger that it may send data
@@ -8388,9 +8576,9 @@ mod link_features_tests {
                 ..Default::default()
             },
         );
-        assert!(!r.link_may_tx(0, Some(BatmanPacketType::NextHopResponse)));
-        assert!(r.link_may_tx(0, Some(BatmanPacketType::NextHopChallenge)));
-        assert!(r.link_may_tx(1, Some(BatmanPacketType::NextHopResponse)));
+        assert!(!r.features_may_tx(0, Some(BatmanPacketType::NextHopResponse)));
+        assert!(r.features_may_tx(0, Some(BatmanPacketType::NextHopChallenge)));
+        assert!(r.features_may_tx(1, Some(BatmanPacketType::NextHopResponse)));
     }
 
     /// Egress goes to an interface the neighbor has shown it hears, however
@@ -9404,8 +9592,8 @@ mod ping_router {
                 ..Default::default()
             },
         );
-        assert!(!router.link_may_tx(0, Some(BatmanPacketType::EchoRequest)));
-        assert!(!router.link_may_tx(0, Some(BatmanPacketType::EchoReply)));
+        assert!(!router.features_may_tx(0, Some(BatmanPacketType::EchoRequest)));
+        assert!(!router.features_may_tx(0, Some(BatmanPacketType::EchoReply)));
     }
 
     /// And they are gated on the way *in* as well. Gating one direction only

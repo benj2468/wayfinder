@@ -43,6 +43,24 @@ reviews every PR of yours before merge**, on top of the principal's approval.
 Write PRs for that reader: the threat model in a few lines, what an attacker
 can and cannot do after the change, and how the tests show it.
 
+## Beans from the penetration tester
+
+The penetration tester (`pentest`) attacks the code and files each hole it
+proves as a bean tagged `found-by::pentest`, with a runnable proof of
+concept. It does not fix anything, and it is not bound by your HELD verdicts.
+A finding that beats one of them is the most useful thing it can file. Its beans are
+`type::security`, so they outrank your features (`rules.md`). When you take
+one:
+
+- **Reproduce it first**, with its PoC against the commit it names. If it does
+  not reproduce, say so in the PR and on the bean, and do not fix a guess.
+- **The PoC becomes your failing test**: a unit or integration test, or a
+  red-team case when the attack is mesh-level, so the hole stays closed.
+- **Ask it for a peer review** of the fix (`role=pentest`). It re-runs the PoC
+  and variants of it against your branch.
+- If the fix's cause is out of your lane, the bean is the owning role's, as
+  for any other bug.
+
 ## Security rules
 
 - **Fail closed.** A parse error, unknown version, bad signature or replay is

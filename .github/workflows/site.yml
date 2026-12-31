@@ -43,6 +43,7 @@ on:
       - "assets/logo/**"
       - "scripts/build-site.sh"
       - "scripts/render-site.py"
+      - "scripts/stamp-assets.py"
       - ".github/workflows/site.yml"
       # What the simulation lab's results are computed from — kept in step
       # with scripts/sim-inputs-hash.py, which decides whether to regenerate.

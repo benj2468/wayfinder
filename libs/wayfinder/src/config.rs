@@ -1283,6 +1283,25 @@ switch_name: sw0
         assert!(tracked.track_data && tracked.tx_data);
     }
 
+    /// A link's lowest class is unset unless named, and is one of `bulk`,
+    /// `normal` or `urgent` (design 72 §3.2): `control` is not a user's class.
+    #[test]
+    fn link_features_tx_priority_min_parses() {
+        use crate::class::TrafficClass;
+        let unset: LinkFeatures = serde_yaml::from_str("tx_ogm: true").unwrap();
+        assert_eq!(unset.tx_priority_min, None);
+        for (name, class) in [
+            ("bulk", TrafficClass::Bulk),
+            ("normal", TrafficClass::Normal),
+            ("urgent", TrafficClass::Urgent),
+        ] {
+            let f: LinkFeatures =
+                serde_yaml::from_str(&format!("tx_priority_min: {name}")).unwrap();
+            assert_eq!(f.tx_priority_min, Some(class));
+        }
+        assert!(serde_yaml::from_str::<LinkFeatures>("tx_priority_min: control").is_err());
+    }
+
     /// A `features:` block naming `tx_keepalive` arms the heartbeat at the
     /// given cadence; an empty `{}` block falls back to the default interval.
     #[test]

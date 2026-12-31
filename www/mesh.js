@@ -57,6 +57,363 @@
     for (const el of reveals) io.observe(el);
   }
 
+  /* One frame on one route through the whole page, driven by the scroll and
+   * nothing else: no clock, no looping, and scrolling back runs it back.
+   *
+   * The route runs down the spine in the left gutter (styles.css). Where the
+   * network band's wire spans the page, it turns along the wire, crosses it,
+   * and comes down the right gutter, where the checklist's boxes hang on
+   * desktop; stacked, the network nodes and the boxes all hang on the spine,
+   * so the route never leaves it. Either way it goes into each box at its
+   * top edge and out at its bottom, arming the box as it enters and
+   * disarming it as it backs out, and runs on to the foot of the footer.
+   *
+   * Each turn is reached when it crosses READ of the way down the window, so
+   * everything the frame does happens on screen; a stretch across the page
+   * is given a little scroll of its own to cross in. Corners are rounded and
+   * the trail follows the route, so a turn reads as one motion. */
+  if (!reduced && document.body.classList.contains("has-spine")) {
+    const SVGNS = "http://www.w3.org/2000/svg";
+    const READ = 0.55; // of the window's height
+    const ACROSS = 0.6; // px of scroll per px of travel across the page,
+    const ACROSS_MAX = 0.3; // but never more than this many windows of it
+    const ALONG = 0.25; // px of scroll per px down, where the turns allow
+    const INSET = 28; // px, the route's ends from the page's ends
+    const RADIUS = 28; // px, of a rounded corner
+    const CURVE = 12; // straight pieces a corner is drawn with
+    const TRAIL = 64; // px of route the trail covers behind the frame
+    const TRAIL_PIECES = 12;
+
+    const layer = document.createElement("div");
+    layer.className = "spine";
+    layer.setAttribute("aria-hidden", "true");
+    const wireSvg = document.createElementNS(SVGNS, "svg");
+    wireSvg.setAttribute("class", "spine__wire");
+    const trail = document.createElementNS(SVGNS, "g");
+    trail.setAttribute("class", "spine__trail");
+    const trailPieces = Array.from({ length: TRAIL_PIECES }, (_, k) => {
+      const l = document.createElementNS(SVGNS, "line");
+      l.setAttribute("stroke-opacity", String(0.9 * (1 - k / TRAIL_PIECES)));
+      trail.append(l);
+      return l;
+    });
+    const pkt = document.createElement("span");
+    pkt.className = "spine__pkt";
+    layer.append(wireSvg, pkt);
+    document.body.append(layer);
+    document.body.classList.add("has-route");
+
+    const ctls = Array.from(document.querySelectorAll(".sec__list .ctl"));
+    let pts = []; // the route's turns, page px
+    let ts = []; // the scroll at which the frame reaches each
+    let poly = []; // the route as drawn, corners rounded: [x, y, length]
+    let turnL = []; // length along poly at which each turn falls
+    let boxes = []; // [enter, leave] lengths along poly, one per control
+    let rules = []; // rules that light as the frame passes: { el, cls, L }
+    let reds = []; // page y ranges of the red band
+    let lastL = -1;
+    let dir = 1;
+
+    /* Offsets rather than bounding rects: an element not yet revealed is
+     * still translated, and the network wire is scaled to nothing. */
+    const absTop = (el) => {
+      let y = 0;
+      for (let e = el; e; e = e.offsetParent) y += e.offsetTop;
+      return y;
+    };
+    const absLeft = (el) => {
+      let x = 0;
+      for (let e = el; e; e = e.offsetParent) x += e.offsetLeft;
+      return x;
+    };
+    /* Where a rule the route runs along is painted. Bounding rects keep the
+     * fraction offsets round away, which would put the route a pixel off the
+     * rule; used only on elements that are never translated. */
+    const ruleY = (el) => el.getBoundingClientRect().top + window.scrollY;
+    /* The box is an <svg>, which has no offsets; its place within its row is
+     * unaffected by the row's own transform. */
+    const boxCentre = (ctl) => {
+      const box = ctl.querySelector(".ctl__box");
+      const b = box.getBoundingClientRect();
+      const r = ctl.getBoundingClientRect();
+      return {
+        x: absLeft(ctl) + b.left - r.left + b.width / 2,
+        y: absTop(ctl) + b.top - r.top + b.height / 2,
+        /* From the stylesheet, not the rect: the box scales as it is hit. */
+        h: parseFloat(getComputedStyle(box).height) / 2,
+      };
+    };
+    const crisp = (v) => Math.round(v) + 0.5;
+
+    /* The point at length L along the drawn route. */
+    const at = (L) => {
+      let lo = 0;
+      let hi = poly.length - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (poly[mid][2] <= L) lo = mid;
+        else hi = mid;
+      }
+      const a = poly[lo];
+      const b = poly[hi];
+      const span = b[2] - a[2];
+      const f = span > 0 ? Math.min(1, Math.max(0, (L - a[2]) / span)) : 0;
+      return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+    };
+    const inBox = (L) => boxes.some(([a, b]) => L > a && L < b);
+    /* The length along the route at which it first comes level with page
+     * height y. The route only ever runs down or across, so poly's heights
+     * never fall and a binary search finds it. */
+    const levelWith = (y) => {
+      let lo = 0;
+      let hi = poly.length - 1;
+      if (poly[hi][1] < y) return Infinity;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (poly[mid][1] < y) lo = mid;
+        else hi = mid;
+      }
+      const a = poly[lo];
+      const b = poly[hi];
+      if (b[1] === a[1]) return b[2];
+      return a[2] + ((y - a[1]) / (b[1] - a[1])) * (b[2] - a[2]);
+    };
+
+    const measure = () => {
+      const W = document.documentElement.clientWidth;
+      const hero = document.querySelector(".hero");
+      const end =
+        document.querySelector(".foot") || document.querySelector("main");
+      if (!hero || !end) return;
+      const sx = crisp(parseFloat(getComputedStyle(hero, "::after").left));
+      const H = absTop(end) + end.offsetHeight;
+      layer.style.height = `${H}px`;
+
+      /* The turns. The boxes' gutter is the right one on desktop and the
+       * spine itself when stacked; the stylesheet decides which. */
+      pts = [[sx, INSET]];
+      const enter = [];
+      const bx = crisp(ctls.length ? boxCentre(ctls[0]).x : sx);
+      const wire = document.querySelector(".net__wire");
+      if (bx !== sx) {
+        if (wire && getComputedStyle(wire).display !== "none") {
+          const yb = crisp(ruleY(wire)); // scaled across only, never down
+          pts.push([sx, yb], [bx, yb]);
+        } else {
+          const y0 = crisp(ruleY(ctls[0].parentElement)); // the first rule
+          pts.push([sx, y0], [bx, y0]);
+        }
+      }
+      for (const c of ctls) {
+        const b = boxCentre(c);
+        enter.push(pts.length);
+        pts.push([bx, b.y - b.h], [bx, b.y + b.h]);
+      }
+      pts.push([pts[pts.length - 1][0], H - INSET]);
+
+      /* The scroll at which each turn is reached. */
+      const vh = window.innerHeight;
+      const room = Math.max(1, document.documentElement.scrollHeight - vh);
+      ts = [0];
+      for (let i = 1; i < pts.length; i++) {
+        const dx = Math.abs(pts[i][0] - pts[i - 1][0]);
+        const dy = Math.abs(pts[i][1] - pts[i - 1][1]);
+        const own = Math.min(dx * ACROSS, ACROSS_MAX * vh) + dy * ALONG;
+        ts.push(Math.max(ts[i - 1] + own, pts[i][1] - READ * vh));
+      }
+      /* The last turn is the bottom of the page, reached at the bottom of
+       * the scroll; squeeze the rest in ahead of it if they overrun. */
+      const n = ts.length - 1;
+      if (n > 1 && ts[n - 1] > room * 0.97) {
+        const k = (room * 0.97) / ts[n - 1];
+        for (let i = 0; i < n; i++) ts[i] *= k;
+      }
+      ts[n] = room;
+
+      /* The drawn route: the turns joined straight, each corner rounded
+       * with a quadratic curve through it, its turn falling mid-curve. */
+      poly = [];
+      turnL = [];
+      const put = (x, y) => {
+        const last = poly[poly.length - 1];
+        const L = last ? last[2] + Math.hypot(x - last[0], y - last[1]) : 0;
+        poly.push([x, y, L]);
+        return L;
+      };
+      turnL.push(put(pts[0][0], pts[0][1]));
+      for (let i = 1; i < n; i++) {
+        const [ax, ay] = pts[i - 1];
+        const [px, py] = pts[i];
+        const [cx, cy] = pts[i + 1];
+        const l1 = Math.hypot(px - ax, py - ay);
+        const l2 = Math.hypot(cx - px, cy - py);
+        const cross = (px - ax) * (cy - py) - (py - ay) * (cx - px);
+        if (!l1 || !l2 || Math.abs(cross) < 1e-6) {
+          turnL.push(put(px, py));
+          continue;
+        }
+        const r = Math.min(RADIUS, l1 / 2, l2 / 2);
+        const inX = px - ((px - ax) / l1) * r;
+        const inY = py - ((py - ay) / l1) * r;
+        const outX = px + ((cx - px) / l2) * r;
+        const outY = py + ((cy - py) / l2) * r;
+        put(inX, inY);
+        let mid = 0;
+        for (let k = 1; k <= CURVE; k++) {
+          const t = k / CURVE;
+          const u = 1 - t;
+          const L = put(
+            u * u * inX + 2 * u * t * px + t * t * outX,
+            u * u * inY + 2 * u * t * py + t * t * outY,
+          );
+          if (k === CURVE / 2) mid = L;
+        }
+        turnL.push(mid);
+      }
+      turnL.push(put(pts[n][0], pts[n][1]));
+      boxes = enter.map((e) => [turnL[e], turnL[e + 1]]);
+
+      /* The rules of the two lists below the network band, each lit when
+       * the frame comes level with it: the checklist's rows, top and the
+       * last one's foot, and the applications' rows, the list's top and
+       * each row's foot. Lit by position, so a rule stays lit all the way
+       * down and goes out only when the reader scrolls back above it. */
+      const rule = (el, cls, y) => rules.push({ el, cls, L: levelWith(y) });
+      rules = [];
+      ctls.forEach((c) => rule(c, "is-lit", absTop(c)));
+      const lastCtl = ctls[ctls.length - 1];
+      if (lastCtl) {
+        rule(lastCtl, "is-lit-end", absTop(lastCtl) + lastCtl.offsetHeight);
+      }
+      const apps = document.querySelector(".apps");
+      if (apps) {
+        rule(apps, "is-lit", absTop(apps));
+        for (const a of apps.querySelectorAll(".app")) {
+          rule(a, "is-lit", absTop(a) + a.offsetHeight);
+        }
+      }
+
+      /* Draw it a piece per band, in that band's ink, leaving out the
+       * stretches inside the boxes. */
+      const bands = Array.from(
+        document.querySelectorAll(".hero, .band, .foot"),
+        (el) => ({
+          top: absTop(el),
+          bottom: absTop(el) + el.offsetHeight,
+          ink: getComputedStyle(el).color,
+          red: el.classList.contains("band--red"),
+        }),
+      );
+      reds = bands.filter((b) => b.red);
+      wireSvg.setAttribute("width", String(W));
+      wireSvg.setAttribute("height", String(H));
+      wireSvg.replaceChildren();
+      const draw = (x1, y1, x2, y2) => {
+        const my = (y1 + y2) / 2;
+        const band = bands.find((b) => my >= b.top && my < b.bottom);
+        if (!band) return;
+        const line = document.createElementNS(SVGNS, "line");
+        line.setAttribute("x1", String(x1));
+        line.setAttribute("y1", String(y1));
+        line.setAttribute("x2", String(x2));
+        line.setAttribute("y2", String(y2));
+        line.setAttribute("stroke", band.ink);
+        line.setAttribute("stroke-opacity", "0.24");
+        if (x1 === x2 || y1 === y2) {
+          line.setAttribute("shape-rendering", "crispEdges");
+        }
+        wireSvg.append(line);
+      };
+      for (let i = 1; i < poly.length; i++) {
+        const [x1, y1, L1] = poly[i - 1];
+        const [x2, y2, L2] = poly[i];
+        if (inBox((L1 + L2) / 2)) continue;
+        /* A long run down the page crosses bands: cut it at each edge. */
+        const cuts = [y1];
+        for (const b of bands) {
+          for (const e of [b.top, b.bottom]) {
+            if (e > Math.min(y1, y2) && e < Math.max(y1, y2)) cuts.push(e);
+          }
+        }
+        cuts.push(y2);
+        cuts.sort((a, b) => (y2 >= y1 ? a - b : b - a));
+        for (let k = 1; k < cuts.length; k++) {
+          const f1 = y2 === y1 ? 0 : (cuts[k - 1] - y1) / (y2 - y1);
+          const f2 = y2 === y1 ? 1 : (cuts[k] - y1) / (y2 - y1);
+          draw(x1 + (x2 - x1) * f1, cuts[k - 1], x1 + (x2 - x1) * f2, cuts[k]);
+        }
+      }
+      wireSvg.append(trail);
+      lastL = -1;
+    };
+
+    /* Length along the route for a scroll position. */
+    const locate = (s) => {
+      let i = 0;
+      while (i < ts.length - 2 && s >= ts[i + 1]) i++;
+      const span = ts[i + 1] - ts[i];
+      const f = span > 0 ? Math.min(1, Math.max(0, (s - ts[i]) / span)) : 1;
+      return turnL[i] + (turnL[i + 1] - turnL[i]) * f;
+    };
+
+    const update = () => {
+      if (poly.length < 2) return;
+      const L = locate(window.scrollY);
+      if (lastL >= 0 && L !== lastL) dir = L > lastL ? 1 : -1;
+      lastL = L;
+      const [x, y] = at(L);
+      pkt.style.transform = `translate(${x}px, ${y}px)`;
+
+      /* In a box, the frame is out of sight: the box has taken it. */
+      const hidden = inBox(L);
+      pkt.style.opacity = hidden ? "0" : "";
+      trail.style.display = hidden ? "none" : "";
+
+      /* The trail lies along the route behind the frame, back the way it
+       * came, and stops where that way comes out of a box or off the end. */
+      const total = poly[poly.length - 1][2];
+      let room = dir > 0 ? L : total - L;
+      for (const [a, b] of boxes) {
+        if (dir > 0 && b <= L) room = Math.min(room, L - b);
+        if (dir < 0 && a >= L) room = Math.min(room, a - L);
+      }
+      const reach = Math.min(TRAIL, room);
+      const onRed = reds.some((b) => y >= b.top && y < b.bottom);
+      trail.setAttribute(
+        "class",
+        onRed ? "spine__trail is-on-red" : "spine__trail",
+      );
+      let prev = [x, y];
+      trailPieces.forEach((piece, k) => {
+        const next = at(L - (dir * (reach * (k + 1))) / TRAIL_PIECES);
+        piece.setAttribute("x1", String(prev[0]));
+        piece.setAttribute("y1", String(prev[1]));
+        piece.setAttribute("x2", String(next[0]));
+        piece.setAttribute("y2", String(next[1]));
+        prev = next;
+      });
+      pkt.classList.toggle("is-on-red", onRed);
+      for (const r of rules) r.el.classList.toggle(r.cls, L >= r.L);
+      ctls.forEach((c, k) => {
+        c.classList.toggle("is-checked", !!boxes[k] && L >= boxes[k][0]);
+      });
+    };
+
+    let queued = false;
+    const queue = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        update();
+      });
+    };
+    window.addEventListener("scroll", queue, { passive: true });
+    new ResizeObserver(() => {
+      measure();
+      queue();
+    }).observe(document.body);
+  }
   const svg = document.getElementById("mesh");
   if (!svg) return;
 

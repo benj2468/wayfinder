@@ -31,6 +31,16 @@ source of truth for the mark (see its own `README.md`), and the build script
 copies the three files in at assemble time — so the page cannot drift from the
 dashboard's copy of the mark.
 
+**Stylesheet and script links get a content hash at build time.** Write them
+plain (`href="/styles.css"`); `scripts/stamp-assets.py` rewrites each to
+`/styles.css?v=<hash>` in the built site. Cloudflare's edge keeps CSS and JS,
+but not HTML, across a deploy for as long as `_headers` allows, so without the
+hash a deploy served the new page with the old stylesheet. A link to an asset
+that is not in the build fails it. Keep the zone's caching level at Standard
+(`aggressive` in the API): the lower levels ignore query strings, which would
+undo the hash. The modules the sandbox loads from its own scripts are not reached by it, so
+`_headers` serves `/sim/sandbox/*` with `no-cache` instead.
+
 **The fonts are self-hosted, so a visit contacts no one but this origin.**
 `fonts/` holds one variable `woff2` per family, Google Fonts' latin subset
 (the same bytes `fonts.gstatic.com` served), and `styles.css` declares them;

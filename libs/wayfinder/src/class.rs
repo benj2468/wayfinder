@@ -15,7 +15,12 @@ use core::mem::size_of;
 
 /// How much it matters that a frame arrives, lowest first, so a link's lowest
 /// class (`tx_priority_min`, design 72 §3.2) is a plain `>=` comparison.
+///
+/// In a link's config (`tx_priority_min`) it is written `bulk`, `normal` or
+/// `urgent`. `control` is not a class of user data, so it does not parse.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "alloc", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "alloc", serde(rename_all = "lowercase"))]
 pub enum TrafficClass {
     /// Precedence 1 (DSCP CS1, AF11 to AF13) and DSCP LE: what may wait or be
     /// lost first, such as video marked so.
@@ -28,6 +33,7 @@ pub enum TrafficClass {
     Urgent,
     /// What this node makes or re-floods for routing: adverts and their echoes,
     /// keep-alives and next-hop proofs.
+    #[cfg_attr(feature = "alloc", serde(skip))]
     Control,
 }
 
@@ -44,7 +50,25 @@ pub struct Classified {
     pub always_passes: bool,
 }
 
+impl Classified {
+    /// A routing frame this node makes or re-floods: control, and always sent.
+    pub const CONTROL: Self = Self {
+        class: TrafficClass::Control,
+        always_passes: true,
+    };
+}
+
 impl TrafficClass {
+    /// The class of a user's Ethernet frame `frame`, before it is put in a
+    /// mesh packet: what [`of`](Self::of) reads inside a unicast or multicast.
+    pub fn of_user_frame(frame: &[u8]) -> Classified {
+        let (class, always_passes) = Self::of_frame(Some(frame));
+        Classified {
+            class,
+            always_passes,
+        }
+    }
+
     /// The class of an outgoing mesh packet, `payload` being the BATMAN packet
     /// from its type byte on. `relayed` is true when this node forwards the
     /// packet rather than sends its own.

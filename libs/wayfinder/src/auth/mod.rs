@@ -790,6 +790,12 @@ pub struct NeighborKeys {
     held_until: u32,
     /// The monotonic second at which this certificate last came in.
     cert_heard: u32,
+    /// The monotonic second until which an originator heard only through a
+    /// relay may not displace this entry from a full cache; set a hold's
+    /// length ahead whenever an OGM arrives from the neighbour itself (wf-0mj5).
+    /// Weaker than `held_until`, which nothing can displace: anyone on the
+    /// link can replay an OGM under its originator's address.
+    direct_until: u32,
 }
 
 /// One next-hop proof challenge this node has issued and not yet resolved.

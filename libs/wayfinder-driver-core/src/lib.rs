@@ -79,6 +79,8 @@ use wayfinder::batman::wire::BatmanPacketType;
 use wayfinder::batman::wire::McastAuthForm;
 use wayfinder::batman::wire::McastPacketView;
 use wayfinder::batman::wire::write_mcast;
+use wayfinder::class::Classified;
+use wayfinder::class::TrafficClass;
 use wayfinder::interfaces::frame::LinkFrame;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::link::FanOut;
@@ -803,7 +805,13 @@ fn flush_mcast_groups<R: RouterOps>(
         // fan-out declaration into a silent override of its transmit policy.
         // Left unmerged instead, so the directed copies below take the
         // `Egress::Auto` path and are dropped by the gate with its own trace.
-        if !router.link_may_tx(idx, Some(BatmanPacketType::Mcast)) {
+        // The same for the link's lowest class (design 72 §3.2): every group
+        // carries the one `inner` frame, so they share its class.
+        if !router.link_may_tx(
+            idx,
+            Some(BatmanPacketType::Mcast),
+            TrafficClass::of_user_frame(inner),
+        ) {
             trace!(
                 iface = idx,
                 "not collapsing onto a link that carries no data"
@@ -965,7 +973,9 @@ fn fit_reflood_to_capped_links<R: RouterOps>(
     let mut short = len;
     for idx in 0..fan_out.len() {
         let limit = ogm_limit(fan_out, idx, usize::MAX);
-        if len <= limit || !router.link_may_tx(idx, Some(BatmanPacketType::Ogm)) {
+        if len <= limit
+            || !router.link_may_tx(idx, Some(BatmanPacketType::Ogm), Classified::CONTROL)
+        {
             continue;
         }
         let Some(fitted) = fit_relayed_ogm(&mut tx_buffer[..short], limit) else {
@@ -1755,6 +1765,13 @@ pub fn plan_dispatch<'a, R: RouterOps>(
         .then(|| buf.get(..body_len).and_then(<[u8]>::first).copied())
         .flatten()
         .and_then(BatmanPacketType::from_u8);
+    // Its class, for each link's lowest class (design 72 §3.2). Not a BATMAN
+    // frame: never gated, as `pkt_type` `None` is not.
+    let class = if pkt_type.is_some() {
+        router.classify(&buf[..body_len])
+    } else {
+        Classified::CONTROL
+    };
 
     let mut targets = InterfaceSet::default();
     match egress {
@@ -1777,7 +1794,7 @@ pub fn plan_dispatch<'a, R: RouterOps>(
                     // Per-link transmit gate: skip a link that does not send
                     // this traffic class (an OGM re-flood onto a `tx_ogm`-off
                     // link, or any broadcast onto a listen-only link).
-                    if !router.link_may_tx(idx, pkt_type) {
+                    if !router.link_may_tx(idx, pkt_type, class) {
                         trace!(iface_idx = idx, "drop: tx gate disabled on this link");
                         continue;
                     }
@@ -1796,7 +1813,7 @@ pub fn plan_dispatch<'a, R: RouterOps>(
             Some(EgressInterface::Interface(idx)) if idx < num_interfaces => {
                 // Per-link transmit gate: a unicast/mcast toward a route out a
                 // `tx_data`-off link is dropped rather than forwarded.
-                if router.link_may_tx(idx, pkt_type) {
+                if router.link_may_tx(idx, pkt_type, class) {
                     targets.insert(idx);
                 } else {
                     trace!(iface_idx = idx, "drop: tx gate disabled on egress link");
@@ -4446,6 +4463,62 @@ mod tests {
         assert_eq!(view.form, McastAuthForm::Signature);
         assert_eq!(view.dests.len(), 2);
         assert_eq!(view.inner, b"INNER");
+    }
+
+    /// A merged multicast is not checked again in `plan_dispatch`, so a link's
+    /// lowest class (design 72 §3.2) is checked before the merge. An unmarked
+    /// frame is not merged onto an `urgent` link; its directed copies take the
+    /// gate in `plan_dispatch` instead.
+    #[test]
+    fn an_unmarked_multicast_is_not_merged_onto_an_urgent_link() {
+        let mut router = CentralRouter::new(mac(1));
+        router.set_link_features(
+            0,
+            wayfinder::features::LinkFeatures {
+                tx_priority_min: Some(wayfinder::class::TrafficClass::Urgent),
+                ..Default::default()
+            },
+        );
+        for orig in [mac(2), mac(3)] {
+            let ogm = bare_ogm_bytes(orig, 1, 50);
+            let link = frame_bytes(mac(1), orig, DEFAULT_BATMAN_ETHER_TYPE, &ogm);
+            let mut tx = [0u8; 512];
+            let mut sink = CaptureSink::default();
+            handle_mesh_frame(
+                Duration::ZERO,
+                &mut router,
+                0,
+                LinkFrame::ref_from_bytes(&link).unwrap(),
+                LinkMetrics::default(),
+                &mut tx,
+                &[],
+                &mut sink,
+            );
+        }
+        let mut a: HVec<Mac, MAX_MCAST_DESTS> = HVec::new();
+        let _ = a.push(mac(2));
+        let mut b: HVec<Mac, MAX_MCAST_DESTS> = HVec::new();
+        let _ = b.push(mac(3));
+        let groups = [(mac(2), a), (mac(3), b)];
+
+        let mut tx = [0u8; 512];
+        let mut sink = CaptureSink::default();
+        flush_mcast_groups(
+            &mut router,
+            Duration::ZERO,
+            &groups,
+            49,
+            b"INNER",
+            &[Some(fan_out(
+                2,
+                wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN,
+            ))],
+            &mut tx,
+            &mut sink,
+        );
+
+        assert_eq!(sink.mesh.len(), 2, "one directed copy per group");
+        assert!(sink.mesh.iter().all(|f| f.dst != Mac::BROADCAST));
     }
 
     /// Below the medium's crossover a single group is *not* collapsed: one

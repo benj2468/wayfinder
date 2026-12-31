@@ -1079,6 +1079,38 @@ mod tests {
         assert_eq!(pair.source.tracked_dest_occupancy(), (0, 2));
     }
 
+    /// Bulk leaves as plain unicast even where `track_data` is on: it is dropped
+    /// on purpose, here or on a relay, and counted it would raise a delivery
+    /// alarm about a good next hop (design 72 §3.4).
+    #[test]
+    fn bulk_with_track_data_leaves_as_plain_unicast() {
+        let mut pair = Pair::open();
+        let packet = pair.send(0);
+        assert_ne!(
+            packet[0],
+            BatmanPacketType::Unicast.as_u8(),
+            "unmarked is tracked"
+        );
+        let mut bulk = [0u8; 34];
+        bulk[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        bulk[14] = 0x45;
+        bulk[15] = 8 << 2; // CS1
+        let mut buf = [0u8; 256];
+        let frame = pair
+            .source
+            .handle_local(at(0), mac(2), &bulk, &mut buf)
+            .expect("sent");
+        assert_eq!(
+            (frame.payload[0], frame.egress),
+            (BatmanPacketType::Unicast.as_u8(), Some(0))
+        );
+        assert_eq!(
+            pair.source.sent_ledger.untracked().collect::<Vec<_>>(),
+            vec![(mac(2), 0)],
+            "bulk is untracked by class, not because its link does not track"
+        );
+    }
+
     /// Without an epoch nothing is pinned, so a node that never tracks sends
     /// exactly as it did.
     #[test]

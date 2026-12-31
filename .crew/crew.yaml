@@ -34,15 +34,19 @@ env:
   # and filled the disk. Losing it costs one full debug build. Board
   # workspaces keep their own target/, less its incremental caches. The
   # wayfinder-py and fuzz workspaces under libs/ lose theirs whole: they held
-  # ~12 GB across the roles when the disk next filled up.
+  # ~12 GB across the roles when the disk next filled up. uv's cache
+  # (.uv-cache, which flake.nix points UV_CACHE_DIR at) never shrinks either
+  # (most likely a new build kept per `--reinstall-package wayfinder-py`): it
+  # held 9 GB on 2026-12-30. Losing it costs one round of downloads.
   prune:
     belowGb: 15
-    dirs: ["target/debug", "target/*/incremental", "bins/*/target/*/*/incremental", "libs/*/target", "libs/*/fuzz/target"]
+    dirs: ["target/debug", "target/*/incremental", "bins/*/target/*/*/incremental", "libs/*/target", "libs/*/fuzz/target", ".uv-cache"]
   # One target/ for every role's worktree (a symlink to the state dir's
   # shared/target): dependencies compile and sit on disk once, not once per
   # role (~31 GB for five worktrees). Safe because runs hold one lock. Only the
   # root workspace's: the boards keep bins/*/target, which stack-budget reads.
-  sharedDirs: [target]
+  # .uv-cache too, so uv downloads a package once for every role.
+  sharedDirs: [target, .uv-cache]
 # Every session reads rules.md, authors then read author.md, then the role's file.
 prompts:
   preamble: scripts/agents/rules.md
@@ -136,6 +140,18 @@ roles:
     lane: >-
       What every other role stands on: the Nix build and devShell (flake.nix, flake.lock, nix/ except nix/machines/hil-rig, which is hil's), the justfile, the root build profiles, nextest and pre-commit config, containers/ and the docker-compose files, infra/, scripts/ (except stack-budget.py, which is firmware's, and hil-run.sh and hil-rig-secrets.sh, which are hil's), libs/wayfinder-bench's build and gates, libs/beans-rs, and Cargo.lock when a dependency change needs it. Also CI (.github/) and how this repo runs its agent team (.crew/, scripts/agents/), which no other role may edit. A change to crew itself (benj2468/crew) is a bean for Ben to carry there. Not the numbers in scripts/footprint-budget.toml (Ben's), www/, or product code. Deploys nothing. May propose design docs (docs/design/NN-*.md).
     beanTags: ["area::infra", "type::test-ci"]
+  pentest:
+    kind: author
+    title: penetration-tester
+    prompt: scripts/agents/penetration-tester.md
+    model: claude-opus-5-5
+    budgetUsd: 15
+    # The shared deny list, plus remote shells, the tailnet, the deployed
+    # hosts and the flashing tools: it attacks only what it starts locally.
+    settings: scripts/agents/settings-penetration-tester.json
+    lane: >-
+      Finding holes, not fixing them: attacks wayfinder's management API, provider, web dashboard, firmware update, embedded management port, radio framing, host posture and mesh protocol, only against processes it starts on this machine, and files each hole it proves as a bean tagged type::security and found-by::pentest, with a runnable proof of concept. Writes no code: a PR of its that touches anything but .beans/ or a proposed design doc (docs/design/NN-*.md) has left its lane. The red-team battery (sim/scenarios/red_team.py) and every fuzz target stay the security-engineer's, and the fix for each finding is its owner's.
+    beanTags: ["found-by::pentest"]
   principal:
     kind: reviewer
     title: principal-engineer
@@ -166,6 +182,10 @@ schedule:
   #   footprint: "10 */4 * * *"
   ml: "0 * * * *"
   security: "20 * * * *"
+  # Every six hours, not hourly: a run spends most of its budget attacking one
+  # surface, and holes do not appear hourly. :50 is firmware's slot, free
+  # during the freeze; after it, a run that finds the lock taken waits a slot.
+  pentest: "50 3-23/6 * * *"
   # The site changes a few times a year: every two hours is plenty, and poke
   # still starts it at once when Ben comments or a peer review is asked of it.
   marketing: "30 */2 * * *"
