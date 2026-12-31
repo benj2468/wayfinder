@@ -376,6 +376,16 @@ pub trait RouterOps {
         class: crate::class::Classified,
     ) -> bool;
 
+    /// Record that [`link_may_tx`](Self::link_may_tx) refused a frame about to
+    /// be sent on `idx`, counted if its class alone held it back (design 72
+    /// §3.6).
+    fn record_gated(
+        &mut self,
+        idx: usize,
+        packet_type: Option<BatmanPacketType>,
+        class: crate::class::Classified,
+    );
+
     /// The class of an outgoing mesh packet, from its type byte on (design 72
     /// §3.1).
     fn classify(&self, packet: &[u8]) -> crate::class::Classified;
@@ -794,6 +804,15 @@ impl<
         class: crate::class::Classified,
     ) -> bool {
         Self::link_may_tx(self, idx, packet_type, class)
+    }
+
+    fn record_gated(
+        &mut self,
+        idx: usize,
+        packet_type: Option<BatmanPacketType>,
+        class: crate::class::Classified,
+    ) {
+        Self::record_gated(self, idx, packet_type, class);
     }
 
     fn classify(&self, packet: &[u8]) -> crate::class::Classified {
