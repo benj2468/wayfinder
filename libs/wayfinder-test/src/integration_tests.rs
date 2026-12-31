@@ -1703,6 +1703,52 @@ fn a_relay_sends_only_urgent_data_and_arp_on_an_urgent_link() {
     );
 }
 
+/// Unset, a slow link's lowest class is `normal` (design 72 §3.2): a relay
+/// holds bulk back from it and passes unmarked data, through the real driver
+/// dispatch. Set to `bulk`, the same link carries both.
+#[test]
+fn a_relay_holds_bulk_off_a_slow_link_unless_it_is_set_to_bulk() {
+    use wayfinder::class::TrafficClass;
+    setup();
+    for (min, crosses) in [
+        (None, [false, true]),
+        (Some(TrafficClass::Bulk), [true, true]),
+    ] {
+        let mut harness = line_of_three_mid_gated(LinkFeatures {
+            tx_priority_min: min,
+            ..Default::default()
+        });
+        harness
+            .get_machine_mut("machine2")
+            .router_mut()
+            .set_link_speed(1, LinkSpeed::Slow);
+        let m1 = harness.get_machine("machine1").ident;
+        let m3 = harness.get_machine("machine3").ident;
+        for round in [1, 3, 8, 20] {
+            converge_at(&mut harness, Duration::from_secs(round));
+        }
+
+        let bulk = ipv4_frame(m3, m1, 8, 1);
+        let unmarked = ipv4_frame(m3, m1, 0, 2);
+        for frame in [&bulk, &unmarked] {
+            harness
+                .get_machine_mut("machine1")
+                .send_local_eth(m3, frame);
+            harness.settle();
+        }
+        let expected: Vec<_> = [bulk, unmarked]
+            .into_iter()
+            .zip(crosses)
+            .filter_map(|(f, c)| c.then_some(f))
+            .collect();
+        assert_eq!(
+            harness.get_machine("machine3").local_deliveries(),
+            expected,
+            "tx_priority_min {min:?}"
+        );
+    }
+}
+
 /// A `tx_data`-off link is not re-advertised: the fronting node learns the
 /// nodes behind it (local visibility) but never announces a route to them, so no
 /// peer can black-hole traffic toward nodes it can't deliver to. On the
