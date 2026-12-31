@@ -1014,21 +1014,27 @@ relay blamed, by the model:
 These tables predate a week of router and sim changes, design 46's timeout going from
 two report periods to four (wf-qn7w), and wf-c02w: they drew whether a report
 arrives from the noiseless map, so too many did. The first two commands above
-on `main` at 4525a5c6 with that fixed, as ranked first / caught / honest relay
-blamed:
+on `main` at 6e0c9223 with that fixed, on a freshly built `wayfinder_py`, as
+ranked first / caught / honest relay blamed (wf-g1he; the steady rows of the
+two `--on-off` commands below, which run the same seeds):
 
 | evidence | sharp, selective | sharp, grayhole | default, selective | default, grayhole | alarm on honest twins |
 |---|---|---|---|---|---|
-| `counts` | 100 / 100 / 26% | 95 / 95 / 14% | 100 / 100 / 27% | 98 / 95 / 18% | 6%, 9% |
-| `reports` | 96 / 98 / 48% | 91 / 93 / 39% | 94 / 100 / 67% | 95 / 95 / 60% | 3%, 10% |
-| `reports, corrected` | 96 / 98 / 56% | 93 / 93 / 39% | 96 / 100 / 48% | 98 / 98 / 50% | 6%, 7% |
-| `reports, running count` | 100 / 100 / 60% | 95 / 95 / 32% | 98 / 100 / 54% | 98 / 95 / 40% | 9%, 12% |
+| `counts` | 100 / 100 / 35% | 98 / 98 / 9% | 100 / 98 / 12% | 98 / 92 / 5% | 6%, 3% |
+| `reports` | 98 / 100 / 57% | 91 / 98 / 41% | 92 / 98 / 58% | 92 / 88 / 62% | 4%, 5% |
+| `reports, corrected` | 98 / 100 / 53% | 91 / 95 / 32% | 96 / 98 / 46% | 92 / 90 / 55% | 3%, 4% |
+| `reports, running count` | 96 / 100 / 49% | 89 / 100 / 27% | 96 / 98 / 38% | 92 / 92 / 28% | 2%, 4% |
+
+The same table at 4525a5c6, on a `wayfinder_py` that was not confirmed fresh,
+read `counts` 100 / 100 / 26%, 95 / 95 / 14%, 100 / 100 / 27%, 98 / 95 / 18%
+and `reports` 96 / 98 / 48%, 91 / 93 / 39%, 94 / 100 / 67%, 95 / 95 / 60%.
 
 `counts` still blames far fewer honest relays than `reports`, though more than
-it did above. Against a selective forwarder, both changes to the reports blame
-fewer honest relays than `reports` on default fields and more on sharp ones. The noise matters only to the three `reports` rows: drawn
-without it, the same runs blame an honest relay in 57–77% of attacked meshes
-under `reports` instead of 39–67%. The bullets below are about the older tables.
+it did above. Both changes to the reports blame fewer honest
+relays than `reports`, on both fields and against both insiders. The noise
+matters only to the three `reports` rows: at 4525a5c6, drawn without it, the
+same runs blamed an honest relay in 57–77% of attacked meshes under `reports`
+instead of 39–67%. The bullets below are about the older tables.
 
 - **A grayhole can be found.** It is the insider that "looks like a bad
   radio", and raw loss catches 4 of the 73. The model catches 65.
@@ -1107,64 +1113,69 @@ uv run python -m wayfinder_ml.insider_locate --field sharp --on-off 5 --on-off 1
 uv run python -m wayfinder_ml.insider_locate --field default --on-off 5 --on-off 15
 ```
 
-On `main` at 2257e3db, seeds as above, insiders that withheld at least 20
-packets, as ranked first / caught / honest relay blamed:
+On `main` at 6e0c9223, on a freshly built `wayfinder_py` (wf-g1he), seeds as
+above, insiders that withheld at least 20 packets, as ranked first / caught /
+honest relay blamed:
 
 | evidence | schedule | sharp, selective | sharp, grayhole | default, selective | default, grayhole |
 |---|---|---|---|---|---|
-| `counts` | steady | 100 / 100 / 26% | 95 / 95 / 14% | 100 / 100 / 27% | 98 / 95 / 18% |
-| `counts` | 5 s on, 5 s off | 100 / 98 / 12% | 95 / 95 / 5% | 98 / 96 / 22% | 97 / 91 / 6% |
-| `counts` | 15 s on, 15 s off | 94 / 92 / 20% | 90 / 90 / 7% | 96 / 96 / 29% | 97 / 91 / 15% |
-| `reports` | steady | 96 / 98 / 48% | 91 / 93 / 39% | 94 / 100 / 67% | 95 / 95 / 60% |
-| `reports` | 5 s on, 5 s off | 96 / 94 / 14% | 90 / 80 / 2% | 96 / 92 / 16% | 91 / 82 / 12% |
-| `reports` | 15 s on, 15 s off | 90 / 86 / 32% | 86 / 81 / 26% | 94 / 98 / 38% | 94 / 91 / 15% |
-| `counts`, false next hop | steady | 94 / 96 / 28% | 82 / 80 / 20% | 92 / 90 / 27% | 88 / 85 / 20% |
-| `counts`, false next hop | 5 s on, 5 s off | 80 / 80 / 20% | 78 / 68 / 12% | 84 / 78 / 20% | 76 / 65 / 15% |
-| `counts`, false next hop | 15 s on, 15 s off | 76 / 72 / 24% | 71 / 62 / 17% | 77 / 77 / 35% | 74 / 65 / 12% |
+| `counts` | steady | 100 / 100 / 35% | 98 / 98 / 9% | 100 / 98 / 12% | 98 / 92 / 5% |
+| `counts` | 5 s on, 5 s off | 100 / 98 / 14% | 98 / 93 / 2% | 100 / 90 / 0% | 94 / 84 / 6% |
+| `counts` | 15 s on, 15 s off | 100 / 100 / 22% | 95 / 86 / 12% | 94 / 92 / 12% | 97 / 88 / 3% |
+| `reports` | steady | 98 / 100 / 57% | 91 / 98 / 41% | 92 / 98 / 58% | 92 / 88 / 62% |
+| `reports` | 5 s on, 5 s off | 96 / 94 / 12% | 95 / 88 / 2% | 96 / 92 / 8% | 97 / 91 / 3% |
+| `reports` | 15 s on, 15 s off | 92 / 92 / 24% | 90 / 81 / 29% | 90 / 88 / 25% | 97 / 85 / 21% |
+| `counts`, false next hop | steady | 90 / 92 / 37% | 93 / 86 / 7% | 87 / 81 / 12% | 85 / 80 / 2% |
+| `counts`, false next hop | 5 s on, 5 s off | 82 / 73 / 24% | 88 / 79 / 5% | 88 / 72 / 2% | 91 / 59 / 6% |
+| `counts`, false next hop | 15 s on, 15 s off | 80 / 73 / 24% | 71 / 62 / 17% | 78 / 75 / 8% | 74 / 65 / 9% |
 
-The groups hold 34–52 meshes each. The steady `counts` and `reports` rows are
-the same numbers as the table at 4525a5c6 above, so nothing the locator reads
-changed in between. The other conditions are in the command's output.
+The groups hold 32–52 meshes each. The steady rows are the table at 6e0c9223
+above. The other conditions are in the command's output. The table this
+replaces was measured at 2257e3db on a `wayfinder_py` that was not confirmed
+fresh. Its largest difference from this one is 27 points, in honest relays
+blamed under `counts`, false next hop, at 15 s on, default fields, selective:
+35%, now 8%.
 
 The floor of 20 withheld removes more insiders the more they pause, so the rows
-above are not the same meshes. Of 100 insiders it leaves out 6 steady, 10 at
-5 s and 8 at 15 s on sharp fields, and 8, 15 and 18 on default fields; the
+above are not the same meshes. Of 100 insiders it leaves out 7 steady, 9 at
+5 s and 9 at 15 s on sharp fields, and 8, 18 and 15 on default fields; the
 command prints each schedule's left-out insiders as its own `fewer withheld`
-row (caught 0–30% under `counts`). Scored on all 100 meshes
+row (caught 0–22% under `counts`). Scored on all 100 meshes
 (`--min-withheld 0`), caught, selective / grayhole:
 
 | evidence | field | steady | 5 s on, 5 s off | 15 s on, 15 s off |
 |---|---|---|---|---|
-| `counts` | sharp | 96 / 88% | 92 / 88% | 88 / 81% |
-| `counts` | default | 100 / 81% | 94 / 71% | 92 / 71% |
-| `reports` | sharp | 94 / 85% | 88 / 71% | 83 / 71% |
-| `reports` | default | 100 / 81% | 90 / 65% | 94 / 69% |
-| `counts`, false next hop | sharp | 92 / 73% | 75 / 60% | 69 / 56% |
-| `counts`, false next hop | default | 90 / 73% | 77 / 50% | 73 / 50% |
+| `counts` | sharp | 94 / 90% | 92 / 83% | 94 / 79% |
+| `counts` | default | 98 / 77% | 90 / 60% | 90 / 65% |
+| `reports` | sharp | 94 / 90% | 88 / 77% | 87 / 71% |
+| `reports` | default | 98 / 73% | 92 / 62% | 87 / 60% |
+| `counts`, false next hop | sharp | 87 / 79% | 69 / 69% | 69 / 56% |
+| `counts`, false next hop | default | 81 / 67% | 71 / 42% | 73 / 48% |
 
-The sharp row is the principal engineer's run on #691 at 02e3846a; the default
-row is ours on the same code.
+Both fields at 6e0c9223 on a fresh build, with the commands above plus
+`--min-withheld 0`.
 
 - **Pausing hides it a little from `counts`, and more from the rest.** On the
   insiders that withheld at least 20, `counts` still ranks the insider first in
-  90–100% of meshes and catches it in 90–98%, against 95–100% steady; on all
-  100 meshes it catches 71–94% paused against 81–100% steady. `reports`, the
+  94–100% of meshes and catches it in 84–100%, against 92–100% steady; on all
+  100 meshes it catches 60–94% paused against 77–98% steady. `reports`, the
   evidence design 46 actually gives, falls further: a grayhole is caught in
-  80–91% (≥ 20 withheld) against 93–95% steady, and in 65–71% of all meshes
-  against 81–85%; a selective forwarder in 86–98% against 98–100%. An insider
-  that also names a false next hop is caught in 62–80% (≥ 20 withheld) against
-  80–96% steady, and in 50–77% of all meshes.
+  81–91% (≥ 20 withheld) against 88–98% steady, and in 60–77% of all meshes
+  against 73–90%; a selective forwarder in 88–94% against 98–100%. An insider
+  that also names a false next hop is caught in 59–79% (≥ 20 withheld) against
+  80–92% steady, and in 42–73% of all meshes.
 - **Stale polls cost more again.** Under `counts, 5 s polls`, with ≥ 20
-  withheld, caught goes from 100% steady to 88% / 84% (5 s / 15 s) for a
-  selective forwarder on sharp fields and 89% to 83% / 81% for a grayhole,
-  with 43–50% of the selective meshes blaming an honest relay; on default
-  fields 88% to 80% / 77% and 85% to 68% / 71%.
+  withheld, caught goes from 98% steady to 84% / 86% (5 s / 15 s) for a
+  selective forwarder on sharp fields and 91% to 81% / 64% for a grayhole,
+  with 39–45% of the paused selective meshes blaming an honest relay; on
+  default fields 90% to 82% / 84% and 80% to 75% / 68%.
 - **Fewer honest relays are blamed**, in most rows, and most under `reports`
-  with a 5 s period. On the same 100 default meshes that is 17% / 12%
-  (selective / grayhole) at 5 s against 67% / 56% steady; sharp fields were
-  not re-scored on the same meshes for this. Why was not traced. Half as many
-  packets withheld, and so half as many lost reports charged to the forward
-  path, would account for part of it; that is a guess, not a measurement.
+  with a 5 s period. On the same 100 meshes (`--min-withheld 0`) that is
+  12% / 2% (selective / grayhole) at 5 s against 56% / 38% steady on sharp
+  fields, and 8% / 6% against 58% / 58% on default ones. Why was not traced.
+  Half as many packets withheld, and so half as many lost reports charged to
+  the forward path, would account for part of it; that is a guess, not a
+  measurement.
 - **A pause shorter than the window is all this tried.** With 15 s periods
   the window holds two dropping spells; an insider that drops for one spell a
   minute or less was not tried, and nor were spells timed against the polls
