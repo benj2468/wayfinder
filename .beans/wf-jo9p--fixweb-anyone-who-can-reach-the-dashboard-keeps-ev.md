@@ -1,6 +1,6 @@
 ---
 # wf-jo9p
-title: 'fix(web): anyone who can reach the dashboard keeps every account from signing in'
+title: 'fix(web): an anonymous flood of a few logins a second keeps every account from signing in to the dashboard'
 status: todo
 type: bug
 priority: critical
@@ -9,13 +9,13 @@ tags:
     - found-by::pentest
     - area::web
 created_at: 2026-12-31T11:56:16Z
-updated_at: 2026-12-31T11:56:16Z
+updated_at: 2026-12-31T13:30:00Z
 ---
 
 
 **Attacker:** an outsider with no account, no certificate and no cookie, who can reach the web dashboard's sign-in endpoint (`POST /api/login`). Nothing else: no user name, no password, no token. Any user name works, so the per-account lockout never engages. The deployed dashboard is in login mode and published on the internet through the Cloudflare Tunnel (`nix/machines/wayfinder-ca/common.nix:118-145`), which is why this bean is `critical` under the penetration-tester's rule that a finding is critical when its PoC would work against a surface the deployed dashboard exposes. On its own merits it is a bounded denial of service (`normal`). The PoC was not run against the deployed dashboard; see Limits.
 
-**Impact:** while the attacker sends a little more than one wrong login a second, nobody signs in through the dashboard. Administrators and viewers alike get "too many login attempts from this source; wait before retrying" for the right password. The attack runs for as long as the attacker wants, at a cost of one small HTTP POST a second. The operator's way back is the provider host's own seed (`wayfinderctl` at the self-key tier), or a `.wfauth` file if they kept one.
+**Impact:** while the attacker sends about eight wrong logins a second, nobody signs in through the dashboard: in 8 runs of the PoC below the admin's right password was refused 160 times out of 160. A slower flood still shuts out most sign-ins: at 1.25 a second (an earlier version of the PoC), the admin got in on 2 tries of 32 over four runs in review. Administrators and viewers alike get "too many login attempts from this source; wait before retrying" for the right password. The attack runs for as long as the attacker wants, at a cost of about eight small HTTP POSTs a second. The operator's way back is the provider host's own seed (`wayfinderctl` at the self-key tier), or a `.wfauth` file if they kept one.
 
 The reason: the dashboard makes every sign-in on the browser's behalf from its own process, over a fresh anonymous connection to the provider (`bins/wayfinder-web/src/session.rs:393-404`). The provider rate-limits `AuthenticateUser` per *source IP* (`libs/wayfinder-server/src/transport.rs:1293-1296`, bucket of 5, refill 1/s at `:204,219`). So every visitor to the dashboard spends one bucket, the dashboard's address (on the deployed CA, `127.0.0.1`, `common.nix:190`). The dashboard has no limit of its own before it spends that bucket (`bins/wayfinder-web/src/api.rs:96-130` checks nothing about the caller), and it cannot tell visitors apart when it spends it. The doc comment at `transport.rs:193-203` says this sharing is the case it was sized for: the whole dashboard's sign-in wave. What it does not cover is that one visitor can spend the whole wave.
 
@@ -56,23 +56,37 @@ async fn poc_anonymous_login_flood_shuts_everyone_out_of_the_dashboard() {
     // The admin, with the right password, immediately after.
     let (s, b) = login(&app, MOCK_ADMIN_USER, MOCK_PASSWORD).await;
     println!("admin, right password, after the burst: {s} {b}");
-    // Attacker keeps going at ~1.25/s for 13 s; admin tries every 1.6 s.
+    // Attacker keeps going from its own task, one request every 100 ms
+    // (at most 10/s; one request at a time), for 20 s. The admin tries once
+    // a second.
+    let flood = {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut sent = 0u32;
+            let t0 = std::time::Instant::now();
+            while t0.elapsed() < std::time::Duration::from_secs(21) {
+                let _ = login(&app, &format!("flood{sent}"), "x").await;
+                sent += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            (sent, t0.elapsed())
+        })
+    };
     let mut admin_ok = 0;
     let mut admin_refused = 0;
-    for tick in 0..16u32 {
-        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
-        let _ = login(&app, &format!("flood{tick}"), "x").await;
-        if tick % 2 == 1 {
-            let (s, b) = login(&app, MOCK_ADMIN_USER, MOCK_PASSWORD).await;
-            if b.contains("LoggedIn") { admin_ok += 1 } else { admin_refused += 1 }
-            println!("t={:>4}ms admin: {s} {}", (tick + 1) * 800, &b[..b.len().min(120)]);
-        }
+    for n in 1..=20u32 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let (s, b) = login(&app, MOCK_ADMIN_USER, MOCK_PASSWORD).await;
+        if b.contains("LoggedIn") { admin_ok += 1 } else { admin_refused += 1 }
+        println!("t={:>2}s admin: {s} {}", n, &b[..b.len().min(120)]);
     }
+    let (sent, took) = flood.await.unwrap();
+    println!("attacker sent {sent} in {:.1} s ({:.1}/s)", took.as_secs_f64(), sent as f64 / took.as_secs_f64());
     println!("admin sign-ins during the flood: {admin_ok} accepted, {admin_refused} refused");
 }
 ```
 
-Output (trimmed):
+Output of one run (trimmed):
 
 ```
 attacker #0: 200 "Denied"
@@ -80,11 +94,14 @@ attacker #0: 200 "Denied"
 attacker #4: 200 "Denied"
 attacker #5: 500 ServerError|asking the provider to authenticate this login: server error: too many login attempts from this source; wait before retrying
 admin, right password, after the burst: 500 ServerError|asking the provider to authenticate this login: server error: too many login attempts from this source; wait before retrying
-t=1600ms admin: 500 ServerError|asking the provider to authenticate this login: server error: too many login attempts from this source; wait
+t= 1s admin: 500 ServerError|asking the provider to authenticate this login: server error: too many login attempts from this source; wait
 ...
-t=12800ms admin: 500 ServerError|asking the provider to authenticate this login: server error: too many login attempts from this source; wait
-admin sign-ins during the flood: 0 accepted, 8 refused
+t=20s admin: 500 ServerError|asking the provider to authenticate this login: server error: too many login attempts from this source; wait
+attacker sent 164 in 21.0 s (7.8/s)
+admin sign-ins during the flood: 0 accepted, 20 refused
 ```
+
+Over 8 runs the attacker sent 7.7 to 8.2 requests a second and the admin was refused 20 of 20 every time (160 of 160).
 
 Without the flood, the same `login(MOCK_ADMIN_USER, MOCK_PASSWORD)` returns `LoggedIn` (`tests/session.rs`'s `a_login_yields_a_session_the_node_accepts`).
 
