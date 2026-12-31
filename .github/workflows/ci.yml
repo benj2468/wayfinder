@@ -682,7 +682,7 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: >-
-          nix develop --command scripts/ci-cached.sh sandbox --package wayfinder-sandbox --extra www/sim/sandbox --extra justfile --extra flake.nix --extra flake.lock -- just sandbox-wasm
+          scripts/ci-cached.sh sandbox --package wayfinder-sandbox --extra www/sim/sandbox --extra justfile --extra flake.nix --extra flake.lock -- nix develop --command just sandbox-wasm
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ci-passed
