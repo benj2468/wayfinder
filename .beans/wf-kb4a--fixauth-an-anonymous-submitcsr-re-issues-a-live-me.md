@@ -1,7 +1,7 @@
 ---
 # wf-kb4a
 title: 'fix(auth): an anonymous SubmitCsr re-issues a live member''s certificate with the caller''s X25519 key'
-status: todo
+status: completed
 type: bug
 priority: critical
 tags:
@@ -9,7 +9,7 @@ tags:
     - found-by::pentest
     - area::auth
 created_at: 2026-12-31T00:51:52Z
-updated_at: 2026-12-31T00:51:52Z
+updated_at: 2026-12-31T04:47:24Z
 ---
 
 Backfilled from the penetration-tester's run 2026-12-30/162605-work-pentest, which held this finding back under the old disclosure rule (see #683).
@@ -70,3 +70,7 @@ test poc_swap_x25519_of_live_holder_without_its_ed_key ... ok
 **Limits (not shown):** the run did not show that a mesh node accepts the swapped certificate for the victim. The rest of the run's limits list was cut off in its transcript view.
 
 **Fix direction (for the owner):** require proof of possession of the Ed25519 key on the live-holder re-issue path, as `renew_holder` does, or refuse a changed X25519 key there.
+
+## Summary of Changes
+
+The CA now records each certificate's X25519 key in its issued log (`IssuedCertData::x_pubkey`, persisted as an additive `IssuedRecord::x_pubkey`, `None` for older rows). `submit_csr`'s live-holder arm re-issues on the spot only when the request's X25519 key is the one on file (`libs/wayfinder-server/src/authority.rs:2378`); otherwise it refuses in the existing different-key wording and parks nothing. A row with no key on file fails closed there, and its holder renews over the mesh (`renew_holder`, which proves the Ed25519 key and rewrites the row). The PoC is pinned as `a_csr_cannot_swap_a_live_holders_x25519_key`, under both `auto_approve` settings. This runs wherever a provider answers `SubmitCsr`: `libs/wayfinder-server/src/authority_task.rs:472` calls `CertAuthority::submit_csr`. The arms that still sign an unproven key (lapsed or new MACs under `auto_approve`, and the first-come held slot) are filed as wf-urxh.

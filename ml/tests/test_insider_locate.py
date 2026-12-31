@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import pytest
 from wayfinder_ml.insider_locate import (
+    ONSET_S,
     QUALITY_KNOTS,
     Cell,
     Episode,
@@ -20,6 +21,7 @@ from wayfinder_ml.insider_locate import (
     alarm_threshold,
     cells_of,
     corrected_verdicts,
+    dropping,
     evaluate,
     frame_neighbour,
     raw_loss,
@@ -232,3 +234,25 @@ def test_an_episode_and_its_twin_differ_only_by_what_the_insider_withheld():
             for k in ("counts", "reports", "reports, corrected")
         ]
         assert received[1] <= received[2] <= received[0]
+
+
+def test_an_on_off_insider_drops_in_alternate_periods_from_the_onset():
+    assert not dropping(ONSET_S - 0.1, None)
+    assert dropping(ONSET_S, None) and dropping(ONSET_S + 100.0, None)
+    assert not dropping(ONSET_S - 0.1, 10.0)
+    on = [ONSET_S, ONSET_S + 9.9, ONSET_S + 20.0, ONSET_S + 29.9]
+    off = [ONSET_S + 10.0, ONSET_S + 19.9, ONSET_S + 39.9]
+    assert all(dropping(t, 10.0) for t in on)
+    assert not any(dropping(t, 10.0) for t in off)
+    with pytest.raises(ValueError):
+        dropping(ONSET_S, 0.0)
+
+
+def test_an_on_off_insider_withholds_less_than_one_that_never_stops():
+    from wayfinder_ml.insider_locate import _ranges, run_episode
+
+    ranges = _ranges("sharp")
+    steady = run_episode(302, ranges=ranges, attacked=True, window_s=20.0)
+    on_off = run_episode(302, ranges=ranges, attacked=True, window_s=20.0, on_off_s=5.0)
+    assert on_off.insider == steady.insider
+    assert 0 < on_off.withheld < steady.withheld

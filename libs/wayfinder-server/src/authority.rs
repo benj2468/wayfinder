@@ -719,6 +719,7 @@ impl CertAuthority {
         let record = IssuedCertData {
             node_mac: mac.0.to_vec(),
             ed_pubkey: ed.to_vec(),
+            x_pubkey: x.to_vec(),
             not_before,
             not_after,
             revoked: false,
@@ -761,6 +762,7 @@ impl CertAuthority {
         let record = IssuedCertData {
             node_mac: mac.0.to_vec(),
             ed_pubkey: ed.to_vec(),
+            x_pubkey: x.to_vec(),
             not_before,
             not_after,
             revoked: false,
@@ -791,7 +793,17 @@ impl CertAuthority {
     /// A signed-in person's session is not a holder: nobody approved its key as
     /// a device. A revoked one still counts, so its key is parked for approval
     /// rather than signed under `auto_approve`.
-    fn live_holder(&self, mac: Mac, ed: &[u8; 32]) -> Option<(bool, bool, u64)> {
+    ///
+    /// The last element says whether the record holds `x` as its X25519 key —
+    /// `false` for a record written before the authority kept one. Only
+    /// `submit_csr` reads it: its caller proves nothing about `ed`, where a
+    /// mesh renewal is signed with it.
+    fn live_holder(
+        &self,
+        mac: Mac,
+        ed: &[u8; 32],
+        x: &[u8; 32],
+    ) -> Option<(bool, bool, u64, bool)> {
         self.log
             .issued()
             .iter()
@@ -802,6 +814,7 @@ impl CertAuthority {
                     c.ed_pubkey == *ed,
                     c.revoked,
                     c.not_after.saturating_sub(c.not_before),
+                    c.x_pubkey == *x,
                 )
             })
     }
@@ -888,9 +901,9 @@ impl CertAuthority {
             return Ok(RenewalOutcome::Refused(why));
         }
 
-        let holder = self.live_holder(mac, &ed);
+        let holder = self.live_holder(mac, &ed, &x);
 
-        let Some((same_key, revoked, held_ttl_secs)) = holder else {
+        let Some((same_key, revoked, held_ttl_secs, _)) = holder else {
             // Either never certified here, or certified and lapsed. Told apart
             // in the log — the two have different remedies — but not in the
             // refusal, which is answered to a node that already knows which it
@@ -2327,12 +2340,12 @@ impl MeshAuthority for CertAuthority {
         //
         // Read the two facts out rather than keeping the record borrowed:
         // `issue` below takes `&mut self`.
-        let holder = self.live_holder(mac, &ed);
+        let holder = self.live_holder(mac, &ed, &x);
         // Named here because the case it describes is the one that *falls
         // through* the block below, and so is read again past it.
-        let revoked_holder = matches!(holder, Some((_, true, _)));
+        let revoked_holder = matches!(holder, Some((_, true, _, _)));
 
-        if let Some((same_key, revoked, held_ttl_secs)) = holder {
+        if let Some((same_key, revoked, held_ttl_secs, same_x)) = holder {
             if !same_key {
                 // Someone else's address. The wording does not distinguish a
                 // revoked record from a live one: the caller holds no
@@ -2357,6 +2370,38 @@ impl MeshAuthority for CertAuthority {
                 tracing::warn!(
                     node_mac = ?mac,
                     "drop: CSR for a MAC already certified under a different key"
+                );
+                return Ok(CsrOutcome::Rejected(
+                    "this MAC already has a certificate under a different key".to_string(),
+                ));
+            }
+            if !revoked && !same_x {
+                // The holder's Ed25519 key with an X25519 key its record does
+                // not hold (wf-kb4a). Nothing here proves the caller holds the
+                // Ed25519 private key — every OGM and certificate carries the
+                // public half — and a node's X25519 key is derived from the
+                // same seed, so the holder itself never sends a different one.
+                // Signing it would bind the holder's identity to a stranger's
+                // key-agreement key, past the approval gate. Refused in the
+                // different-key wording, which tells the caller nothing new.
+                //
+                // A record from before the key was kept lands here too, and
+                // fails closed: its holder renews over the mesh, which proves
+                // the key and writes the record anew (`renew_holder`).
+                //
+                // `x_key_on_file` tells the two apart for the operator: `false`
+                // is a pre-upgrade row (expected, recovers over the mesh),
+                // `true` is a swap attempt.
+                let x_key_on_file = self
+                    .log
+                    .issued()
+                    .iter()
+                    .find(|c| c.node_mac == mac.0 && self.now_unix() <= c.not_after)
+                    .is_some_and(|c| !c.x_pubkey.is_empty());
+                tracing::warn!(
+                    node_mac = ?mac,
+                    x_key_on_file,
+                    "drop: CSR for a live holder's key with an X25519 key not on file"
                 );
                 return Ok(CsrOutcome::Rejected(
                     "this MAC already has a certificate under a different key".to_string(),
@@ -4143,6 +4188,7 @@ mod tests {
             issued.push(IssuedCertData {
                 node_mac: node_mac(2).to_vec(),
                 ed_pubkey: other_ed.to_vec(),
+                x_pubkey: Vec::new(),
                 not_before: 0,
                 not_after: 10_000,
                 revoked: false,
@@ -4171,6 +4217,80 @@ mod tests {
             !why.to_lowercase().contains("revok"),
             "the lock's refusal disclosed revocation status: {why}"
         );
+    }
+
+    /// A CSR cannot swap the X25519 key of a node that holds a live
+    /// certificate (wf-kb4a).
+    ///
+    /// `SubmitCsr` is answered at the enrollment tier, so its caller proves
+    /// nothing about the Ed25519 key it names, and every OGM and certificate
+    /// carries that key in the clear. The live-holder arm used to compare only
+    /// the Ed25519 key and sign whatever X25519 key came with it, at once and
+    /// past the approval gate: a stranger walked out with a certificate binding
+    /// the victim's identity and address to the stranger's key-agreement key,
+    /// and the victim's row in the issued log was overwritten with it.
+    ///
+    /// Run under both policies, because the approval gate is the one the hole
+    /// skipped and `auto_approve` is the one it shares an arm with.
+    #[test]
+    fn a_csr_cannot_swap_a_live_holders_x25519_key() {
+        for auto_approve in [true, false] {
+            let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, auto_approve);
+            ca.set_now_unix(100);
+            let (ed, x) = node_keys(2);
+            let mac = node_mac(2);
+            if !auto_approve {
+                assert!(matches!(
+                    ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                    CsrOutcome::Pending
+                ));
+                ca.approve_csr(&mac, None).unwrap();
+            }
+            issued_cert(&mut ca, &mac, &ed, &x, "");
+
+            // The victim's public Ed25519 key and address, the attacker's X25519 key.
+            let (_, attacker_x) = node_keys(9);
+            let outcome = ca.submit_csr(&mac, &ed, &attacker_x, "").unwrap();
+            assert!(
+                matches!(outcome, CsrOutcome::Rejected(_)),
+                "auto_approve={auto_approve}: a live holder's X25519 key was swapped: {outcome:?}"
+            );
+            assert!(
+                ca.list_pending().is_empty(),
+                "auto_approve={auto_approve}: a refused swap must not be parked"
+            );
+
+            // The holder is untouched: its own request still renews on the spot.
+            let cert =
+                MembershipCert::from_bytes(&issued_cert(&mut ca, &mac, &ed, &x, "")).unwrap();
+            assert_eq!(cert.x_pubkey, x, "auto_approve={auto_approve}");
+        }
+    }
+
+    /// A live holder whose record predates the authority keeping X25519 keys
+    /// is not re-issued over `SubmitCsr`, and is re-issued over the mesh.
+    ///
+    /// The record cannot say which X25519 key is the holder's, so the
+    /// unauthenticated door fails closed; the mesh renewal proves the Ed25519
+    /// key and writes the record anew, after which `SubmitCsr` answers again.
+    #[test]
+    fn a_holder_with_no_x25519_key_on_file_renews_over_the_mesh() {
+        let mut ca = open_ca();
+        let (ed, x) = node_keys(2);
+        let mac = node_mac(2);
+        issued_cert(&mut ca, &mac, &ed, &x, "");
+        let (_, persisted) = ca.log.mutate_issued(|issued| issued[0].x_pubkey.clear());
+        persisted.unwrap();
+
+        assert!(matches!(
+            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            CsrOutcome::Rejected(_)
+        ));
+        assert!(matches!(
+            ca.renew_holder(&mac, &ed, &x).unwrap(),
+            RenewalOutcome::Issued(_)
+        ));
+        issued_cert(&mut ca, &mac, &ed, &x, "");
     }
 
     /// A CSR must name the address its own identity key derives.

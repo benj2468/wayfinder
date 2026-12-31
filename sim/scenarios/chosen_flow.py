@@ -70,7 +70,12 @@ measured packets; range over the seeds where it was up):
 - **The price is larger on the built router than design 71 §5 measured**: 37
   points on this flow with 4 of every 8 dropped by number (the prototype's 75%
   is 63% here), 30 with 3 of 8 (77% there), 19-20 with 25% by chance (82%).
-  The worst run delivered 59%. Timing changes it by a point at most.
+  The worst run delivered 59%. Timing changes it by a point at most. **The
+  extra price is this dropper's, not the router's** (wf-c8vn): on §5's own
+  layout (the prototype's `diamond.py`, where `M` carries 1 to 2% before the
+  attack) this dropper gets 66% over 24 seeds, and §5's dropper gets 74 to 77%
+  from the built router, as it got 75% from the prototype. The layout is worth
+  about 3 of the 12 points; this dropper's report gate most of the rest.
 - **While `M`'s alarm is up, `M` gets almost none of the flow** (0 to 2%
   of the packets sent then, table below), so #652's rule holds here. `S`
   raised `data_not_delivered` against `M` in most runs of the droppers that
@@ -81,10 +86,9 @@ measured packets; range over the seeds where it was up):
 - **Dropping everything costs 10 points and takes nothing**: `S` keeps
   trying `M` again, 9.6-9.8% of the flow over the run, and all of it is lost.
 
-Not like for like with §5: there the stand-in had `M` carry 1 to 2% of the
-flow before the attack, and here it carries none (perfect wires, `M` only
-poorer in link quality). Not measured: lossy links; a real way back through
-`M`; a shared radio channel.
+Here `M` carries none of the flow before the attack (perfect wires, `M` only
+poorer in link quality). On §5's lossy shared radio, where it carries 1 to 2%,
+this dropper costs about 3 points less (wf-c8vn). Not measured: a real way back through `M`.
 
 Run: `uv run --group sim python sim/scenarios/chosen_flow.py [--seeds N]
 [--mac-offset N] [--jobs N] [--quick]`
