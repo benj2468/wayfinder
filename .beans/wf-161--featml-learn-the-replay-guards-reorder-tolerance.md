@@ -29,3 +29,16 @@ A change to the guard itself is in the security lane and needs Ben's review. The
 ---
 
 _Migrated from GitHub issue #161 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## What the sim can say (ml-engineer, 2026-12-31)
+
+The sim cannot take the first measurement this needs. Each radio in it sends
+in the order frames were staged (`Link.tx_delay_s`'s docstring,
+`sim/src/wayfinder_sim/link.py`), so frames from one neighbour overtake each
+other only when it changes links mid-stream. A probe of an authenticated pair
+on a wire plus a LoRa link (SF7, 9, 11, 12; the wire cut for 7 s six times;
+4 Hz stream; seed 1; arrival timing) read every directed frame's counter at
+the receiver and found none overtaken: the LoRa queue drained before the route
+moved back. A channel whose `latency_ms` varies per frame would reorder, but
+only as much as the jitter it was given. The numbers have to come from the
+real carriers (UDP and VPN are measurable on a host without a board).

@@ -24,6 +24,7 @@ import struct
 from collections.abc import Iterable, Mapping, Sequence
 
 from .scenario import Simulation
+from .traffic import MARK_BYTES as _MARK_BYTES
 from .traffic import Flow, decode_payload, encode_payload
 
 __all__ = ["TAKEOVER_S", "Gateway", "JoinedMeshes"]
@@ -44,7 +45,6 @@ _TTL_AT = _IP_AT + 8
 _DEST_AT = _IP_AT + 16
 _TTL = 64
 _PORT = 7000
-_MARK_BYTES = len(encode_payload(0, 0))
 
 
 @dataclasses.dataclass(frozen=True)

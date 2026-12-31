@@ -935,14 +935,17 @@ Four primitives for the resilience and capacity scenarios:
   to chosen members only, and `knows_revoked` says how far it has spread.
 * **Traffic.** `Simulation.stream(src, dest, rate_hz=, start_s=, duration_s=)`
   sends numbered packets and returns a `traffic.Flow` — delivery ratio,
-  outages, latency, `recovery_after(event_s)` (time to the first packet
+  outages, latency and its quantiles (`latency_quantile_s(0.99)`),
+  `recovery_after(event_s)` (time to the first packet
   through after a failure) and `restored_after(event_s)` (time until delivery
   is sustained again, which is what the failover scenario reports). Every
   result a scenario reports about healing is read off delivered packets, not
   off routing tables. Each packet's transmissions are traced too:
   `hops(seq)` lists who sent it to whom, and `fate(seq)`/`fates(start, end)`
   say whether a lost one looped, was lost on the air, was dropped at a relay
-  or never left its source.
+  or never left its source. A packet is 12 bytes unless `payload_bytes=` pads
+  it, and `burst=` sends that many together at each instant, the shape of a
+  video frame, so a stream can load a link the way a camera does.
 * **A contended medium.** A `Link(medium=medium.Medium(...))` makes a segment
   cost airtime (`LoRaPhy` time-on-air or `FixedRate`), sends one frame at a time
   per radio from a bounded queue, loses overlapping receptions that fail a
