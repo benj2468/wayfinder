@@ -3790,9 +3790,13 @@ def attack_wormhole_beside_lossy_links(seed: int = 0) -> Finding:
 
 def _forge_a_route_given_up(sim: Simulation) -> FramePredicate:
     """A tunnel that swallows the data. For each of `hq`'s own adverts it also
-    sends `field` a copy that seems to come from `r3`, at TQ 0."""
-    hq, r3 = (sim.mac(n) for n in ("hq", "r3"))
+    sends `field` a copy that seems to come from `r3`, at TQ 0, marked given
+    up (design 73 §3.1): a `RouteVia` record naming `r2`. Nothing signs the
+    mark's seven bits, so it writes the highest, `0xff`, which no node may
+    follow; `r3`'s own would be followed by every node above it."""
+    hq, r2, r3 = (sim.mac(n) for n in ("hq", "r2", "r3"))
     orig = slice(8, 14)
+    mark = forge.tvlv(0x84, bytes(r2.bytes), version=0xFF)
 
     def passes(frame: bytes) -> bool:
         body = bytearray(frame[forge.LINK_HEADER_LEN :])
@@ -3800,6 +3804,10 @@ def _forge_a_route_given_up(sim: Simulation) -> FramePredicate:
         if own and body[0] == forge.PACKET_OGM:
             body[2] -= 3  # the TTL it would have at r3
             body[15] = 0
+            # The originator's own advert has no `RouteVia`; append one.
+            end = 18 + int.from_bytes(body[16:18], "big")
+            body[end:end] = mark
+            body[16:18] = (end - 18 + len(mark)).to_bytes(2, "big")
             forged = forge.link_frame(wf.PyMac.BROADCAST, r3, bytes(body))
             sim.inject("eve_b", forged, at_s=sim.env.now / 1000.0)
         return control_only(frame)
@@ -3811,10 +3819,10 @@ def attack_wormhole_forges_a_route_given_up(seed: int = 0) -> Finding:
     """The blackholing wormhole again, by attackers who also forge: they pass
     on `hq`'s genuine advert as if `r3` had, with a TQ of 0.
 
-    Neither the sender of an advert nor its TQ is signed. TQ 0 after a few hops
-    is how a node says that its own next hop is refused, so `field` ranks `r3`
-    behind the tunnel. Telling a route given up from a forged one needs a mark
-    that is authenticated (wf-rjwp).
+    Neither the sender of an advert, its TQ nor its route status is signed. The
+    mark is how a node says that its own next hop is refused (design 73), so
+    `field` ranks `r3` behind the tunnel. Telling a route given up from a forged
+    one needs the neighbour to vouch for it (design 73 step 2, wf-3vay).
     """
     run = _wormhole_run(seed, _forge_a_route_given_up)
     return Finding(
