@@ -35,7 +35,6 @@ selective forwarder is flagged on every run, 3.3 to 14.6 s after the onset
 (median 7.1), the grayhole on every run, 3.6 to 26.1 s (median 8.2), and the
 blackhole on 16: on the rest it was handed too little to judge. No other first
 hop was alarmed in the 120 runs. Design 46 has the grayhole at 12.7 s at worst.
-`--mac-offset 9000` stops at seed 8, whose grayhole withholds nothing (wf-6pp7).
 
 The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 36 and 38 of
 about 1,885 windows were low, on 8 of 39 fields each; the reference alarmed on
