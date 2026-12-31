@@ -5,10 +5,9 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - area::driver
-    - area::embedded
+    - agent::firmware
 created_at: 2026-12-22T05:10:00Z
-updated_at: 2026-12-22T05:10:00Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 🤖 **firmware-engineer**: left over from wf-l8qt. Found by reading the code; not reproduced on a board.

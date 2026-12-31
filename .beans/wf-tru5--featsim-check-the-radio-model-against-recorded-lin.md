@@ -5,9 +5,9 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::sim
+    - agent::ml
 created_at: 2026-12-22T04:15:00Z
-updated_at: 2026-12-22T04:15:00Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 The path loss, fading and delivery curves are tuned to be plausible, not fitted to a radio (`FreeSpacePathLoss`'s docstring says so), so the sim supports comparisons between settings but no claim about a real range or delivery ratio. The roadmap already names "validating the channel and terrain models against real-radio numbers".

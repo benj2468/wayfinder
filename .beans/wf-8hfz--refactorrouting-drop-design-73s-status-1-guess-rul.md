@@ -5,9 +5,9 @@ status: todo
 type: task
 priority: low
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-31T13:36:35Z
-updated_at: 2026-12-31T13:36:35Z
+updated_at: 2026-12-31T14:10:29Z
 blocked_by:
     - wf-rjwp
 ---

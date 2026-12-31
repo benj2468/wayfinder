@@ -5,9 +5,9 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - area::sim
+    - agent::ml
 created_at: 2026-12-22T04:15:00Z
-updated_at: 2026-12-22T04:15:00Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 Every `Simulation.stream` packet is 12 bytes (`traffic.encode_payload`), so no scenario can load a link the way a camera does, and none can show a video stream delaying commands. Add a payload size (and a burst shape for video frames), and median, p95 and p99 latency on `Flow`.

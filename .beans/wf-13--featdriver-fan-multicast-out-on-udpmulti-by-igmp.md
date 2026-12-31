@@ -5,11 +5,10 @@ status: draft
 type: feature
 priority: low
 tags:
-    - 'area::driver'
-    - 'effort::L'
+    - effort::L
     - needs-design
 created_at: 2026-09-28T04:39:48Z
-updated_at: 2026-10-18T23:21:09Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 > Imported from GitLab wf-11, opened 2026-08-27.

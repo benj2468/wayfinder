@@ -5,10 +5,10 @@ status: todo
 type: epic
 priority: high
 tags:
-    - area::auth
     - effort::L
+    - agent::security
 created_at: 2026-12-26T23:45:00Z
-updated_at: 2026-12-27T01:30:00Z
+updated_at: 2026-12-31T13:53:56Z
 ---
 
 🤖 Ben, 2026-12-27: "It's important to me to keep everything behind a single interface, like how tailscale does", and "Broadcasts, since they are broadcasted hop by hop should just be encrypted hop by hop too". Design 70, which uses design 27 for the hop-by-hop half.

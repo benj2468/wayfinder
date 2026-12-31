@@ -5,11 +5,10 @@ status: todo
 type: feature
 priority: high
 tags:
-    - area::auth
-    - area::driver
     - effort::L
+    - agent::security
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-27T06:20:00Z
+updated_at: 2026-12-31T13:53:57Z
 parent: wf-w1rg
 blocked_by:
     - wf-l5cy

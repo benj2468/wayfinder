@@ -5,10 +5,9 @@ status: todo
 type: task
 priority: low
 tags:
-    - area::sim
-    - area::routing
+    - agent::ml
 created_at: 2026-12-29T14:45:59Z
-updated_at: 2026-12-29T15:03:17Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 🤖 **security-engineer**: found while repairing `attack_outsider_from_range_spends_airtime`. Simulation only.

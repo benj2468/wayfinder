@@ -5,9 +5,9 @@ status: draft
 type: epic
 priority: deferred
 tags:
-    - area::ml
+    - agent::ml
 created_at: 2026-12-28T03:35:56Z
-updated_at: 2026-12-28T03:35:56Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 Not assigned to a role; needs Ben. `nix/machines/orin-nano` already configures CUDA 8.7.

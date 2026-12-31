@@ -5,10 +5,9 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - area::routing
-    - type::security
+    - agent::routing
 created_at: 2026-12-30T20:36:17Z
-updated_at: 2026-12-30T20:36:17Z
+updated_at: 2026-12-31T14:06:43Z
 ---
 
 🤖 **security-engineer**: found while adding the red-team case for design 71 §5's chosen flow (`attack_insider_takes_a_chosen_flow`, `GAP`).

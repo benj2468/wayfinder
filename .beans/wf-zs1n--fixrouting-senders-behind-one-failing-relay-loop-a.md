@@ -5,9 +5,9 @@ status: todo
 type: task
 priority: low
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-30T14:17:02Z
-updated_at: 2026-12-30T16:30:00Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 🤖 **ml-engineer**: found while measuring design 71 on the built router (`wf-izh1`), with `sim/scenarios/shared_relay.py`.

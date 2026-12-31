@@ -5,10 +5,10 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - area::embedded
     - effort::M
+    - agent::firmware
 created_at: 2026-12-16T05:33:23Z
-updated_at: 2026-12-16T05:33:23Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 An ESP32-C3 board (`bins/wayfinder-esp32c3`): the first Espressif part on the **upstream** toolchain. It is RISC-V (`riscv32imc-unknown-none-elf`, a fenix target), so unlike the ESP32/S3 it needs no fork and can join `build-embedded`, `just ci` and CI's cross-compile like the Cortex-M boards.

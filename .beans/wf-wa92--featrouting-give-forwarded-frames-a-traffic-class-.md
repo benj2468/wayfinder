@@ -6,9 +6,8 @@ type: epic
 priority: normal
 tags:
     - agent::routing
-    - area::routing
 created_at: 2026-12-21T20:30:00Z
-updated_at: 2026-12-27T20:08:19Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 🤖 Filed at Ben's request from a read of the DARPA SubT communications workshop slides (IROS 2022, resources at https://iros2022-subt-comm.soe.ucsc.edu/resources/). Status `draft` because it needs a design doc.

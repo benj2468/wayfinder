@@ -5,9 +5,9 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-24T00:40:00Z
-updated_at: 2026-12-24T00:40:00Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 🤖 **routing-engineer**: from Ben's comment on PR #519, that a neighbour may be configured with a different OGM schedule. Needs a design: it is a wire change.

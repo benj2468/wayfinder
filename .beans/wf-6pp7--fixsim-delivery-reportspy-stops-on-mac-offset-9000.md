@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: low
 tags:
-    - area::sim
+    - agent::ml
 created_at: 2026-12-31T05:27:57Z
 updated_at: 2026-12-31T14:12:01Z
 ---

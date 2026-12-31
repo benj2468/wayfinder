@@ -5,10 +5,9 @@ status: todo
 type: feature
 priority: low
 tags:
-    - area::auth
-    - area::mgmt
+    - agent::security
 created_at: 2026-12-26T07:08:38Z
-updated_at: 2026-12-26T07:08:38Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 The rest of design 36 §6. The router counts, for each neighbour, the data frames it sent and the share the neighbour reports, and it refuses a neighbour that receives too little. An operator sees only the `next_hop_not_delivering` alarm.

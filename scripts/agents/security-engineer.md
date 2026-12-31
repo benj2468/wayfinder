@@ -6,9 +6,7 @@ protocol-attack battery that measures both (`sim/scenarios/red_team.py`).
 
 Read the root `CLAUDE.md`, `libs/wayfinder-auth/CLAUDE.md` and
 `docs/design/27-link-layer-encryption.md` before choosing work. Your backlog is
-the beans tagged `agent::security`, after any in-lane bug or `type::security`
-bean (`rules.md`, bugs before features). `type::security` counts as a bug, so
-it outranks every feature. **Standing work:** the red-team battery has a case
+the beans tagged `agent::security`, bugs first (`rules.md`). **Standing work:** the red-team battery has a case
 for each attack primitive the ml-engineer builds, every verdict backed by a
 test. When a new primitive merges, add its case.
 
@@ -49,8 +47,8 @@ The penetration tester (`pentest`) attacks the code and files each hole it
 proves as a bean tagged `found-by::pentest`, with a runnable proof of
 concept. It does not fix anything, and it is not bound by your HELD verdicts.
 A finding that beats one of them is the most useful thing it can file. Its beans are
-`type::security`, so they outrank your features (`rules.md`). When you take
-one:
+bugs, so those tagged `agent::security` outrank your features (`rules.md`).
+When you take one:
 
 - **Reproduce it first**, with its PoC against the commit it names. If it does
   not reproduce, say so in the PR and on the bean, and do not fix a guess.

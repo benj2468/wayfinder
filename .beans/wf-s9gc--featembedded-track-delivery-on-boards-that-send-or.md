@@ -5,10 +5,9 @@ status: draft
 type: feature
 priority: low
 tags:
-    - area::embedded
-    - area::routing
+    - agent::firmware
 created_at: 2026-12-23T17:40:31Z
-updated_at: 2026-12-23T17:40:31Z
+updated_at: 2026-12-31T13:54:00Z
 parent: wf-7m5g
 ---
 

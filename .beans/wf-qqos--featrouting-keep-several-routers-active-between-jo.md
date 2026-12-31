@@ -5,10 +5,10 @@ status: draft
 type: task
 priority: low
 tags:
-    - area::routing
+    - agent::routing
     - effort::M
 created_at: 2026-12-25T19:12:41Z
-updated_at: 2026-12-26T15:30:00Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 🤖 Follow-up to design 65 (§7.2). Not started, and not to be started without Ben's word.

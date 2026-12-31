@@ -3,8 +3,11 @@
 title: 'feat(hil): check the a/b store survives a power cut during a write (design 43 §5 test 1, second half)'
 status: todo
 type: feature
+priority: normal
+tags:
+    - agent::hil
 created_at: 2026-12-13T18:35:52Z
-updated_at: 2026-12-13T18:35:52Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 🤖 **hil-engineer**: design 43 §5 test 1 has two halves. The first, a credential and clock checkpoint surviving a power cut, is `a_power_cut_restores_the_credential_and_the_clock` (PR to follow on `agent/hil/power-cut-persistence`). The second, the A/B flash store surviving a cut **during** a write, is not written, and it needs a decision before it can be.

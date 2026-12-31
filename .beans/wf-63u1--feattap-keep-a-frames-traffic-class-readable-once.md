@@ -5,9 +5,9 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::auth
+    - agent::security
 created_at: 2026-12-27T20:08:19Z
-updated_at: 2026-12-27T21:00:00Z
+updated_at: 2026-12-31T13:54:00Z
 parent: wf-wa92
 ---
 

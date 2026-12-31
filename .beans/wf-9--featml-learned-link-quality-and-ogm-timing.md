@@ -5,10 +5,10 @@ status: todo
 type: feature
 priority: low
 tags:
-    - 'area::ml'
-    - 'effort::L'
+    - effort::L
+    - agent::ml
 created_at: 2026-09-28T04:39:32Z
-updated_at: 2026-10-18T23:21:13Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 > Imported from GitLab wf-7, opened 2026-08-06.

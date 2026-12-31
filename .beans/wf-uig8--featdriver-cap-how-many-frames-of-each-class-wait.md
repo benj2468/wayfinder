@@ -4,10 +4,8 @@ title: 'feat(driver): cap how many frames of each class wait in a link''s socket
 status: todo
 type: feature
 priority: normal
-tags:
-    - area::driver
 created_at: 2026-12-27T20:08:19Z
-updated_at: 2026-12-27T21:30:00Z
+updated_at: 2026-12-31T13:53:57Z
 parent: wf-wa92
 ---
 

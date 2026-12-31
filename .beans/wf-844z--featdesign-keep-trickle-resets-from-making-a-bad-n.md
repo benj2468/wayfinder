@@ -5,9 +5,9 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-31T13:50:26Z
-updated_at: 2026-12-31T13:50:26Z
+updated_at: 2026-12-31T14:10:29Z
 ---
 
 The Trickle timer that paces OGMs (`libs/batman/src/trickle.rs`) resets to `i_min` on any inconsistency: a new originator, a lost route, or a change to this node's own multicast groups. On a congested or lossy network that can feed itself:

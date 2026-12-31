@@ -5,11 +5,10 @@ status: draft
 type: feature
 priority: low
 tags:
-    - area::routing
-    - area::embedded
     - needs-design
+    - agent::firmware
 created_at: 2026-12-28T03:35:56Z
-updated_at: 2026-12-28T03:35:56Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 Decided: a software MAC, not a new radio. Not started beyond the simulator's channel model (`sim/src/wayfinder_sim/hopping.py`). Moving a whole jammed mesh to a clear channel is a different thing: design 53, wf-j4mx.

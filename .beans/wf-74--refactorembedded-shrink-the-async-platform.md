@@ -8,9 +8,8 @@ tags:
     - effort::M
     - type::refactor
     - agent::firmware
-    - area::embedded
 created_at: 2026-09-28T04:44:59Z
-updated_at: 2026-12-28T03:35:56Z
+updated_at: 2026-12-31T13:53:59Z
 parent: wf-75
 ---
 

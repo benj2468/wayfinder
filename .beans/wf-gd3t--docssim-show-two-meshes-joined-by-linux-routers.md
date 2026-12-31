@@ -5,10 +5,10 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::sim
     - effort::S
+    - agent::ml
 created_at: 2026-12-25T00:54:02Z
-updated_at: 2026-12-25T00:54:02Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 🤖 Part of design 65; build it once that is merged.

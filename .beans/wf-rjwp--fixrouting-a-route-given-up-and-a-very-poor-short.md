@@ -5,10 +5,9 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - area::routing
-    - type::security
+    - agent::routing
 created_at: 2026-12-26T23:25:29Z
-updated_at: 2026-12-27T02:30:00Z
+updated_at: 2026-12-31T14:06:43Z
 ---
 
 Part of what design 36 §11.2 leaves open.

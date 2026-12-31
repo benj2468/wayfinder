@@ -5,10 +5,9 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::routing
     - agent::hil
 created_at: 2026-12-23T01:50:00Z
-updated_at: 2026-12-23T01:50:00Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 Design 61 makes a node wait a random time before it answers another node's OGM, up to 2 s on LoRa, because in the simulator the neighbours of a node all answer at the same instant and collide. No board has been measured. Two questions for the rig, both on RYLR998 nodes (an advert is 72 ms on the air at SF7, 125 kHz):

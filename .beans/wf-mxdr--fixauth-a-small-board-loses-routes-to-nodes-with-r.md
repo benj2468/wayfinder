@@ -5,9 +5,9 @@ status: todo
 type: bug
 priority: low
 tags:
-    - area::auth
+    - agent::security
 created_at: 2026-12-26T03:57:22Z
-updated_at: 2026-12-26T03:57:22Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 🤖 **security-engineer**: left over from wf-22cc (#594). Simulation only. Lazy certificates are off by default, so no node is hit unless they are turned on.

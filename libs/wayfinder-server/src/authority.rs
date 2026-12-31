@@ -145,9 +145,15 @@ pub struct CertAuthority {
     log: CaLog,
 }
 
-/// Largest number of certificate-signing requests the authority will hold at
-/// once, counted across every lifecycle state (pending, approved-but-not-yet
-/// collected, and denial tombstones).
+/// Largest number of *pending* certificate-signing requests the authority will
+/// hold at once.
+///
+/// Only `Pending` rows count. An approved-but-uncollected row or a denial
+/// tombstone exists only because an operator decided it, so the store's other
+/// rows grow at the operator's pace, not an anonymous client's. Counting them
+/// let an operator who drained a flood by denying it keep the queue shut for a
+/// further `pending_ttl_secs`, behind a `list_pending` that showed it empty
+/// (wf-rz93).
 ///
 /// `SubmitCsr` is reachable on the management API's *enrollment* tier, which
 /// by design admits a client holding no credential at all. Without a count
@@ -159,8 +165,13 @@ pub struct CertAuthority {
 ///
 /// Sized for the human on the other end rather than for the memory: a queue an
 /// operator is expected to read and decide row by row is unusable long before
-/// 128 entries, and at a few hundred bytes apiece the whole table is tens of
-/// kilobytes even when full.
+/// 128 entries, and at a few hundred bytes apiece that is tens of kilobytes.
+///
+/// This caps what an anonymous client can add, not the store's total: decided
+/// rows sit beside the 128 pending ones until `evict_expired` retires them one
+/// TTL later. The total is therefore 128 plus however many rows the operator
+/// approved or denied in the last `pending_ttl_secs`, each cycle of flood and
+/// drain adding up to 128 more. Only an operator's decisions grow that part.
 pub(crate) const MAX_HELD_CSRS: usize = 128;
 
 /// Largest number of pending invitations the authority will hold at once.
@@ -2488,14 +2499,20 @@ impl MeshAuthority for CertAuthority {
         // which is visible in `list_pending` and recoverable. Only *new*
         // entries are gated; every path above — an existing holder re-polling,
         // or collecting an approved cert — has already returned.
-        if self.log.held().len() >= MAX_HELD_CSRS {
+        let pending = self
+            .log
+            .held()
+            .iter()
+            .filter(|h| matches!(h.status, CsrStatus::Pending))
+            .count();
+        if pending >= MAX_HELD_CSRS {
             // A capacity drop that is security-relevant and reachable by a peer
             // presenting no credential, so the operator whose enrollment queue
             // has just stopped accepting anyone hears about it. The MAC is not
             // a secret (every OGM carries one), and it is what an operator
             // needs to tell a stuck node from a flood.
             tracing::warn!(
-                held = self.log.held().len(),
+                pending,
                 capacity = MAX_HELD_CSRS,
                 node_mac = ?mac,
                 "drop: held-CSR store full; refusing a new enrollment request"
@@ -5128,6 +5145,46 @@ mod tests {
         assert!(matches!(
             ca.submit_csr(&held_mac(0), &ed0, &x0, "").unwrap(),
             CsrOutcome::Issued(_)
+        ));
+    }
+
+    /// wf-rz93: an operator who drains a flooded queue by deciding every row
+    /// must get the queue back at once. The cap bounds what an anonymous
+    /// client can park, which is `Pending` rows; a denial tombstone or an
+    /// uncollected approval exists only because an operator acted, so it
+    /// must not hold a slot for another `pending_ttl_secs` while
+    /// `list_pending` shows the operator an empty queue.
+    #[test]
+    fn deciding_every_held_csr_reopens_a_full_queue() {
+        let mut ca = approval_ca();
+        for n in 0..MAX_HELD_CSRS {
+            let (ed, x) = node_keys(n as u8);
+            assert!(matches!(
+                ca.submit_csr(&node_mac(n as u8), &ed, &x, "").unwrap(),
+                CsrOutcome::Pending
+            ));
+        }
+        // Deny all but one, approve the last (never collected).
+        for n in 0..MAX_HELD_CSRS - 1 {
+            ca.deny_csr(&node_mac(n as u8)).unwrap();
+        }
+        ca.approve_csr(&node_mac((MAX_HELD_CSRS - 1) as u8), None)
+            .unwrap();
+        assert!(ca.list_pending().is_empty(), "the operator sees no queue");
+
+        // A new node is parked rather than told the queue is full.
+        let (ed, x) = node_keys(200);
+        assert!(matches!(
+            ca.submit_csr(&node_mac(200), &ed, &x, "").unwrap(),
+            CsrOutcome::Pending
+        ));
+
+        // The decided rows are still held, so each requester still reads its
+        // own outcome, and a denied key cannot re-open its MAC.
+        let (ed0, x0) = node_keys(0);
+        assert!(matches!(
+            ca.submit_csr(&node_mac(0), &ed0, &x0, "").unwrap(),
+            CsrOutcome::Rejected(_)
         ));
     }
 

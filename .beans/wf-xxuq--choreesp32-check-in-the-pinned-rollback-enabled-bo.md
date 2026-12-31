@@ -5,9 +5,9 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::embedded
+    - agent::firmware
 created_at: 2026-12-16T04:59:18Z
-updated_at: 2026-12-16T04:59:18Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 Design 31 §9 option A, which Ben picked on 2026-12-12. The ESP32's update path (fwslot.rs) stages, arms and confirms through otadata, but the bootloader espflash bundles is built without CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE, so an image that never confirms is booted again on every reset instead of reverted.

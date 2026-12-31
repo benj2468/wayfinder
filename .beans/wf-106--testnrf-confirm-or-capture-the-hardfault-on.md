@@ -5,10 +5,10 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - 'area::embedded'
-    - 'effort::S'
+    - effort::S
+    - agent::firmware
 created_at: 2026-10-18T23:21:58Z
-updated_at: 2026-12-10T00:02:32Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 ## Problem

@@ -6,9 +6,8 @@ type: feature
 priority: normal
 tags:
     - agent::hil
-    - area::embedded
 created_at: 2026-12-16T04:21:15Z
-updated_at: 2026-12-16T07:33:30Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 🤖 **hil-engineer**: filed after Ben's question on #355 ("why not esp32 here?", `nix/firmware.nix:129`).

@@ -5,9 +5,9 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::sim
+    - agent::ml
 created_at: 2026-12-30T01:53:35Z
-updated_at: 2026-12-30T01:53:35Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 🤖 **ml-engineer**: wf-1s7d moved four pages of wayfndr.dev/sim to the median of several runs. Four others still quote one run in places, so a re-run on another OGM schedule may publish a different number. None has been re-measured.

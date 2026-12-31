@@ -5,10 +5,9 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::routing
-    - area::ml
+    - agent::routing
 created_at: 2026-12-22T19:10:00Z
-updated_at: 2026-12-22T19:10:00Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 `wayfinder_ml.insider_locate` finds a relay that withholds data by pooling, over the whole mesh, how much of each flow arrived. It runs on the simulator only, because the router keeps no such count: the ledgers of design 46 are proposed and not built.

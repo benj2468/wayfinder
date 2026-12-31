@@ -5,10 +5,9 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::auth
-    - area::routing
+    - agent::security
 created_at: 2026-12-29T00:28:57Z
-updated_at: 2026-12-29T00:28:57Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 Left open by #596. The delivery check (design 36 §4.4) needs two answers before a neighbour's first proof counts, because the first only starts the count.

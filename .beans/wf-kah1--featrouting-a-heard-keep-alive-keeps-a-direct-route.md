@@ -5,9 +5,9 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-23T16:40:00Z
-updated_at: 2026-12-23T19:30:00Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 🤖 **routing-engineer**: design 62's Part B, **not built**: it failed the test design 62's decision 3 set for it (§4, §6.4). Back in `draft` for Ben.

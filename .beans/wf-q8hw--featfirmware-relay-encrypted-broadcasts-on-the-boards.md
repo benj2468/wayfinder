@@ -5,10 +5,10 @@ status: todo
 type: feature
 priority: high
 tags:
-    - area::embedded
     - effort::M
+    - agent::firmware
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-27T01:30:00Z
+updated_at: 2026-12-31T13:53:56Z
 parent: wf-w1rg
 blocked_by:
     - wf-b7rd
