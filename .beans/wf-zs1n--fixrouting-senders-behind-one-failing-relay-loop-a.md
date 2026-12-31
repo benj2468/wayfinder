@@ -44,3 +44,5 @@ So this is an accepted limit measured at a rate, not a bug against the spec: §5
 **Why the router test misses it.** `nodes_that_share_a_failing_relay_do_not_loop` (`libs/wayfinder-test/src/integration_tests.rs`) runs on the synchronous harness. The routing-engineer will first try to reproduce it there with a finer virtual-clock step (#664).
 
 **Pinned by** `sim/tests/test_shared_relay.py::test_senders_behind_a_lossy_relay_do_not_loop` (`known_bug`): five senders, lossy relay, arrival, seed 2, to 90 s. The seed and window are tied to one OGM schedule, so a router change that moves the timing can make it pass without closing the case.
+
+**Still open after #643.** Seed 2 stopped looping, as the line above warned it might, but the case did not close: five senders, lossy relay, to 150 s, loop 0.3% and 0.1% of packets on seeds 0 and 1, and six senders 0.06-0.58% on seeds 0-5 (0.17-0.42% on `main`). The pin moved to seed 0.
