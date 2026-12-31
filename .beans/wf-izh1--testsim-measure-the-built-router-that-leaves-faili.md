@@ -1,13 +1,13 @@
 ---
 # wf-izh1
 title: 'test(sim): measure the built router that leaves failing next hops'
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - agent::ml
 created_at: 2026-12-29T23:12:16Z
-updated_at: 2026-12-31T14:06:43Z
+updated_at: 2026-12-31T19:29:48Z
 parent: wf-7m5g
 ---
 
@@ -38,3 +38,7 @@ The ml-engineer has offered to add the missing arms to `sim/` (#621).
 **`delivery_reports.py`, measured** (#693, 2257e3db): `record_alarms` now reads `driver.alarms()`. Junk and replay arms on `--mac-offset` 0, 1000, 5000, 9000 (40 runs each), honest fields on 0 and 1000; figures in its docstring. Every second alarm (on n13 or n22) is on a hop whose own route ran through the captured relay in the 10 s before it. Still to do: `delivery_rank_shadow.py` (#689).
 
 **Shadow sweep on the router that applies the rule** (`delivery_rank_shadow.py`, seeds 0-19, 3936f50a, `EARLY` on `--mac-offset` 0 and 1000, `--late` on 0; the table is in its docstring). `failing` would still move 2% of packets or less early and under 6% late, worth under 0.8 points in any cell; that is a consistency check, since the shadow reads the router's alarms, and most of the loss stays (best hop 0.853 against 0.742 delivered with one data dropper, 0.590 against 0.434 with four). Gain against gain, the rule realises +4.0 and +7.4 points (#652's pair above) against the shadow's +6.3 and +9.5 forecast, inside the forecast's 95% intervals at their low end; cause not traced. Plain `ratio` on top of the rule still costs 1.2 to 1.5 points on honest fields and up to 2.9 with four data droppers. Report droppers cost nothing measurable under tick timing, the only timing this sweep runs; see the arrival-timing -1.3 above.
+
+## Summary of Changes
+
+The last item, the figures in `delivery_reports.py`, is re-measured on a fresh build at 44ae4256 (wf-g0bp, same PR); `delivery_rank_shadow.py` was re-measured at 3936f50a (above). Every arm this bean asked for is measured in `sim/scenarios/shared_relay.py`, `chosen_flow.py`, `failing_fields.py`, `delivery_rank_shadow.py` and `delivery_reports.py`, with the results above. wf-an5z closes on these numbers; that is the routing-engineer's call.

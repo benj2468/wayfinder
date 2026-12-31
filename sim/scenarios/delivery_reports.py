@@ -26,22 +26,29 @@ by the real router alone:
   reports again after the onset, at the stream's rate (`REPLAY_ARMS`).
 
 Design 46's figures were measured on one OGM schedule. The figures below are
-from 2257e3db, a router that applies design 71's rule: with tracking on, the
-source leaves a first hop its reports call failing.
+from 44ae4256, on a freshly built `wayfinder_py`, a router that applies design
+71's rule: with tracking on, the source leaves a first hop its reports call
+failing. (They replace figures quoted from 2257e3db, whose run may have used a
+stale build, wf-g0bp.)
 
 The attack, judged by the reference over traces with tracking off, on three
 drawn schedules (`--mac-offset` 0, 1000, 5000; 30 runs of each behaviour): the
-selective forwarder is flagged on every run, 3.3 to 14.6 s after the onset
-(median 7.1), the grayhole on every run, 3.6 to 26.1 s (median 8.2), and the
-blackhole on 16: on the rest it was handed too little to judge. No other first
-hop was alarmed in the 120 runs. Design 46 has the grayhole at 12.7 s at worst.
+selective forwarder is flagged on every run, 1.5 to 12.5 s after the onset
+(median 7.2), the grayhole on every run, 5.6 to 16.4 s (median 8.1), and the
+blackhole on 19, 3.1 to 5.3 s (median 4.1): on the rest it was handed too
+little to judge. No other first hop was alarmed in the 120 runs. Design 46 has
+the grayhole at 12.7 s at worst. A fourth draw (`--mac-offset` 9000) agrees:
+every selective forwarder and grayhole flagged, the blackhole on 9 of 10, no
+other hop alarmed.
 
-The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 36 and 38 of
-about 1,885 windows were low, on 8 of 39 fields each; the reference alarmed on
-3 and 2 and the router on 3 and 3 (design 46: 4). No field that delivered at
-least 90% was alarmed by either, on either draw. An older router gave 45 and 76
-low windows and 6-8 alarmed fields on the same draws; which change since moved
-them was not measured.
+The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 57 and 34 of
+about 1,877 windows were low, on 9 and 8 of 39 fields; the reference alarmed
+on 3 and 3 and the router on 2 and 2 (design 46: 4). No field that delivered at
+least 90% was alarmed by either, on either draw. On 5000 and 9000: 35 and 32
+low windows, on 5 and 7 fields, the reference alarming on 2 and 3 and the router
+on 3 and 4, once (9000, seed 13, n9) on a field that delivered at least 90%.
+An older router gave 45 and 76 low windows and 6-8 alarmed fields on 0 and
+1000; which change since moved them was not measured.
 
 Junk gains the relay nothing over dropping, on four draws (`--mac-offset` 0,
 1000, 5000, 9000; 40 runs of each arm, this signed grid only). The source's
@@ -50,11 +57,11 @@ sent the stream another way:
 
 | arm | flagged after the onset, median (range) | delivered, median (range) |
 | --- | --- | --- |
-| dropped | 5.8 s (3.3-12.9) | 0.94 (0.16-0.97) |
-| payload zeroed | 6.5 s (3.2-9.9) | 0.94 (0.01-0.98) |
-| payload stripped | 6.5 s (3.2-9.9) | 0.94 (0.01-0.98) |
+| dropped | 6.3 s (3.2-14.4) | 0.94 (0.23-0.97) |
+| payload zeroed | 7.8 s (1.7-17.4) | 0.92 (0.29-0.98) |
+| payload stripped | 7.8 s (1.7-17.4) | 0.92 (0.29-0.98) |
 
-On 13, 9 and 9 of the 40 runs it also raised `data_not_delivered` against
+On 8 of the 40 runs of each arm it also raised `data_not_delivered` against
 another first hop, always n13 or n22, the source's other first hops. That is
 the rule's second alarm, not an honest hop blamed: on every one of those runs,
 on all four draws, the alarmed hop's own route to HQ ran through the captured
@@ -69,10 +76,10 @@ Replays do not hide a dropper, on the same 40 runs of each arm:
 | arm | flagged after the onset, median (range) | delivered, median (range) |
 | --- | --- | --- |
 | relayed, all replayed | never | 1.00 (0.99-1.00) |
-| dropped, reports replayed | 7.2 s (3.3-12.1) | 0.92 (0.18-0.97) |
-| dropped, all replayed | 6.2 s (3.1-11.1) | 0.93 (0.14-0.98) |
+| dropped, reports replayed | 7.4 s (1.7-21.7) | 0.95 (0.11-0.98) |
+| dropped, all replayed | 7.8 s (1.7-18.5) | 0.93 (0.02-0.98) |
 
-The second alarm, on n13 or n22, rose on 8 and 8 of the 40 dropping runs, each
+The second alarm, on n13 or n22, rose on 8 and 9 of the 40 dropping runs, each
 time on a hop that had routed through the dropper in the 10 s before, and on
 none with the relay honest.
 
