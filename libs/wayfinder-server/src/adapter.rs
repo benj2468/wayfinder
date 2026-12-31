@@ -4080,6 +4080,31 @@ mod tests {
 
         assert!(status.own_ed_pubkey.is_empty());
         assert!(status.own_x_pubkey.is_empty());
+        assert!(
+            status.own_key_binding_sig.is_empty(),
+            "no identity, so nothing to vouch for (design 75 §4.2)"
+        );
+    }
+
+    /// A client enrolling a node on its behalf has no seed to sign with, so
+    /// the node reports its own key binding (design 75 §4.2) beside the keys
+    /// it speaks for, and the signature verifies for exactly that pair.
+    #[test]
+    fn security_status_reports_a_key_binding_that_verifies() {
+        let mut router = CentralRouter::new(mac(1));
+        let mut identity_seed = Some([3u8; 32]);
+
+        let status = RouterAdapter::new(&mut router, Duration::ZERO)
+            .with_identity(&mut identity_seed)
+            .security_status();
+
+        let ed: [u8; 32] = status.own_ed_pubkey.try_into().unwrap();
+        let x: [u8; 32] = status.own_x_pubkey.try_into().unwrap();
+        let sig: [u8; 64] = status
+            .own_key_binding_sig
+            .try_into()
+            .expect("64 bytes, reported whenever the node has an identity");
+        assert!(wayfinder::wayfinder_auth::verify_key_binding(&ed, &x, &sig));
     }
 
     /// The install half of online enrollment: a certificate arrives for the key
