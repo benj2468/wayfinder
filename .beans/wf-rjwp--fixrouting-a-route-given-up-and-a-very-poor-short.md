@@ -45,20 +45,25 @@ Build it after #643, which rewrites the same functions.
 
 ## Summary of Changes
 
-Design 73 step 1, in `agent/routing/route-given-up-mark`. The `PrevSender`
-record is renamed `RouteVia`. Its header's `version` is now the route status:
-1 unsaid, 2 in good order, `0x80` plus seven bits of the node that gave the
-route up (`libs/batman/src/wire.rs:373`, `route_status`; `stamp_route_via`
-takes the status). A relay writes it by §3.2's rules (`status_to_send`,
-`libs/batman/src/engine.rs:526`). A receiver ranks by it where a path is
-refused (`given_up`, `may_follow`, :509 and :519) and compares offers with the
-status it sent after a re-flood (`select_path`, `advertised_status` at :3056).
-Every node runs it: `CentralRouter` calls `handle_rx` at
-`libs/wayfinder/src/lib.rs:2371`, and `refresh_reflood` and `note_reflooded`
-at :1092 and :1097 as a held re-flood leaves.
+Design 73 step 1, PR #704. The `PrevSender` record is renamed `RouteVia`. Its
+header's `version` is now the route status: 1 unsaid, 2 in good order, `0x80`
+plus seven bits of the node that gave the route up (`route_status` and
+`stamp_route_via`, `libs/batman/src/wire.rs:373` and :477). A relay writes it
+by §3.2's rules (`status_to_send`, `libs/batman/src/engine.rs:531`, called at
+:2835 for a re-flood and :3013 as a held one leaves). A receiver ranks by it
+where a path to the destination is refused or marked (`rank`, :469;
+`given_up`, :514; `may_follow`, :524), and compares offers with the status it
+sent after a re-flood (`select_path`; `advertised_status`, :3061). Every node
+runs it: `CentralRouter` calls `handle_rx` at `libs/wayfinder/src/lib.rs:2371`, and `refresh_reflood` and `note_reflooded` at
+:1092 and :1097 as a held re-flood leaves.
 
-Proven by `libs/batman/src/route_status_tests.rs`: the 16-hop status-2 path
-beats a refused next hop, and §10's five loops do not close. Left for others:
-the red-team check (wf-j9br, ml), and the dissector and proto comment (wf-v17i).
-The forged case needs step 2 (wf-3vay). The case where both radios hear relays
-stays open in wf-121.
+What it does, on this branch, in `sim/scenarios/red_team.py`:
+`attack_wormhole_beside_a_medium_path` (16 hops, last link 140) is `HELD`:
+94% to 97% delivered over seeds 0 to 9, mean 95.7%, the tunnel holding the
+route 3% to 5% of the time (0.5% delivered before). The forger now writes the
+mark, and the forged case stays `GAP` at 40% to 45% (seeds 0 to 3) until step 2,
+wf-3vay. The case where both radios hear relays delivers 64% to 82% (seeds 0 to
+2) and stays open in wf-121. Loop counts as built are in design 73 §10.1; case 3
+(short, old relays, loss) closes more rings of one number than `main`, 160
+against 144 in 100,000, which is wf-tjx8. The dissector and proto comment are
+wf-v17i.

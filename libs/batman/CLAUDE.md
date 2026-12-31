@@ -119,7 +119,7 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    (`docs/design/73-mark-a-route-given-up.md`): 2 in good order, `0x80` plus
    seven bits of the node that gave it up, 1 unsaid (an older relay), for which
    the guess stays (TQ 0 after too few hops to explain it). The status decides
-   only where a path to that destination is refused; elsewhere every short
+   only where a path to that destination is refused or marked; elsewhere every short
    path at TQ 0 is read by the guess, or design 66's grid loops. A marked
    route given up by a node with lower bits ranks between good order and the
    refused neighbour; after a re-flood a node compares offers with the status
