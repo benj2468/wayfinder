@@ -211,6 +211,20 @@ fn a_refused_next_hop_yields_only_to_a_lower_mark() {
     }
 }
 
+/// The same before this node has passed the number on, where no bound holds
+/// it and only the rank decides. Copies at TTL 1 are never re-flooded.
+#[test]
+fn before_a_reflood_a_refused_next_hop_yields_only_to_a_lower_mark() {
+    for (by, moves) in [(0x30, true), (0x50, false), (0x70, false)] {
+        let mut e = node(0x50, NOW);
+        assert_eq!(hear(&mut e, NOW, 2, &offer(10, 200, 1, IN_ORDER)), None);
+        e.note_refused(NOW, mac(2), true);
+        assert_eq!(hear(&mut e, NOW, 3, &offer(10, 0, 1, mark(by))), None);
+        let want = if moves { mac(3) } else { mac(2) };
+        assert_eq!(e.next_hop(NOW, mac(DEST)), Some(want), "mark {by:#x}");
+    }
+}
+
 /// Of three nodes that refuse one relay and hear each other's marks, only the
 /// lowest keeps the relay; the others follow it, and no ring closes.
 #[test]
@@ -314,15 +328,16 @@ fn loop_3_an_old_relay_hides_a_mark_from_the_node_that_sent_it() {
 #[test]
 fn loop_4_a_path_that_brought_an_older_number_says_nothing() {
     let mut a = node(100, NOW);
-    hear(&mut a, NOW, 2, &offer(10, 0, 30, IN_ORDER));
+    hear(&mut a, NOW, 2, &offer(10, 0, 21, IN_ORDER));
     a.note_refused(NOW, mac(2), true);
-    let from_a = hear(&mut a, LATER, 2, &offer(11, 0, 30, IN_ORDER)).unwrap();
+    let from_a = hear(&mut a, LATER, 2, &offer(11, 0, 21, IN_ORDER)).unwrap();
     assert_eq!(status_of(&from_a), mark(100));
 
+    // Paths past 25 hops, so that TTL and not the guess orders them.
     let mut relay = node(30, NOW);
-    hear(&mut relay, NOW, 100, &offer(10, 0, 29, IN_ORDER));
+    hear(&mut relay, NOW, 100, &offer(10, 0, 20, IN_ORDER));
     // 100's mark is lost; 11 comes by a poorer way, while 100 is still in use.
-    let from_relay = hear(&mut relay, LATER, 5, &offer(11, 0, 20, IN_ORDER)).unwrap();
+    let from_relay = hear(&mut relay, LATER, 5, &offer(11, 0, 15, IN_ORDER)).unwrap();
     assert_eq!(relay.next_hop(LATER, mac(DEST)), Some(mac(100)));
     assert_eq!(status_of(&from_relay), UNSAID);
 
