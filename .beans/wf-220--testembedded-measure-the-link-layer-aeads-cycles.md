@@ -3,8 +3,11 @@
 title: 'test(embedded): measure the link-layer aead''s cycles per byte on a cortex-m4 board (design 27 §10)'
 status: todo
 type: task
+priority: normal
+tags:
+    - agent::firmware
 created_at: 2026-12-04T04:22:52Z
-updated_at: 2026-12-04T04:22:52Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 🤖 **security-engineer**:

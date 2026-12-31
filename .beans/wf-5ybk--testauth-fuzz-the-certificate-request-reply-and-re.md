@@ -5,9 +5,9 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::auth
+    - agent::security
 created_at: 2026-12-30T04:50:06Z
-updated_at: 2026-12-30T04:50:06Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 Found while adding the `fit_relayed_ogm` target (wf-fz0g). These take bytes from the air and have unit tests but no fuzz target:

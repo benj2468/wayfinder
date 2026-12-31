@@ -4,10 +4,8 @@ title: 'feat(mgmt): show drops by traffic class, and set a link''s lowest class 
 status: todo
 type: feature
 priority: normal
-tags:
-    - area::mgmt
 created_at: 2026-12-27T20:08:19Z
-updated_at: 2026-12-27T21:00:00Z
+updated_at: 2026-12-31T13:53:58Z
 parent: wf-wa92
 ---
 

@@ -5,11 +5,11 @@ status: in-progress
 type: bug
 priority: high
 tags:
-    - area::auth
     - effort::M
     - type::security
+    - agent::security
 created_at: 2026-10-18T23:21:57Z
-updated_at: 2026-12-24T16:03:45Z
+updated_at: 2026-12-31T13:53:56Z
 blocked_by:
     - wf-185
 ---

@@ -3,8 +3,11 @@
 title: 'perf(routing): a next-hop challenge is sent on links its target is not on, costing a lora hub up to 18% of airtime'
 status: todo
 type: task
+priority: normal
+tags:
+    - agent::routing
 created_at: 2026-12-14T15:42:27Z
-updated_at: 2026-12-14T15:42:27Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 🤖 **routing-engineer**: found while measuring wf-340 (details and the full table are in https://github.com/benj2468/wayfinder/issues/340#issuecomment-7704615770).

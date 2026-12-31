@@ -5,11 +5,10 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::ci
-    - area::infra
     - effort::M
+    - agent::infra
 created_at: 2026-12-29T01:04:13Z
-updated_at: 2026-12-29T01:04:13Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 `build-static`, `test-rust` and `build` never skip, though they compile most of the workspace. The jobs that use `scripts/ci-cached.sh` skip about half the time (50% for the boards, 51% for `build-web`).

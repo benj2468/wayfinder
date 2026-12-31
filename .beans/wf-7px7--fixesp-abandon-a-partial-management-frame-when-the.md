@@ -5,10 +5,10 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - area::embedded
     - effort::S
+    - agent::firmware
 created_at: 2026-12-16T05:50:11Z
-updated_at: 2026-12-16T05:50:11Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 `libs/wayfinder-esp`'s `serve_forever` resets the framing only when `serve` returns an error, and on the ESP boards' streams that never happens because a host went away:

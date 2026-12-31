@@ -5,9 +5,9 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-24T22:25:54Z
-updated_at: 2026-12-24T22:25:54Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 🤖 **routing-engineer**: from design 63 §4 and decision 4.

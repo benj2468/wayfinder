@@ -5,9 +5,9 @@ status: todo
 type: bug
 priority: low
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-27T19:30:00Z
-updated_at: 2026-12-27T19:30:00Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 Left over from wf-wkph, after the loop fix of design 62 §3.3. Simulation only.

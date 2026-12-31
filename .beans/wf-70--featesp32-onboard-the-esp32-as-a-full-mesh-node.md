@@ -7,9 +7,8 @@ priority: normal
 tags:
     - effort::L
     - agent::firmware
-    - area::embedded
 created_at: 2026-09-28T04:44:42Z
-updated_at: 2026-12-28T03:35:56Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 > Imported from GitLab wf-68, opened 2026-09-13.

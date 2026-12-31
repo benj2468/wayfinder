@@ -5,13 +5,12 @@ status: draft
 type: task
 priority: normal
 tags:
-    - area::embedded
-    - area::routing
     - effort::L
     - needs-design
     - type::refactor
+    - agent::routing
 created_at: 2026-09-28T04:44:49Z
-updated_at: 2026-12-16T04:20:10Z
+updated_at: 2026-12-31T13:54:00Z
 parent: wf-75
 ---
 

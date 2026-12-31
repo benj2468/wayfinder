@@ -5,9 +5,9 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - area::www
+    - agent::marketing
 created_at: 2026-12-21T00:57:17Z
-updated_at: 2026-12-25T19:11:26Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 Found by the M.4 Lighthouse pass (2026-12-21) against https://wayfndr.dev/.

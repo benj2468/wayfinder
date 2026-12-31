@@ -70,9 +70,9 @@ in its log and stop. The measurement is already recorded in CI.
 ### A footprint bean
 
 File it with `beans create "<type>(<area>): <summary>" -t <bug|task> --tag
-type::footprint --tag area::<area>`. Never add an `agent::*` tag
-(`rules.md`): which role takes it is Ben's call. Name the owner you suggest
-in the body. Its body states, in this order:
+type::footprint`. Never add an `agent::*` tag (`rules.md`): which role
+takes it is Ben's call, and until he tags it the bean is on no one's queue.
+Name the owner you suggest in the body. Its body states, in this order:
 
 - **What:** the cost, the board(s) and the profile, in bytes, cycles,
   wake-ups or airtime, never "large" or "slow".

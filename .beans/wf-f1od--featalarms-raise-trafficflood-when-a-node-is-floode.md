@@ -5,9 +5,9 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-23T21:30:00Z
-updated_at: 2026-12-23T21:30:00Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 `AlarmKind::TrafficFlood` is defined and displayed, but nothing raises it. PR 525 first did, and its review took it out for two reasons. That version is in the PR's history, commit 1cfe931e (`most_control_frames` in `libs/wayfinder/src/load.rs`).

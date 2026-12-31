@@ -69,8 +69,8 @@ for Ben's own approval.
   Creating it is Ben's: put that at the top of the PR.
 
 **crew itself** is another repository, `benj2468/crew`, with its own team. You
-cannot push there. File a bean here tagged `area::infra` that says what crew
-must do and how to tell that it does. Ben carries it across.
+cannot push there. File a bean here, titled `…(crew): …`, that says what
+crew must do and how to tell that it does. Ben carries it across.
 
 ## Infrastructure rules
 

@@ -5,11 +5,10 @@ status: in-progress
 type: feature
 priority: low
 tags:
-    - area::ml
     - effort::L
     - agent::ml
 created_at: 2026-09-28T04:39:34Z
-updated_at: 2026-12-28T03:35:56Z
+updated_at: 2026-12-31T13:53:56Z
 ---
 
 > Imported from GitLab wf-8, opened 2026-08-06.

@@ -5,11 +5,10 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - area::driver
-    - area::embedded
+    - agent::firmware
     - effort::M
 created_at: 2026-12-29T14:53:13Z
-updated_at: 2026-12-29T14:53:13Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 The ESP32-C6 firmware has no mesh medium. Give it a LinkT over its built-in 802.15.4 radio.

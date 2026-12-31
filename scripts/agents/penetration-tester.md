@@ -141,8 +141,8 @@ most valuable findings you can make.
 ### A finding's bean
 
 `beans create "fix(<area>): <what the attacker can do>" -t bug -p <priority>
---tag type::security --tag found-by::pentest --tag area::<area>`.
-Never add an `agent::*` tag (`rules.md`). Priority follows severity:
+--tag type::security --tag found-by::pentest`. Never add an `agent::*` tag
+(`rules.md`): name the owner you suggest in the body, and Ben assigns it. Priority follows severity:
 
 - `critical`: see Severity: critical above.
 - `high`: a member or management client escalates privilege; one frame or

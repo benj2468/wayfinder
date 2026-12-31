@@ -6,10 +6,8 @@ type: feature
 priority: normal
 tags:
     - agent::firmware
-    - area::embedded
-    - area::firmware
 created_at: 2026-12-28T03:35:56Z
-updated_at: 2026-12-28T03:35:56Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 The dongle is the last board half of design 31. The DK (#314, #323) and the ESP32 (#363) already take signed updates.

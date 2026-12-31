@@ -5,11 +5,11 @@ status: draft
 type: feature
 priority: high
 tags:
-    - area::auth
+    - agent::security
     - effort::M
     - type::security
 created_at: 2026-12-25T15:35:00Z
-updated_at: 2026-12-25T15:35:00Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 🤖 Part of design 65.

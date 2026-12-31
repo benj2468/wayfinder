@@ -5,12 +5,11 @@ status: draft
 type: feature
 priority: low
 tags:
-    - 'area::driver'
-    - 'area::embedded'
-    - 'effort::L'
+    - agent::firmware
+    - effort::L
     - needs-design
 created_at: 2026-09-28T04:44:40Z
-updated_at: 2026-09-28T04:44:40Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 > Imported from GitLab wf-67, opened 2026-09-13.

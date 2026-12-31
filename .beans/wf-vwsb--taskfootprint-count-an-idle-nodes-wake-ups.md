@@ -7,9 +7,8 @@ priority: normal
 tags:
     - agent::footprint
     - type::footprint
-    - area::embedded
 created_at: 2026-12-28T03:35:56Z
-updated_at: 2026-12-28T03:35:56Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 For each board's default config, list every timer the node arms with no traffic (Trickle, keep-alives, table ageing, polling loops), and the wake-ups per minute they add up to. The question is what keeps the core out of sleep, and which of it is necessary.

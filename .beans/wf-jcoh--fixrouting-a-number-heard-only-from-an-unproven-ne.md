@@ -5,9 +5,9 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-29T00:28:43Z
-updated_at: 2026-12-29T00:28:43Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 Found by the routing-engineer in the review of #596 (2026-12-28). `main` has it too.

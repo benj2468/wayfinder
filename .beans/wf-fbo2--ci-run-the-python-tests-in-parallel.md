@@ -5,11 +5,10 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::ci
-    - area::infra
     - effort::M
+    - agent::infra
 created_at: 2026-12-29T01:04:13Z
-updated_at: 2026-12-29T01:04:13Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 `test-python` takes the most time in CI and decides how long a PR waits. It used 2,116 of 7,863 PR job-minutes (27%), and it finished last in 139 of 187 passing PR runs. The median PR waited 13.1 minutes; without this job it would have been 6.7.

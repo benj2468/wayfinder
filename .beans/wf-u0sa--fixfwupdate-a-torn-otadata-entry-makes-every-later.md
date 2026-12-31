@@ -5,9 +5,9 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - area::embedded
+    - agent::firmware
 created_at: 2026-12-23T21:10:17Z
-updated_at: 2026-12-23T21:10:17Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 Found by the 2026-12-23 repo audit, by reading the code at 166b7d30. **Reproduced** by `an_update_after_a_torn_otadata_entry_is_booted` in `libs/wayfinder-fwupdate/src/esp_ota_tests.rs`.

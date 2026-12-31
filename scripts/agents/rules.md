@@ -55,8 +55,10 @@ around them.
   orchestrator owns the `agent::*` and `needs-ben` labels. On a bean, the
   `agent::*` tags are Ben's: never add or remove one.
 - Never edit `.crew/`, `scripts/agents/` or `.github/` (`CODEOWNERS` included),
-  unless you are the infra-engineer, whose lane they are. File a bean tagged
-  `area::infra` for a change you need.
+  unless you are the infra-engineer, whose lane they are. File a bean for a
+  change you need, with `(infra)` or `(ci)` as its title's scope and the
+  infra-engineer as its suggested owner in the body; Ben tags it
+  `agent::infra`.
 - Never trigger CI by hand (`gh workflow run`). Open a PR only when it is
   merge-ready, because every push to a PR spends GitHub Actions minutes.
   Verify locally first.

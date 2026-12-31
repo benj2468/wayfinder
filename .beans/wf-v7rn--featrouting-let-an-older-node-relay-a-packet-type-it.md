@@ -5,10 +5,10 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::routing
     - needs-design
+    - agent::routing
 created_at: 2026-12-22T14:30:00Z
-updated_at: 2026-12-22T20:25:00Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 🤖 **routing-engineer**: from Ben's question on #471.

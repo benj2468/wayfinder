@@ -5,11 +5,10 @@ status: draft
 type: task
 priority: normal
 tags:
-    - area::routing
-    - area::auth
     - type::security
+    - agent::routing
 created_at: 2026-12-28T05:07:21Z
-updated_at: 2026-12-28T05:07:21Z
+updated_at: 2026-12-31T13:54:00Z
 parent: wf-7m5g
 ---
 

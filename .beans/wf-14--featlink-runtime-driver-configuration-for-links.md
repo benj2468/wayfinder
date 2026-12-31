@@ -5,12 +5,10 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - 'area::driver'
-    - 'area::ui'
-    - 'effort::M'
+    - effort::M
     - needs-design
 created_at: 2026-09-28T04:39:50Z
-updated_at: 2026-10-18T23:21:11Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 > Imported from GitLab wf-12, opened 2026-08-27.

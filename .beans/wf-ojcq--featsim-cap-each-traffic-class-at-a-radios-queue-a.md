@@ -5,9 +5,9 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - area::sim
+    - agent::ml
 created_at: 2026-12-27T20:08:19Z
-updated_at: 2026-12-27T21:30:00Z
+updated_at: 2026-12-31T13:53:58Z
 parent: wf-wa92
 ---
 

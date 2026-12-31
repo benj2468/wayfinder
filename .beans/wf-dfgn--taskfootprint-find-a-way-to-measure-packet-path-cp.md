@@ -7,9 +7,8 @@ priority: low
 tags:
     - agent::footprint
     - type::footprint
-    - area::embedded
 created_at: 2026-12-28T03:35:56Z
-updated_at: 2026-12-28T03:35:56Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 What `wayfinder-bench` can and cannot say about a Cortex-M:

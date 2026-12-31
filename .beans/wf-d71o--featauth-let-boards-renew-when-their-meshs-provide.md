@@ -5,10 +5,10 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::auth
     - effort::M
+    - agent::security
 created_at: 2026-12-25T19:12:41Z
-updated_at: 2026-12-25T19:12:41Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 🤖 Split from `wf-s1pr`; part of design 65.
