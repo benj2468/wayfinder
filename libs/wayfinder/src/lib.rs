@@ -8433,6 +8433,52 @@ mod link_features_tests {
         assert!(!r.link_may_tx(1, unicast, c(Normal, true)));
     }
 
+    /// A frame held below a link's lowest class is counted for that link and
+    /// class (design 72 §3.6). One the features stop, or one that always
+    /// passes, is not.
+    #[test]
+    fn a_frame_below_the_lowest_class_is_counted_per_link_and_class() {
+        use crate::class::Classified;
+        use crate::class::TrafficClass::*;
+        use crate::load::ClassDrops;
+        let c = |class, always_passes| Classified {
+            class,
+            always_passes,
+        };
+        let mut r = CentralRouter::new(mac(1));
+        let urgent = LinkFeatures {
+            tx_priority_min: Some(Urgent),
+            ..Default::default()
+        };
+        r.set_link_features(0, urgent);
+        r.set_link_features(
+            1,
+            LinkFeatures {
+                tx_data: false,
+                ..urgent
+            },
+        );
+        let unicast = Some(BatmanPacketType::Unicast);
+        assert!(!r.gate_tx(0, unicast, c(Normal, false)));
+        assert!(!r.gate_tx(0, unicast, c(Normal, false)));
+        assert!(!r.gate_tx(0, unicast, c(Bulk, false)));
+        assert!(r.gate_tx(0, unicast, c(Urgent, false)));
+        assert!(r.gate_tx(0, Some(BatmanPacketType::Bcast), c(Normal, true)));
+        assert!(!r.gate_tx(1, unicast, c(Normal, false)), "tx_data off");
+        assert!(!r.gate_tx(MAX_INTERFACES, unicast, c(Bulk, false)));
+
+        assert_eq!(
+            r.interface_class_drops(0),
+            Some(ClassDrops { bulk: 1, normal: 2 })
+        );
+        assert_eq!(
+            r.interface_class_drops(1),
+            Some(ClassDrops::default()),
+            "stopped by tx_data, not by its class"
+        );
+        assert_eq!(r.interface_class_drops(r.num_interfaces()), None);
+    }
+
     /// Unset, the lowest class is `normal` on a slow link and `bulk` elsewhere
     /// (design 72 §3.2); a set one wins on any link.
     #[test]
