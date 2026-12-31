@@ -6,10 +6,12 @@
 # `main` only (a `main` failure is fixed forward). The long jobs skip
 # themselves when their exact inputs already passed (`scripts/ci-cached.sh`).
 #
-# **A change to the backlog alone builds nothing.** When every file a run
-# changes is under `.beans/` (the `changes` job), only the checks that can
-# see a bean run: `lint-beans`, `secret-scan` and `lint-pr-title`. Every other
-# job is skipped, which `ci-ok` counts as a pass.
+# **A change to the backlog or the docs alone builds nothing.** When every
+# file a run changes is under `.beans/` or is Markdown outside `www/` (the
+# `changes` job), only the checks that can see one run: `lint-beans`,
+# `secret-scan` and `lint-pr-title`. No build, test or formatter reads a
+# Markdown file outside `www/`. Every other job is skipped, which `ci-ok`
+# counts as a pass.
 #
 # **Everything builds debug except what ships or what measures a shipped
 # image.** A release build is minutes per job that shares nothing with the
@@ -89,12 +91,13 @@ env:
   # Which store it uses is `.github/actions/sccache`'s choice, per job.
   RUSTC_WRAPPER: sccache
 jobs:
-  # Whether this run changes anything but the backlog: `code=false` when every
-  # changed file is under `.beans/` (or is `.beans.yml`). The rust-ci `image`
+  # Whether this run changes anything but the backlog and the docs:
+  # `code=false` when every changed file is under `.beans/`, is `.beans.yml`,
+  # or is a `.md` outside `www/`. The rust-ci `image`
   # and every job without a container need `changes` and skip on `code=false`;
   # a job that needs `image` is skipped with it. Not a workflow-level
   # `paths-ignore`, which would start no run at all, so `ci-ok`, the required
-  # check, would never report and a backlog-only PR could never merge.
+  # check, would never report and a docs-only PR could never merge.
   #
   # A PR's run checks out the PR merged onto `main`'s tip, so `HEAD^1` is that
   # tip and the diff is exactly what merging would change. A push to `main`
@@ -128,15 +131,18 @@ jobs:
           fi
           changed=$(git diff --name-only "$base" HEAD)
           printf 'changed since %s:\n%s\n' "$base" "$changed"
-          # Not `printf | grep -q` in the `if`: grep exits at its first match,
-          # which can kill printf with SIGPIPE, and under `pipefail` that reads
-          # as "only the backlog". Here grep's real error (status 2) fails the
-          # step, and so `ci-ok`. An empty diff counts as code.
-          code=$(grep -vE '^(\.beans/|\.beans\.yml$)' <<< "$changed" || [ $? -eq 1 ])
+          # The paths that are neither the backlog nor Markdown. A Markdown
+          # file under `www/` is code: the site renders it, and test-python
+          # checks that it renders. Not `printf | grep -q` in the `if`: grep
+          # exits at its first match, which can kill printf with SIGPIPE, and
+          # under `pipefail` that reads as "only prose". awk reads all of its
+          # input, and its real error fails the step, and so `ci-ok`. An empty
+          # diff counts as code.
+          code=$(awk '!(/^\.beans\// || $0 == ".beans.yml" || (/\.md$/ && !/^www\//))' <<< "$changed")
           if [ -z "$changed" ] || [ -n "$code" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
-            echo "only the backlog changed; skipping the builds and tests"
+            echo "only the backlog or markdown changed; skipping the builds and tests"
             echo "code=false" >> "$GITHUB_OUTPUT"
           fi
   # The tag every container job resolves the rust-ci image by: a hash of
@@ -154,8 +160,9 @@ jobs:
   # only as a `--cache-from` source, never resolved by a job, so branches
   # racing to update it only race for each other's cache hit rate.
   #
-  # The one thing that does skip it is a backlog-only run (`changes`), and
-  # then every job that would pull the image is skipped along with it.
+  # The one thing that does skip it is a backlog- or docs-only run
+  # (`changes`), and then every job that would pull the image is skipped along
+  # with it.
   image:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -930,9 +937,9 @@ jobs:
           retention-days: 30
   # The one check to mark required in branch protection: it fails if any job
   # it depends on failed or was cancelled, and passes over skipped ones:
-  # `lint-pr-title` off a PR, and every build and test on a backlog-only run
-  # (`changes`). So on such a run on `main` it says only that the backlog
-  # checks passed; a red run of the code before it stays red.
+  # `lint-pr-title` off a PR, and every build and test on a backlog- or
+  # docs-only run (`changes`). So on such a run on `main` it says only that the
+  # backlog checks passed; a red run of the code before it stays red.
   #
   # A job is skipped too when one it needs fails, so whatever a job here needs
   # is listed here as well (`scripts/tests/test_ci_workflow.py`).
