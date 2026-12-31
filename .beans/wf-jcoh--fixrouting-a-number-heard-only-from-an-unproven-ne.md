@@ -1,13 +1,13 @@
 ---
 # wf-jcoh
 title: 'fix(routing): a number heard only from an unproven neighbour renews old offers'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - agent::routing
 created_at: 2026-12-29T00:28:43Z
-updated_at: 2026-12-31T13:53:57Z
+updated_at: 2026-12-31T18:58:22Z
 ---
 
 Found by the routing-engineer in the review of #596 (2026-12-28). `main` has it too.
@@ -37,3 +37,14 @@ Without the one-way link neither loops. A link with `tx_data` off should do the 
 - A number heard one way no longer frees a refused next hop from its rule in `select_path`.
 
 **Left:** `path_late` still counts the numbers of a neighbour that gets no data.
+
+## Summary of Changes
+
+Fixed on `main` by two PRs, each of which said `Part of wf-jcoh`, so the bean was left open:
+
+- **#643**, the re-flood half and two of the three "Also cover" items. A number is passed on only when a neighbour this node can send data to brings it: `carries_data` gates the first copy at `libs/batman/src/engine.rs:2405` (`handle_rx`, OGM arm). A withheld number counts once, whoever brought it (`BatmanEngine::withhold`, `engine.rs:2820`). A number heard one way no longer frees a refused next hop in `select_path` (`engine.rs:287`). Pinned by `a_number_is_reflooded_once_a_usable_neighbour_brings_it`, `repeated_copies_of_a_number_count_once`, `a_number_heard_one_way_does_not_free_a_refused_next_hop` (`engine.rs`) and the multi-node `numbers_from_a_node_that_cannot_hear_us_do_not_renew_a_loop` (`libs/wayfinder-test/src/integration_tests.rs:5770`).
+- **#672**, the "Left" item. `path_late` no longer counts the numbers of a neighbour this node sends no data to against a path that is still heard (`engine.rs:576`). Pinned by `a_neighbour_that_gets_no_data_makes_only_a_silent_one_late` (`engine.rs:7379`). A neighbour that is unproven or not shown to hear us never reaches `path_late`'s `others`, because `select_path` and `displace_weakest` pass only `selectable` paths.
+
+Both run on every target: `CentralRouter` calls the engine's `handle_rx` at `libs/wayfinder/src/lib.rs:2371` and `next_hop` (which is `select_path`) at `lib.rs:3855`, and `CentralRouter` is the router every board and host runs. All eight tests named above pass on `origin/main` at 44ae4256.
+
+Not re-run: the 20-seed loop simulation of the table. #643 measured it (no loop in any run).
