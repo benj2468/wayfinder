@@ -274,4 +274,6 @@ def test_on_the_field_grid_replays_neither_hide_a_dropper_nor_blame_anyone():
     assert not relayed.other_alarms
     for r in results.values():
         assert r.flagged_after_s is not None and 0.0 < r.flagged_after_s < 20.0
-        assert not r.other_alarms
+        # A second alarm is design 71's rule moving to a hop that also routes
+        # through the dropper; one that did not is an honest hop blamed.
+        assert not r.unexplained
