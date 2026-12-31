@@ -1248,6 +1248,8 @@ impl<
     /// when its origin is this node, and relayed otherwise. Any certificate
     /// request or reply is read as relayed, since its header names no sender:
     /// that lowers only its class, never whether it is sent.
+    // Out of line: inlined into each board's driver poll it cost the WL55 196 B.
+    #[inline(never)]
     pub fn classify(&self, packet: &[u8]) -> crate::class::Classified {
         let relayed = BatmanBroadcastPacket::ref_from_prefix(packet).map_or(true, |(h, _)| {
             h.packet_type != BatmanPacketType::Bcast.as_u8() || h.orig != self.batman.self_ident
