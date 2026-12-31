@@ -189,6 +189,19 @@ fn a_poor_path_in_good_order_beats_a_refused_next_hop() {
     assert_eq!(e.next_hop(LATER, mac(DEST)), Some(mac(3)));
 }
 
+/// A node that refuses nothing still reads the status once a path to that
+/// destination is marked: a short route a higher node gave up does not beat a
+/// long one in good order. `red_team.py`'s `attack_wormhole_beside_a_medium_path`,
+/// seed 0: `r15` heard `field`'s mark, refused nobody, read `r14`'s 16-hop path
+/// by the guess, and so followed `field` back into the tunnel for half the run.
+#[test]
+fn a_mark_elsewhere_makes_a_node_that_refuses_nothing_read_the_status() {
+    let mut e = node(5, NOW);
+    hear(&mut e, NOW, 40, &offer(11, 0, EMIT_TTL - 2, mark(40)));
+    hear(&mut e, NOW, 3, &offer(11, 0, EMIT_TTL - 16, IN_ORDER));
+    assert_eq!(e.next_hop(NOW, mac(DEST)), Some(mac(3)));
+}
+
 /// The same path that says nothing is still read by the guess, as an older
 /// relay's is today.
 #[test]
