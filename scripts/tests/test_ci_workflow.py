@@ -227,3 +227,24 @@ def test_a_change_to_only_prose_builds_nothing(changed):
 )
 def test_a_change_to_anything_else_builds_everything(changed):
     assert changes_code(*changed) != ""
+
+
+def test_renaming_code_to_markdown_builds_everything(tmp_path):
+    """Git's rename detection prints only a rename's new name, so without
+    `--no-renames` a source file renamed to `*.md` would hide the deletion."""
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (tmp_path / "lib.rs").write_text("fn main() {}\n" * 20)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "a"], check=True)
+    subprocess.run([*git, "mv", "lib.rs", "lib.md"], check=True)
+    subprocess.run([*git, "commit", "-qm", "b"], check=True)
+    line = re.search(r"^\s*(changed=\$\(git diff .*)$", WORKFLOW, re.MULTILINE)[1]
+    changed = subprocess.run(
+        ["bash", "-c", f'base=HEAD^1\n{line}\nprintf %s "$changed"'],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert changes_code(*changed.splitlines()) != ""
