@@ -141,12 +141,6 @@ class AttackRun:
         return statistics.fmean(values) if values else 0.0
 
 
-class Unjudged(RuntimeError):
-    """The captured radio was handed none of the stream after the onset, so a
-    behaviour that withholds data had nothing to withhold. That says nothing
-    about the behaviour: the run is left out, and its seed printed (wf-6pp7)."""
-
-
 def _require(value: float | None) -> float:
     if value is None:
         raise RuntimeError("no packets were sent in the window being measured")
@@ -194,6 +188,8 @@ def run_attack(
     tap = sim.wiretap("-".join(sim.node_names))
     rec = sim.run(until_s=END_S, sample_interval_ms=SAMPLE_MS)
     drops = sim.insider_drops(captured)
+    if insider is not None and drops == 0:
+        raise RuntimeError(f"seed {seed}: {behaviour} withheld nothing")
     relay = sim.mac(captured)
     carried = frozenset(
         seq
@@ -201,10 +197,6 @@ def run_attack(
         if frame.dst == relay
         and (seq := _stream_seq(frame.raw, flow.flow_id)) is not None
     )
-    if insider is not None and drops == 0:
-        if carried.isdisjoint(s for s, t in flow.sent if t >= ATTACK_AT_S):
-            raise Unjudged(f"seed {seed}: {captured} was handed none of the stream")
-        raise RuntimeError(f"seed {seed}: {behaviour} withheld nothing")
     run = AttackRun(
         behaviour=behaviour,
         seed=seed,
@@ -230,16 +222,10 @@ Sweep = Mapping[str, Sequence[AttackRun]]
 def run_sweep(seeds: Sequence[int] = SWEEP_SEEDS, *, mac_offset: int = 0) -> Sweep:
     """Every behaviour over every seed, each seed on an OGM schedule of its own
     (`mac_seed = seed + mac_offset`)."""
-    sweep: dict[str, tuple[AttackRun, ...]] = {}
-    for name in BEHAVIOURS:
-        runs = []
-        for s in seeds:
-            try:
-                runs.append(run_attack(name, s, mac_seed=s + mac_offset))
-            except Unjudged as e:
-                print(f"  {name}: unjudged, {e}")
-        sweep[name] = tuple(runs)
-    return sweep
+    return {
+        name: tuple(run_attack(name, s, mac_seed=s + mac_offset) for s in seeds)
+        for name in BEHAVIOURS
+    }
 
 
 def _median(runs: Sequence[AttackRun], field: str) -> float:

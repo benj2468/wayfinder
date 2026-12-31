@@ -29,17 +29,13 @@ Design 46's figures were measured on one OGM schedule. The figures below are
 from 2257e3db, a router that applies design 71's rule: with tracking on, the
 source leaves a first hop its reports call failing.
 
-The attack, judged by the reference over traces with tracking off, on four
-drawn schedules (`--mac-offset` 0, 1000, 5000, 9000; 40 runs of each behaviour,
-remeasured on c4ca1303, where the first three draws give 2257e3db's figures):
-the selective forwarder is flagged on every judged run, 3.3 to 14.6 s after the
-onset (median 7.1), the grayhole on every judged run, 3.6 to 26.1 s (median
-8.0), and the blackhole on 24: on the rest it was handed too little to judge.
-No other first hop was alarmed in the 158 judged runs. Design 46 has the
-grayhole at 12.7 s at worst. On `--mac-offset 9000` seed 8 leaves the two
-droppers unjudged (`Unjudged`, wf-6pp7): the route at `PICK_AT_S` is a 2 s blip
-through n22, the stream goes by n12 before and after it, and n22 is handed none
-of it once captured.
+The attack, judged by the reference over traces with tracking off, on three
+drawn schedules (`--mac-offset` 0, 1000, 5000; 30 runs of each behaviour): the
+selective forwarder is flagged on every run, 3.3 to 14.6 s after the onset
+(median 7.1), the grayhole on every run, 3.6 to 26.1 s (median 8.2), and the
+blackhole on 16: on the rest it was handed too little to judge. No other first
+hop was alarmed in the 120 runs. Design 46 has the grayhole at 12.7 s at worst.
+`--mac-offset 9000` stops at seed 8, whose grayhole withholds nothing (wf-6pp7).
 
 The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 36 and 38 of
 about 1,885 windows were low, on 8 of 39 fields each; the reference alarmed on
@@ -99,13 +95,7 @@ from captured_device import HQ, TEAM, build_simulation
 from reroute_sweep import END_S as FIELD_END_S
 from reroute_sweep import RANGES, STREAM_START_S, FlowPick, pick_flow
 from reroute_sweep import RATE_HZ as FIELD_RATE_HZ
-from selective_forwarding import (
-    ATTACK_AT_S,
-    BEHAVIOURS,
-    PICK_AT_S,
-    Unjudged,
-    run_attack,
-)
+from selective_forwarding import ATTACK_AT_S, BEHAVIOURS, PICK_AT_S, run_attack
 from selective_forwarding import END_S as ATTACK_END_S
 from selective_forwarding import RATE_HZ as ATTACK_RATE_HZ
 from selective_forwarding import STREAM_START_S as ATTACK_STREAM_START_S
@@ -176,11 +166,7 @@ def attack(
     out = []
     for behaviour in BEHAVIOURS:
         for seed in seeds:
-            try:
-                run = run_attack(behaviour, seed, mac_seed=seed + mac_offset)
-            except Unjudged as e:
-                print(f"  {behaviour}: unjudged, {e}")
-                continue
+            run = run_attack(behaviour, seed, mac_seed=seed + mac_offset)
             ledger = delivery.judge(run.flow)
             raised = ledger.first_alarm(run.captured, after_s=ATTACK_AT_S)
             out.append(
