@@ -878,3 +878,26 @@ fn region_overlap_and_containment_are_half_open() {
     assert!(a.contains(&region(0, 0x1000)));
     assert!(!a.contains(&region(0xFFF, 2)));
 }
+
+/// The file `just flash-nrf52840` and the hardware rig blank the DK's
+/// bootloader state with. The probe erases the whole sector it writes to, so
+/// one record there is enough, and it must be on that page and nowhere else.
+#[test]
+fn the_blank_boot_state_image_is_on_the_dks_state_page() {
+    let hex = include_str!("../../wayfinder-hil/fixtures/nrf52840-blank-boot-state.hex");
+    let state = parse(DK_MEMORY_X).get(BOOTLOADER_STATE).expect("state");
+    let [data, ":00000001FF"] = hex.lines().collect::<Vec<_>>()[..] else {
+        panic!("one record, then the end of the file: {hex}");
+    };
+    let bytes: Vec<u8> = (1..data.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&data[i..i + 2], 16).expect("hex"))
+        .collect();
+    let [len, hi, lo, 0, ref blank @ .., _checksum] = bytes[..] else {
+        panic!("a data record: {data}");
+    };
+    assert_eq!(u64::from(u16::from_be_bytes([hi, lo])), state.origin);
+    assert_eq!(blank.len(), usize::from(len));
+    assert!(blank.iter().all(|&b| b == 0xFF));
+    assert_eq!(bytes.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
+}

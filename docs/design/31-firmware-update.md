@@ -351,7 +351,9 @@ file rather than a copy, so the two images cannot disagree on it. A DK is
 flashed with `just flash-nrf52840`, which writes the bootloader and then the
 application; after that the application reflashes alone. `just hil-fresh`
 erases the chip, so it writes both. An erased STATE page reads as "boot
-ACTIVE", so a freshly flashed DK needs no state written.
+ACTIVE", so a freshly flashed DK needs no state written. The recipes and the
+rig (`Board::flash_all`) blank that page before the application, or an update
+that was not confirmed would put the old image back over it (wf-xa8y).
 
 **nRF52840 dongle.** The Nordic MBR (`0x0..0x1000`) and Open Bootloader (top
 128 KiB) both stay; §8 explains why. The Open Bootloader jumps to `0x1000`,

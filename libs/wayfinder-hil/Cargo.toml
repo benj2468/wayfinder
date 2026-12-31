@@ -65,8 +65,7 @@ serde_json.workspace = true
 # Reading nextest's JUnit in `hil-report` (`report.rs`). A read-only tree with
 # no dependencies of its own; the report never writes XML.
 roxmltree = "0.21"
-
-[dev-dependencies]
+# The blank bootloader state, handed to `probe-rs` as a file (`board.rs`).
 tempfile = "3"
 
 # A one-shot listing of what `usb::enumerate` sees on this machine, so a rig
