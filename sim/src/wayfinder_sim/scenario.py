@@ -45,7 +45,14 @@ from .mobility import Mobility, Static, Vec3
 from .node import Node
 from .recorder import Recorder
 from .security import Mesh
-from .traffic import Flow, Hop, decode_payload, encode_payload, find_payload
+from .traffic import (
+    MARK_BYTES,
+    Flow,
+    Hop,
+    decode_payload,
+    encode_payload,
+    find_payload,
+)
 from .wormhole import FramePredicate, Wormhole
 
 Probe = Callable[["Simulation"], Any]
@@ -1516,18 +1523,33 @@ class Simulation:
         rate_hz: float,
         start_s: float,
         duration_s: float,
+        payload_bytes: int = MARK_BYTES,
+        burst: int = 1,
     ) -> Flow:
         """Send numbered packets from `src` to `dest` at `rate_hz` for
         `duration_s` from `start_s`, and return the `Flow` recording what
         arrived. Stream packets are consumed by their flow and never surface
-        through `poll_local`."""
+        through `poll_local`.
+
+        Each packet is `payload_bytes` long, its mark padded with zeros; the
+        default is the bare mark (`traffic.MARK_BYTES`, 12 bytes). `burst`
+        packets leave together at each of the `rate_hz` instants, the way a
+        camera hands over a video frame's packets at once, so the flow sends
+        `burst * rate_hz` packets a second. A packet too large for a link is
+        the router's to fragment or drop, as a host's would be."""
         for name in (src, dest):
             if name not in self._states:
                 raise KeyError(name)
         if rate_hz <= 0:
             raise ValueError("rate_hz must be positive")
+        if payload_bytes < MARK_BYTES:
+            raise ValueError(f"payload_bytes must be at least {MARK_BYTES}")
+        if burst < 1:
+            raise ValueError("burst must be at least 1")
         flow = self.open_flow(src, dest)
-        self.env.process(self._stream_proc(flow, rate_hz, start_s, duration_s))
+        self.env.process(
+            self._stream_proc(flow, rate_hz, start_s, duration_s, payload_bytes, burst)
+        )
         return flow
 
     def open_flow(self, src: str, dest: str) -> Flow:
@@ -2973,19 +2995,29 @@ class Simulation:
         self._down_links.discard(link)
 
     def _stream_proc(
-        self, flow: Flow, rate_hz: float, start_s: float, duration_s: float
+        self,
+        flow: Flow,
+        rate_hz: float,
+        start_s: float,
+        duration_s: float,
+        payload_bytes: int,
+        burst: int,
     ):
         yield from self._wait_until(start_s)
         interval_ms = 1000.0 / rate_hz
         count = round(duration_s * rate_hz)
         dest_mac = self._states[flow.dest].mac
-        for seq in range(count):
-            # Recorded even when the source is down: the application tried,
-            # and a packet that never left is as lost as one dropped en route.
-            flow.record_sent(seq, self.env.now / 1000.0)
-            src = self._states[flow.src]
-            if src.up:
-                src.driver.queue_local_send(dest_mac, encode_payload(flow.flow_id, seq))
+        for tick in range(count):
+            for seq in range(tick * burst, (tick + 1) * burst):
+                # Recorded even when the source is down: the application tried,
+                # and a packet that never left is as lost as one dropped en route.
+                flow.record_sent(seq, self.env.now / 1000.0)
+                src = self._states[flow.src]
+                if src.up:
+                    payload = encode_payload(flow.flow_id, seq).ljust(
+                        payload_bytes, b"\0"
+                    )
+                    src.driver.queue_local_send(dest_mac, payload)
             yield self.env.timeout(interval_ms)
 
     def _sample_proc(self, interval_ms: int, recorder: Recorder):

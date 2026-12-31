@@ -6,10 +6,11 @@ import pytest
 pytest.importorskip("simpy")
 
 from wayfinder_sim.channel import PerfectWire
+from wayfinder_sim.medium import LoRaPhy, Medium
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
 from wayfinder_sim.topology import diamond, pair, path
-from wayfinder_sim.traffic import FATES, Flow, Hop, Outage
+from wayfinder_sim.traffic import FATES, Flow, Hop, Outage, find_payload
 
 FAST = (50, 500)
 
@@ -262,3 +263,98 @@ def test_a_simulated_stream_to_a_dead_radio_is_lost_on_air_then_not_sent():
     assert last is not None and (last.sender, last.to) == ("a", "b")
     # a is off: its packets never leave it.
     assert flow.fates(2.8, 3.0)["not_sent"] == len(flow._window(2.8, 3.0))
+
+
+def test_latency_quantile_is_the_nearest_rank_of_the_delivered_packets():
+    flow = Flow(src="a", dest="b", flow_id=0)
+    for seq in range(100):
+        flow.record_sent(seq, float(seq))
+        flow.record_received(seq, seq + (seq + 1) / 100.0)
+    flow.record_sent(100, 100.0)  # lost: no latency, so not ranked
+
+    assert flow.latency_quantile_s(0.5) == pytest.approx(0.50)
+    assert flow.latency_quantile_s(0.95) == pytest.approx(0.95)
+    assert flow.latency_quantile_s(0.99) == pytest.approx(0.99)
+    assert flow.latency_quantile_s(0.0) == pytest.approx(0.01)
+    assert flow.latency_quantile_s(1.0) == pytest.approx(1.00)
+
+
+def test_latency_quantile_of_a_flow_with_nothing_delivered_is_none():
+    flow = Flow(src="a", dest="b", flow_id=0)
+    flow.record_sent(0, 1.0)
+    assert flow.latency_quantile_s(0.5) is None
+    with pytest.raises(ValueError):
+        flow.latency_quantile_s(1.5)
+
+
+def _stream_frame_lengths(payload_bytes: int) -> tuple[list[int], Flow]:
+    sim = _pair_sim()
+    lengths: list[int] = []
+
+    def hook(_link: str, frame: bytes) -> bool:
+        if find_payload(frame) is not None:
+            lengths.append(len(frame))
+        return False
+
+    sim.on_frame("b", hook)
+    flow = sim.stream(
+        "a", "b", rate_hz=10, start_s=2.0, duration_s=1.0, payload_bytes=payload_bytes
+    )
+    sim.run(until_s=4.0)
+    return lengths, flow
+
+
+def test_a_streams_payload_bytes_set_its_packets_size_on_the_air():
+    small, _ = _stream_frame_lengths(12)
+    large, flow = _stream_frame_lengths(512)
+
+    assert len(small) == len(large) == 10
+    assert all(b - a == 500 for a, b in zip(small, large))
+    # Padded packets are still recognised as the flow's at the destination.
+    assert flow.delivery_ratio() == 1.0
+
+
+def test_a_burst_sends_its_packets_together_once_per_period():
+    sim = _pair_sim()
+    flow = sim.stream("a", "b", rate_hz=2, start_s=2.0, duration_s=2.0, burst=5)
+    sim.run(until_s=5.0)
+
+    assert len(flow.sent) == 20
+    assert sorted({t for _, t in flow.sent}) == pytest.approx([2.0, 2.5, 3.0, 3.5])
+    assert flow.delivery_ratio() == 1.0
+
+
+def test_a_burst_of_large_packets_queues_behind_itself_on_a_slow_radio():
+    # Default Trickle: FAST's OGMs would collide with the data on a radio
+    # that does not listen before talking.
+    nodes = [Node(n) for n in ("a", "b")]
+    link = pair("a", "b", PerfectWire(), medium=Medium(LoRaPhy(sf=7, bw_hz=125e3)))
+    link.tx_delay_s = 0.0
+    sim = Simulation(nodes, [link], seed=0, timing="arrival")
+    flow = sim.stream(
+        "a", "b", rate_hz=0.5, start_s=5.0, duration_s=10.0, payload_bytes=150, burst=4
+    )
+    sim.run(until_s=20.0)
+
+    assert flow.delivery_ratio() >= 0.75  # the rest collide with OGMs
+    # The last of each burst waits out three airtimes the first does not.
+    assert flow.latency_quantile_s(0.99) > 3 * flow.latency_quantile_s(0.0)
+
+
+@pytest.mark.parametrize(
+    ("payload_bytes", "burst"), [(11, 1), (12, 0)], ids=["too-small", "no-burst"]
+)
+def test_a_stream_refuses_a_packet_too_small_to_mark_or_an_empty_burst(
+    payload_bytes: int, burst: int
+):
+    sim = _pair_sim()
+    with pytest.raises(ValueError):
+        sim.stream(
+            "a",
+            "b",
+            rate_hz=1,
+            start_s=1.0,
+            duration_s=1.0,
+            payload_bytes=payload_bytes,
+            burst=burst,
+        )

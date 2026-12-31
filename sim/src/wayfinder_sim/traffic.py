@@ -15,10 +15,12 @@ bookkeeping with no SimPy in it, so its arithmetic is testable on its own.
 from __future__ import annotations
 
 import dataclasses
+import math
 import struct
 
 __all__ = [
     "FATES",
+    "MARK_BYTES",
     "Flow",
     "Hop",
     "Outage",
@@ -30,6 +32,9 @@ __all__ = [
 
 _MAGIC = b"wfFLOW"
 _HEADER = struct.Struct(">6sHI")
+
+MARK_BYTES = _HEADER.size
+"""The smallest stream packet: the mark `encode_payload` writes."""
 
 
 def encode_payload(flow_id: int, seq: int) -> bytes:
@@ -50,11 +55,12 @@ def find_payload(frame: bytes) -> tuple[int, int] | None:
 
 
 def decode_payload(payload: bytes) -> tuple[int, int] | None:
-    """`(flow_id, seq)` if `payload` is a stream packet, else `None` — so an
-    ordinary `Simulation.send` payload passes through to `poll_local`."""
-    if len(payload) != _HEADER.size or not payload.startswith(_MAGIC):
+    """`(flow_id, seq)` if `payload` is a stream packet, padded or not, else
+    `None` — so an ordinary `Simulation.send` payload passes through to
+    `poll_local`."""
+    if len(payload) < _HEADER.size or not payload.startswith(_MAGIC):
         return None
-    _, flow_id, seq = _HEADER.unpack(payload)
+    _, flow_id, seq = _HEADER.unpack_from(payload)
     return flow_id, seq
 
 
@@ -276,3 +282,16 @@ class Flow:
     def latencies_s(self) -> list[float]:
         """One-way latency of every delivered packet, in send order."""
         return [self.received[seq] - t for seq, t in self.sent if seq in self.received]
+
+    def latency_quantile_s(self, q: float) -> float | None:
+        """The `q` quantile (0 to 1) of the delivered packets' one-way latency,
+        by nearest rank: the latency at least a share `q` of them did not
+        exceed, and always one a packet really had. `None` when nothing
+        arrived. Lost packets are not ranked, so read it beside
+        `delivery_ratio`."""
+        if not 0.0 <= q <= 1.0:
+            raise ValueError(f"quantile {q} outside [0, 1]")
+        ranked = sorted(self.latencies_s())
+        if not ranked:
+            return None
+        return ranked[max(0, math.ceil(q * len(ranked)) - 1)]
