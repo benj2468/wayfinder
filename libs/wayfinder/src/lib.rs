@@ -1261,6 +1261,8 @@ impl<
         packet_type: Option<BatmanPacketType>,
         class: crate::class::Classified,
     ) {
+        // Not moot after the caller's `link_may_tx`: its `false` merges a
+        // feature refusal with a class one, and only the class one counts.
         if !class.always_passes
             && self.features_may_tx(idx, packet_type)
             && let Some(drops) = self.class_drops.get_mut(idx)

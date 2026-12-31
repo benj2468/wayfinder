@@ -1790,7 +1790,7 @@ pub fn plan_dispatch<'a, R: RouterOps>(
         // Otherwise let the router's metric-driven egress choice decide.
         Egress::Auto => match router.get_egress_interface(now, dst) {
             Some(EgressInterface::All) => {
-                // Refusals are recorded after the loop: a `&mut` call inside it
+                // Refusals are recorded after the loop, so not `gate_tx`: a `&mut` call inside it
                 // keeps the router's gate reads from being hoisted, which cost
                 // a flood a nanosecond a link (`tx/broadcast` bench).
                 let mut gated = InterfaceSet::default();
