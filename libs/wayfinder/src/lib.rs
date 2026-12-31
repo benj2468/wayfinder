@@ -1232,24 +1232,41 @@ impl<
             && self.features_may_tx(idx, packet_type)
     }
 
-    /// [`link_may_tx`](Self::link_may_tx), counting a frame the features
-    /// would send but its class holds back, for
-    /// [`interface_class_drops`](Self::interface_class_drops). What a sender
-    /// asks before it sends; a check that sends nothing asks `link_may_tx`.
+    /// [`link_may_tx`](Self::link_may_tx), and on a refusal
+    /// [`record_gated`](Self::record_gated). What a sender asks before it
+    /// sends; a check that sends nothing asks `link_may_tx`.
     pub fn gate_tx(
         &mut self,
         idx: usize,
         packet_type: Option<BatmanPacketType>,
         class: crate::class::Classified,
     ) -> bool {
-        if !self.features_may_tx(idx, packet_type) {
-            return false;
-        }
-        let passes = class.always_passes || class.class >= self.tx_priority_min(idx);
-        if !passes && let Some(drops) = self.class_drops.get_mut(idx) {
-            drops.note(class.class);
+        let passes = self.link_may_tx(idx, packet_type, class);
+        if !passes {
+            self.record_gated(idx, packet_type, class);
         }
         passes
+    }
+
+    /// Record that [`link_may_tx`](Self::link_may_tx) refused a frame a
+    /// sender was about to send on interface `idx`. Counted for
+    /// [`interface_class_drops`](Self::interface_class_drops) only if its class
+    /// alone held it back (design 72 §3.6). Cold and out of line: a flood asks
+    /// `link_may_tx` on every link, and its passing path must cost no more.
+    #[cold]
+    #[inline(never)]
+    pub fn record_gated(
+        &mut self,
+        idx: usize,
+        packet_type: Option<BatmanPacketType>,
+        class: crate::class::Classified,
+    ) {
+        if !class.always_passes
+            && self.features_may_tx(idx, packet_type)
+            && let Some(drops) = self.class_drops.get_mut(idx)
+        {
+            drops.note(class.class);
+        }
     }
 
     /// The frames interface `idx` held below its lowest class since startup

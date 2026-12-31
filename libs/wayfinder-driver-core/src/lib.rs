@@ -1790,11 +1790,16 @@ pub fn plan_dispatch<'a, R: RouterOps>(
         // Otherwise let the router's metric-driven egress choice decide.
         Egress::Auto => match router.get_egress_interface(now, dst) {
             Some(EgressInterface::All) => {
+                // Refusals are recorded after the loop: a `&mut` call inside it
+                // keeps the router's gate reads from being hoisted, which cost
+                // a flood a nanosecond a link (`tx/broadcast` bench).
+                let mut gated = InterfaceSet::default();
                 for (idx, link) in fan_out.iter().enumerate() {
                     // Per-link transmit gate: skip a link that does not send
                     // this traffic class (an OGM re-flood onto a `tx_ogm`-off
                     // link, or any broadcast onto a listen-only link).
-                    if !router.gate_tx(idx, pkt_type, class) {
+                    if !router.link_may_tx(idx, pkt_type, class) {
+                        gated.insert(idx);
                         trace!(iface_idx = idx, "drop: tx gate disabled on this link");
                         continue;
                     }
@@ -1809,13 +1814,17 @@ pub fn plan_dispatch<'a, R: RouterOps>(
                     }
                     targets.insert(idx);
                 }
+                for idx in gated.iter() {
+                    router.record_gated(idx, pkt_type, class);
+                }
             }
             Some(EgressInterface::Interface(idx)) if idx < num_interfaces => {
                 // Per-link transmit gate: a unicast/mcast toward a route out a
                 // `tx_data`-off link is dropped rather than forwarded.
-                if router.gate_tx(idx, pkt_type, class) {
+                if router.link_may_tx(idx, pkt_type, class) {
                     targets.insert(idx);
                 } else {
+                    router.record_gated(idx, pkt_type, class);
                     trace!(iface_idx = idx, "drop: tx gate disabled on egress link");
                 }
             }
