@@ -683,6 +683,10 @@ def main(argv: list[str] | None = None) -> int:
                 for e in episodes
                 if e.withheld >= args.min_withheld and e.behaviour == b
             ]
+        # the floor drops more insiders the more they pause; report them, not lose them
+        groups[f"{p:g} s on / {p:g} s off, fewer withheld"] = [
+            e for e in episodes if e.withheld < args.min_withheld
+        ]
     for condition, meaning in CONDITIONS.items():
         loss = LinkLoss.fit([c for e in fit for c in e.cells[condition]])
         curve = ", ".join(

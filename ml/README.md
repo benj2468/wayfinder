@@ -1126,19 +1126,50 @@ The groups hold 34–52 meshes each. The steady `counts` and `reports` rows are
 the same numbers as the table at 4525a5c6 above, so nothing the locator reads
 changed in between. The other conditions are in the command's output.
 
-- **Pausing does not hide it.** With both ends asked, the model still ranks
-  the insider first in 90–100% of meshes and catches it in 90–98%, against
-  95–100% for a steady one. It loses most where its evidence was already
-  weakest: an insider that also names a false next hop is caught in 62–80%,
-  against 80–96% steady.
+The floor of 20 withheld removes more insiders the more they pause, so the rows
+above are not the same meshes. Of 100 insiders it leaves out 6 steady, 10 at
+5 s and 8 at 15 s on sharp fields, and 8, 15 and 18 on default fields; the
+command prints each schedule's left-out insiders as its own `fewer withheld`
+row (caught 0–30% under `counts`). Scored on all 100 meshes
+(`--min-withheld 0`), caught, selective / grayhole:
+
+| evidence | field | steady | 5 s on, 5 s off | 15 s on, 15 s off |
+|---|---|---|---|---|
+| `counts` | sharp | 96 / 88% | 92 / 88% | 88 / 81% |
+| `counts` | default | 100 / 81% | 94 / 71% | 92 / 71% |
+| `reports` | sharp | 94 / 85% | 88 / 71% | 83 / 71% |
+| `reports` | default | 100 / 81% | 90 / 65% | 94 / 69% |
+| `counts`, false next hop | sharp | 92 / 73% | 75 / 60% | 69 / 56% |
+| `counts`, false next hop | default | 90 / 73% | 77 / 50% | 73 / 50% |
+
+The sharp row is the principal engineer's run on #691 at 02e3846a; the default
+row is ours on the same code.
+
+- **Pausing hides it a little from `counts`, and more from the rest.** On the
+  insiders that withheld at least 20, `counts` still ranks the insider first in
+  90–100% of meshes and catches it in 90–98%, against 95–100% steady; on all
+  100 meshes it catches 71–94% paused against 81–100% steady. `reports`, the
+  evidence design 46 actually gives, falls further: a grayhole is caught in
+  80–91% (≥ 20 withheld) against 93–95% steady, and in 65–71% of all meshes
+  against 81–85%; a selective forwarder in 86–98% against 98–100%. An insider
+  that also names a false next hop is caught in 62–80% (≥ 20 withheld) against
+  80–96% steady, and in 50–77% of all meshes.
+- **Stale polls cost more again.** Under `counts, 5 s polls`, with ≥ 20
+  withheld, caught goes from 100% steady to 88% / 84% (5 s / 15 s) for a
+  selective forwarder on sharp fields and 89% to 83% / 81% for a grayhole,
+  with 43–50% of the selective meshes blaming an honest relay; on default
+  fields 88% to 80% / 77% and 85% to 68% / 71%.
 - **Fewer honest relays are blamed**, in most rows, and most under `reports`
-  with a 5 s period (2–16% against 39–67%). Why was not traced. Half as many
+  with a 5 s period. On the same 100 default meshes that is 17% / 12%
+  (selective / grayhole) at 5 s against 67% / 56% steady; sharp fields were
+  not re-scored on the same meshes for this. Why was not traced. Half as many
   packets withheld, and so half as many lost reports charged to the forward
   path, would account for part of it; that is a guess, not a measurement.
 - **A pause shorter than the window is all this tried.** With 15 s periods
   the window holds two dropping spells; an insider that drops for one spell a
-  minute or less, or whose spells line up with the operator's polls, was not
-  tried. Nor was a threshold or a model fitted on paused insiders.
+  minute or less was not tried, and nor were spells timed against the polls
+  rather than merely sampled by them. Nor was a threshold or a model fitted on
+  paused insiders.
 
 ### What the delivery reports add
 

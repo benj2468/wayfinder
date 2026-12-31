@@ -74,10 +74,13 @@ Still open here:
 - a wormhole, Sybil identities and OGM flooding, which it does not look at;
 - colluding insiders.
 
-An insider that turns its dropping on and off (5 s or 15 s spells) is still
-caught in 90–98% of meshes with both ends asked (ml/README.md, "An insider
-that drops on and off"). Spells a minute or longer, and a model fitted on
-paused insiders, were not tried.
+An insider that turns its dropping on and off (5 s or 15 s spells) is caught,
+with both ends asked (`counts`), in 90–98% of the meshes where it withheld at
+least 20 packets and 71–94% of all meshes, against 81–100% steady. Under
+design 46's reports it is caught in 80–98% (≥ 20 withheld) and 65–94% of all
+meshes, a grayhole faring worst (ml/README.md, "An insider that drops on and
+off"). Spells a minute or longer, and a model fitted on paused insiders, were
+not tried.
 
 ## Jamming (the rest of roadmap 2.3)
 
