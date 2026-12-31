@@ -777,6 +777,97 @@ code {
   transition: opacity 0.6s var(--ease);
 }
 
+/* ----------------------------------------------------------------- spine -- */
+
+/* One wire down the whole landing page, in the middle of the left gutter,
+ * from the top of the hero to the foot of the footer: the page drawn as a
+ * single link with traffic on it (mesh.js runs the frames). Each section draws
+ * its own stretch so the line can take that band's ink, kept faint because it
+ * runs under everything. On a stacked layout the network list hangs its nodes
+ * on it. */
+.has-spine .hero::after,
+.has-spine .band::after,
+.has-spine .foot::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(max(0px, (100% - var(--wrap-wide)) / 2) + var(--gut) / 2);
+  width: 1px;
+  /* Mixed here rather than in a custom property on <body>: a custom property
+   * resolves where it is declared, so every band would get the body's ink. */
+  background: color-mix(in srgb, var(--text) 24%, transparent);
+  pointer-events: none;
+}
+
+.has-spine .foot {
+  position: relative;
+}
+
+.spine {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 0;
+  overflow: hidden;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* The route mesh.js draws over the page once it can place one: down the
+ * spine, across the network band's wire, through the checklist and back.
+ * The bands' own stretches of spine step aside for it (transparent rather
+ * than hidden, so mesh.js can still read where the spine sits). */
+.has-route .hero::after,
+.has-route .band::after,
+.has-route .foot::after {
+  background: transparent;
+}
+
+/* The route draws the network wire itself, between its two curves, so the
+ * band's own edge-to-edge wire is kept only to be measured. */
+.has-route .net__wire {
+  visibility: hidden;
+}
+
+.spine__wire {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+}
+
+/* The frame and its trail sit at the page origin; mesh.js translates them
+ * to their place on the route. */
+.spine__pkt {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  background: var(--red);
+  will-change: transform;
+}
+
+/* Behind the frame, fading to nothing, laid along the route by mesh.js so
+ * that it bends round a corner with the frame. */
+.spine__trail {
+  stroke: var(--red);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.spine__trail.is-on-red {
+  stroke: #fff;
+}
+
+/* The mark's red on the red band would vanish. */
+.spine__pkt.is-on-red {
+  background: #fff;
+}
+
 /* ----------------------------------------------------------------- bands -- */
 
 /* Every landing-page section is a band: full-bleed colour, edge to edge, with
@@ -829,32 +920,6 @@ code {
 
 .js .net:not(.is-in) .net__wire {
   transform: scaleX(0);
-}
-
-.net__pkt {
-  position: absolute;
-  top: -3px;
-  left: 0;
-  width: 7px;
-  height: 7px;
-  background: var(--red);
-  opacity: 0;
-}
-
-.net.is-in .net__pkt {
-  animation: wire-run 5.5s linear 1.6s infinite;
-}
-
-@keyframes wire-run {
-  0% {
-    left: 0;
-    opacity: 1;
-  }
-
-  100% {
-    left: 100%;
-    opacity: 1;
-  }
 }
 
 /* Hung on the wire, which sits above the item by the grid's top padding. */
@@ -931,12 +996,16 @@ code {
   padding: 0;
 }
 
+/* Each control's box hangs in the right-hand gutter, centred on it, the
+ * way the network nodes hang on the left one: the route mesh.js draws runs
+ * down that gutter and through each box. So the box is as wide as the
+ * gutter allows, and the copy keeps the whole column. */
 .ctl {
+  --pad: clamp(1.75rem, 3vw, 2.6rem);
+  --box: min(2.25rem, calc(var(--gut) - 2px));
+
   position: relative;
-  display: grid;
-  grid-template-columns: 2.25rem minmax(0, 1fr);
-  column-gap: clamp(1.25rem, 2.5vw, 2.25rem);
-  padding-block: clamp(1.75rem, 3vw, 2.6rem);
+  padding-block: var(--pad);
   border-top: 1px solid var(--rule);
 }
 
@@ -953,7 +1022,8 @@ code {
   width: 100%;
   height: 1px;
   background: var(--red);
-  transform-origin: left;
+  /* From the box's side, where the frame arrives. */
+  transform-origin: right;
   transform: scaleX(0);
 }
 
@@ -979,10 +1049,11 @@ code {
 }
 
 .ctl__box {
-  grid-row: span 2;
-  width: 2.25rem;
-  height: 2.25rem;
-  margin-top: 0.2rem;
+  position: absolute;
+  top: calc(var(--pad) + 0.2rem);
+  right: calc(-1 * (var(--gut) + var(--box)) / 2);
+  width: var(--box);
+  height: var(--box);
 }
 
 .ctl__box rect {
@@ -1005,6 +1076,108 @@ code {
 
 .js .ctl:not(.is-in) .ctl__box path {
   stroke-dashoffset: 22;
+}
+
+/* On the route, a control arms when the frame reaches its box and disarms
+ * when the frame backs out of it, so the tick follows the scroll instead of
+ * the reveal, with no stagger. */
+.js .has-route .ctl.is-in::before {
+  animation: none;
+}
+
+/* The rules the frame lights as it passes (mesh.js): drawn in from the
+ * frame's side and held until the reader scrolls back above them, so a
+ * transition rather than the reveal's sweep, which fades out again. */
+.has-route .ctl:last-child::after,
+.has-route .apps::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 100%;
+  background: var(--red);
+  transform: scaleX(0);
+}
+
+.has-route .ctl:last-child::after {
+  bottom: -1px;
+  height: 1px;
+}
+
+.has-route .apps {
+  position: relative;
+}
+
+.has-route .apps::before {
+  top: -1px;
+  height: 3px;
+}
+
+.has-route .ctl::before,
+.has-route .ctl:last-child::after,
+.has-route .app::after,
+.has-route .apps::before {
+  transform-origin: right;
+  transition: transform 0.6s var(--ease-out);
+}
+
+/* Above the next row, whose own top border would otherwise paint over it. */
+.has-route .app::after,
+.has-route .apps::before {
+  z-index: 1;
+}
+
+.has-route .ctl.is-lit::before,
+.has-route .ctl.is-lit-end::after,
+.has-route .app.is-lit::after,
+.has-route .apps.is-lit::before {
+  transform: scaleX(1);
+}
+
+.has-route .ctl__box path {
+  transition-delay: 0s;
+}
+
+.js .has-route .ctl:not(.is-checked) .ctl__box path {
+  stroke-dashoffset: 22;
+}
+
+/* Solid, so the route stops at the box rather than showing through it: the
+ * frame goes in at the top and comes out of the bottom. */
+.has-route .ctl__box {
+  border-radius: 3px;
+}
+
+.has-route .ctl__box rect {
+  fill: color-mix(in srgb, var(--red) 16%, var(--bg));
+  transition:
+    fill 0.3s var(--ease),
+    stroke 0.3s var(--ease);
+}
+
+.js .has-route .ctl:not(.is-checked) .ctl__box rect {
+  fill: var(--bg);
+  stroke: var(--faint);
+}
+
+/* The frame landing: the box takes the hit, and a ring goes out from it. */
+.js .has-route .ctl.is-checked .ctl__box {
+  animation: box-hit 0.6s var(--ease-out);
+}
+
+@keyframes box-hit {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgb(212 55 53 / 60%);
+  }
+
+  30% {
+    transform: scale(1.18);
+  }
+
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0.75rem rgb(212 55 53 / 0%);
+  }
 }
 
 .ctl__title {
@@ -1444,42 +1617,69 @@ code {
   .net {
     grid-template-columns: minmax(0, 1fr);
     padding-top: 0;
-    padding-left: 2.75rem;
+    padding-left: 1.5rem;
     gap: 2.75rem;
   }
 
+  /* Stacked, the list hangs on the page's spine in the gutter, so it needs
+   * no wire of its own. Each item still draws the stretch from its node to
+   * the next in full ink, so the list reads as one chain on the fainter line
+   * running through it. */
   .net__wire {
-    top: 0;
-    bottom: 0;
-    left: 0.5rem;
-    width: 1px;
-    height: auto;
-    transform-origin: top;
+    display: none;
   }
 
-  .js .net:not(.is-in) .net__wire {
+  /* With no wire across the page, the checklist's boxes hang on the spine
+   * too, in the left gutter, so the route runs straight down through the
+   * network's nodes and then the boxes. */
+  .ctl__box {
+    right: auto;
+    left: calc(-1 * (var(--gut) + var(--box)) / 2);
+  }
+
+  .ctl::before,
+  .has-route .ctl::before,
+  .has-route .ctl:last-child::after,
+  .has-route .app::after,
+  .has-route .apps::before {
+    transform-origin: left;
+  }
+
+  /* The route is the network list's line here; its own darker stretches
+   * between nodes would make one stretch of the route heavier. */
+  .has-route .net__item::before {
+    display: none;
+  }
+
+  /* Clear of the boxes by as much as the network list above it is clear of
+   * its nodes, so the two lists' copy lines up. */
+  .ctl {
+    padding-left: 1.5rem;
+  }
+
+  .net__item:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    top: calc(0.45rem + 8.5px);
+    left: calc(-1.5rem - var(--gut) / 2);
+    width: 1px;
+    height: calc(100% + 2.75rem);
+    background: var(--text);
+    transform-origin: top;
+    transition: transform 0.9s var(--ease-out);
+  }
+
+  .js .net__item:not(.is-in)::before {
     transform: scaleY(0);
   }
 
-  .net__pkt {
-    left: -3px;
-  }
-
-  @keyframes wire-run {
-    0% {
-      top: 0;
-      opacity: 1;
-    }
-
-    100% {
-      top: 100%;
-      opacity: 1;
-    }
+  .net__item.is-in::before {
+    transition-delay: calc(var(--i, 0) * 220ms + 700ms);
   }
 
   .net__node {
     top: 0.45rem;
-    left: calc(-2.75rem + 0.5rem - 8px);
+    left: calc(-1.5rem - var(--gut) / 2 - 8px);
   }
 
   .tries {
@@ -1514,13 +1714,9 @@ code {
     flex: 1 1 100%;
   }
 
-  .ctl {
-    grid-template-columns: 1.75rem minmax(0, 1fr);
-  }
-
+  /* The gutter's box is small here; centre it on the title's first line. */
   .ctl__box {
-    width: 1.75rem;
-    height: 1.75rem;
+    top: calc(var(--pad) + 0.45rem);
   }
 
   .note {
@@ -1543,10 +1739,6 @@ code {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
     transition-delay: 0s !important;
-  }
-
-  .net__pkt {
-    display: none;
   }
 
   .hero__cap-dot {

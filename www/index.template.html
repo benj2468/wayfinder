@@ -32,7 +32,7 @@
     <link rel="stylesheet" href="/styles.css" />
     <script src="/mesh.js" defer></script>
   </head>
-  <body class="home">
+  <body class="home has-spine">
     <main id="main">
       <!-- =========================================================== hero -- -->
       <section class="hero" aria-labelledby="hero-title">
@@ -100,9 +100,7 @@
           </h2>
 
           <div class="net" data-reveal="line">
-            <span class="net__wire" aria-hidden="true"
-              ><span class="net__pkt"></span
-            ></span>
+            <span class="net__wire" aria-hidden="true"></span>
             {{#network}}
             <article class="net__item" data-reveal data-i="{{index}}">
               <span class="net__node" aria-hidden="true"></span>
