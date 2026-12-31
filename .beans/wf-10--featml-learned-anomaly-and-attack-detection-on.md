@@ -72,7 +72,12 @@ Still open here:
 
 - the counts it reads cannot be asked of a node yet (wf-cnt2, design 46);
 - a wormhole, Sybil identities and OGM flooding, which it does not look at;
-- an insider that turns its dropping on and off, and colluding insiders.
+- colluding insiders.
+
+An insider that turns its dropping on and off (5 s or 15 s spells) is still
+caught in 90–98% of meshes with both ends asked (ml/README.md, "An insider
+that drops on and off"). Spells a minute or longer, and a model fitted on
+paused insiders, were not tried.
 
 ## Jamming (the rest of roadmap 2.3)
 
