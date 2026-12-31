@@ -165,8 +165,13 @@ pub struct CertAuthority {
 ///
 /// Sized for the human on the other end rather than for the memory: a queue an
 /// operator is expected to read and decide row by row is unusable long before
-/// 128 entries, and at a few hundred bytes apiece the whole table is tens of
-/// kilobytes even when full.
+/// 128 entries, and at a few hundred bytes apiece that is tens of kilobytes.
+///
+/// This caps what an anonymous client can add, not the store's total: decided
+/// rows sit beside the 128 pending ones until `evict_expired` retires them one
+/// TTL later. The total is therefore 128 plus however many rows the operator
+/// approved or denied in the last `pending_ttl_secs`, each cycle of flood and
+/// drain adding up to 128 more. Only an operator's decisions grow that part.
 pub(crate) const MAX_HELD_CSRS: usize = 128;
 
 /// Largest number of pending invitations the authority will hold at once.
