@@ -1030,7 +1030,7 @@ read `counts` 100 / 100 / 26%, 95 / 95 / 14%, 100 / 100 / 27%, 98 / 95 / 18%
 and `reports` 96 / 98 / 48%, 91 / 93 / 39%, 94 / 100 / 67%, 95 / 95 / 60%.
 
 `counts` still blames far fewer honest relays than `reports`, though more than
-it did above on sharp fields. Both changes to the reports blame fewer honest
+it did above. Both changes to the reports blame fewer honest
 relays than `reports`, on both fields and against both insiders. The noise
 matters only to the three `reports` rows: at 4525a5c6, drawn without it, the
 same runs blamed an honest relay in 57–77% of attacked meshes under `reports`
