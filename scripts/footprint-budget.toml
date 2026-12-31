@@ -59,9 +59,13 @@ heap = 1_024
 
 # NUCLEO-WL55JC relay, the tightest part. CI measured flash 211,112 of
 # 258,048, statics 30,024 of 65,536. Its stack (`just stack-budget-wl55jc`)
-# runs out before its statics budget would.
+# runs out before its statics budget would. The flash budget was set again on
+# 2026-12-30: CI measured 232,676 on `main` (e60a2c08), over the old budget of
+# 232,448, once #682 had merged beside #686. Not measured + 10% this time: that
+# would land within 2 KiB of the 252 KiB FLASH region in `memory.x`, where the
+# budget would no longer warn of anything. 232 KiB leaves 20 KiB of the part.
 [boards.wl55jc]
-flash = 232_448
+flash = 237_568
 statics = 33_792
 heap = 2_048
 
