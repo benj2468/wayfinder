@@ -42,10 +42,11 @@ def test_the_scenario_runs_under_arrival_timing():
 
 
 def test_the_showcase_run_kills_the_relay_the_sandbox_preset_kills():
-    # The published sandbox scenario kills the lab run's victim, and the
-    # page's preset pins that to n12 (test_sandbox_presets.py), on a seed
-    # where the sandbox's own stream crosses n12.
+    # The published sandbox scenario kills the lab run's victim on the same
+    # path, and the page's preset pins that to n12 (test_sandbox_presets.py),
+    # on a seed where the sandbox's own stream crosses n12.
     run = run_failover(SHOWCASE_SEED, recover_at_s=None, duration_s=FAIL_AT_S + 1)
+    assert run.path_before == ("team", "n12", "n01", "hq")
     assert run.victim == "n12"
 
 

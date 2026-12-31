@@ -88,6 +88,15 @@ struct IssuedRecord {
     /// and expire on their own schedule.
     #[serde(default)]
     account_id: Option<AccountId>,
+    /// The X25519 key the certificate binds, or `None` for a record written
+    /// before the authority kept it.
+    ///
+    /// No version bump: the field is additive, and `None` is the fail-closed
+    /// reading — a live holder with no key on file is not re-issued over
+    /// `SubmitCsr` (wf-kb4a). An older build that loads a newer snapshot drops
+    /// the field when it rewrites, which only sends those rows back to `None`.
+    #[serde(default)]
+    x_pubkey: Option<[u8; 32]>,
 }
 
 impl IssuedRecord {
@@ -115,6 +124,8 @@ impl IssuedRecord {
                 .try_into()
                 .ok()
                 .map(AccountId::from_bytes),
+            // Empty (a record from before the key was kept) stays unknown.
+            x_pubkey: c.x_pubkey.as_slice().try_into().ok(),
         })
     }
 
@@ -123,6 +134,7 @@ impl IssuedRecord {
         IssuedCertData {
             node_mac: self.node_mac.to_vec(),
             ed_pubkey: self.ed_pubkey.to_vec(),
+            x_pubkey: self.x_pubkey.map(|x| x.to_vec()).unwrap_or_default(),
             not_before: self.not_before,
             not_after: self.not_after,
             revoked: self.revoked,
@@ -1718,6 +1730,7 @@ mod tests {
         let malformed = IssuedCertData {
             node_mac: alloc::vec![1, 2, 3],
             ed_pubkey: alloc::vec![0; 32],
+            x_pubkey: Vec::new(),
             not_before: 0,
             not_after: 1,
             revoked: true,
@@ -1753,6 +1766,35 @@ mod tests {
         assert_eq!(log.users().len(), 1);
         assert_eq!(log.users()[0].username, "ops");
         assert_eq!(log.policy().auto_approve, Some(true));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An issued record's X25519 key comes back after a restart. Lost, every
+    /// live holder would be refused by `SubmitCsr` until it renewed over the
+    /// mesh (wf-kb4a).
+    #[test]
+    fn an_issued_records_x25519_key_survives_a_restart() {
+        let dir = unique_dir("sqlite-x25519");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("ca.sqlite3");
+        {
+            let mut log = CaLog::open(&db, None).unwrap();
+            let record = IssuedCertData {
+                node_mac: alloc::vec![1; 6],
+                ed_pubkey: alloc::vec![2; 32],
+                x_pubkey: alloc::vec![3; 32],
+                not_before: 0,
+                not_after: 1,
+                revoked: false,
+                user: false,
+                admin: false,
+                viewer: false,
+                account_id: Vec::new(),
+            };
+            log.mutate_issued(|issued| issued.push(record)).1.unwrap();
+        }
+        let log = CaLog::open(&db, None).unwrap();
+        assert_eq!(log.issued()[0].x_pubkey, alloc::vec![3; 32]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

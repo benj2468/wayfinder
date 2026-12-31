@@ -5762,6 +5762,116 @@ fn a_one_way_link_does_not_loop_an_authenticated_chain() {
     );
 }
 
+/// Three nodes share `relay` and also hear `hq` directly, but `hq` cannot hear
+/// them. When `relay` stops, each still holds what the others offered, so they
+/// pick each other. The numbers they go on hearing from `hq` must not keep those
+/// offers fresh: with nobody passing them on, the offers age out.
+#[test]
+fn numbers_from_a_node_that_cannot_hear_us_do_not_renew_a_loop() {
+    setup();
+    for authenticated in [true, false] {
+        let mut config = TestConfig::default();
+        for sw in ["radio", "lan", "back"] {
+            config.switches.push(TestSwitchConfig::shared(sw));
+        }
+        let fronts = ["f1", "f2", "f3"];
+        let nodes = [("hq", ["radio", "back"]), ("relay", ["lan", "back"])];
+        let names = ["hq", "relay", "f1", "f2", "f3"];
+        for (name, links) in nodes
+            .into_iter()
+            .chain(fronts.map(|f| (f, ["radio", "lan"])))
+        {
+            config.machines.push(TestMachineConfig {
+                name: name.into(),
+                wayfinder: Config {
+                    links: links.map(LinkConfig::test).into(),
+                    ..Default::default()
+                },
+            });
+        }
+        let mut harness = config.validate().unwrap();
+        if authenticated {
+            let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+            for (i, name) in names.into_iter().enumerate() {
+                enable_auth(harness.get_machine_mut(name), &authority, i);
+            }
+        }
+        for front in fronts {
+            harness.set_link_loss(front, 0, 0.0, 1.0);
+        }
+        harness.advance_trickle(Duration::from_secs(120));
+        let relay = harness.get_machine("relay").ident;
+        for front in fronts {
+            assert_eq!(best_hop(&harness, front, "hq"), Some(relay));
+        }
+
+        harness.fail_link("relay", 0);
+        let stopped = harness.clock;
+        // Eight OGM intervals of at most 32 s: a silent path is dropped after six.
+        harness.advance_trickle(stopped + Duration::from_secs(8 * 32));
+        for front in fronts {
+            assert_eq!(
+                best_hop(&harness, front, "hq"),
+                None,
+                "{front} still routes through another front (authenticated: {authenticated})"
+            );
+        }
+    }
+}
+
+/// `front` hears `hq`'s second radio one way, and reaches `hq` through `relay`.
+/// Both radios send at once, so the one-way number is the newer and always
+/// overtakes the relayed one. `behind` hears only `front`, and must still get a
+/// number every round.
+#[test]
+fn a_newer_number_heard_one_way_does_not_cut_off_the_nodes_behind() {
+    setup();
+    for authenticated in [true, false] {
+        let nodes = [
+            ("hq", vec!["lan", "radio"]),
+            ("relay", vec!["lan", "mid"]),
+            ("front", vec!["mid", "radio", "back"]),
+            ("behind", vec!["back"]),
+        ];
+        let mut config = TestConfig::default();
+        for sw in ["lan", "radio", "mid", "back"] {
+            config.switches.push(TestSwitchConfig::shared(sw));
+        }
+        for (name, links) in &nodes {
+            config.machines.push(TestMachineConfig {
+                name: (*name).into(),
+                wayfinder: Config {
+                    links: links.iter().map(|l| LinkConfig::test(*l)).collect(),
+                    ..Default::default()
+                },
+            });
+        }
+        let mut harness = config.validate().unwrap();
+        if authenticated {
+            let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+            for (i, (name, _)) in nodes.iter().enumerate() {
+                enable_auth(harness.get_machine_mut(name), &authority, i);
+            }
+        }
+        harness.set_link_loss("front", 1, 0.0, 1.0);
+
+        let relay = harness.get_machine("relay").ident;
+        let front = harness.get_machine("front").ident;
+        for round in 1..=60 {
+            // Longer than any OGM interval, so every radio sends every round.
+            harness.converge(Duration::from_secs(33) * round);
+            if round > 20 {
+                assert_eq!(best_hop(&harness, "front", "hq"), Some(relay));
+                assert_eq!(
+                    best_hop(&harness, "behind", "hq"),
+                    Some(front),
+                    "round {round} (authenticated: {authenticated})"
+                );
+            }
+        }
+    }
+}
+
 /// Design 29 §6: when `y` loses its upstream it must not fall back to `r`,
 /// which still forwards through `y`.
 #[test]

@@ -469,8 +469,8 @@ def test_a_field_with_only_strong_links_can_still_be_unable_to_deliver_90():
     # which the sweep used to read as "the route was to blame". With the noise
     # no route delivers 90%.
     d = draw_field(39, RANGES)
-    p = pick_flow(d, mac_seed=39 + 1000)
-    f = run_failure(d, p, keepalive_ms=None, mac_seed=39 + 1000)
+    p = pick_flow(d, mac_seed=39 + 5000)
+    f = run_failure(d, p, keepalive_ms=None, mac_seed=39 + 5000)
     assert f.outcome == "rerouted" and f.held_after < HEALTHY_DELIVERY
     assert d.reaches(p.src, p.dst, FAIL_AT_S, without={f.victim})
     assert f.attainable < HEALTHY_DELIVERY
@@ -484,10 +484,10 @@ def test_a_field_with_only_strong_links_can_still_be_unable_to_deliver_90():
 
 
 def test_a_reroute_records_why_its_flow_lost_packets_afterwards():
-    # Seed 22's flow, with adverts alone, reroutes and then loses packets on
+    # Seed 23's flow, with adverts alone, reroutes and then loses packets on
     # marginal links. It never goes back to its
     # dead relay, which a frozen TQ used to make such flows do (#166).
-    d = draw_field(22, RANGES)
+    d = draw_field(23, RANGES)
     f = run_failure(d, pick_flow(d), keepalive_ms=None)
     assert f.outcome == "rerouted"
     assert set(f.lost_after) == set(LOSS_CAUSES)

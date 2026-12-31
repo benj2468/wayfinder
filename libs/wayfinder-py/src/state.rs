@@ -141,7 +141,10 @@ impl PyOriginatorRecord {
             // What this node last told its neighbours, a bound on selection.
             advertised_tq: _,
             advertised_ttl: _,
+            // Re-flood bookkeeping, the same.
+            unflooded: _,
             withheld: _,
+            last_withheld: _,
             // Which paths the router's delivery ledger ranks last.
             failing: _,
             last_seqno,

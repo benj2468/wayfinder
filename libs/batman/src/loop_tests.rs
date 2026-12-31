@@ -58,6 +58,8 @@ fn relay(paths: &[(u8, u8)]) -> Engine {
             .collect(),
         last_echoed: 0,
         withheld: 0,
+        unflooded: 0,
+        last_withheld: 0,
         failing: 0,
         idle_rounds: crate::NEVER_USED,
     };

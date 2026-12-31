@@ -1804,6 +1804,14 @@ pub struct IssuedCertData {
     pub node_mac: Vec<u8>,
     /// The node's Ed25519 identity public key (32 bytes).
     pub ed_pubkey: Vec<u8>,
+    /// The X25519 key-agreement public key the certificate binds (32 bytes),
+    /// or empty for a record written before the authority kept it.
+    ///
+    /// A CA-side fact, like `account_id`: no field of the `IssuedCert`
+    /// protobuf carries it. `SubmitCsr`'s caller proves nothing about the
+    /// Ed25519 key it names, so this is what the authority checks a live
+    /// holder's re-issue against before signing it on the spot (wf-kb4a).
+    pub x_pubkey: Vec<u8>,
     /// Validity-window start (unix seconds).
     pub not_before: u64,
     /// Validity-window end (unix seconds).

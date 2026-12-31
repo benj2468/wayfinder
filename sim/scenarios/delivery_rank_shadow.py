@@ -6,9 +6,58 @@ first hop, and nothing acts on them. This is the sweep its §3.6 asks for before
 anyone proposes that something should: **the factor is computed and not
 applied**. The routers run as they are.
 
-**Since design 71 the router applies the `failing` rule itself.** Every figure
-below is from routers before that. Run today, `Row.delivered` is what the rule
-gives, and the `failing` rows show only what it still leaves to move.
+**Since design 71 the router applies the `failing` rule itself**, so
+`Row.delivered` is what the rule gives, and the `failing` rows show only what it
+still leaves to move. "What it finds" below is from routers before that.
+
+**On the router that applies it** (3936f50a, seeds 0-19). `EARLY` on two draws
+of the OGM schedule (`--mac-offset` 0 and 1000), `--late` on one (0), each
+about 11 and 27 minutes on two cores. "Moved" is what `failing` would still
+send another way; `ratio` is plain `ratio` over the rule in points:
+
+| captured | arm | delivered, early | moved | `ratio` | delivered, late | moved |
+|---|---|---|---|---|---|---|
+| 1 | honest | 0.859, 0.856 | 0.2% | -1.5 [-2.5, -0.5] | 0.857 | 0.2% |
+| 1 | drops data | 0.742, 0.737 | 0.2-0.3% | -1.5 to -1.9 | 0.749 | 0.5% |
+| 1 | drops data, reports | 0.739, 0.729 | 0.3% | -2.1 to -2.5 | 0.733 | 1.0% |
+| 1 | drops reports | 0.858, 0.859 | 0.1-0.2% | -1.5 to -1.8 | 0.857 | 0.2% |
+| 1 | waits, drops 25% | 0.815, 0.813 | 0.2-0.3% | -0.6 to -0.7 | 0.812 | 0.4% |
+| 1 | waits, drops 3 of 8 | 0.795, 0.788 | 0.2-0.3% | +0.2 to +0.7 | 0.791 | 0.5% |
+| 1 | waits, drops 4 of 8 | 0.781, 0.779 | 0.2-0.4% | -0.6 to +0.2 | 0.785 | 0.5% |
+| 4 | honest | 0.836, 0.834 | 0.2% | -1.2 [-2.0, -0.4] | 0.831 | 0.2% |
+| 4 | drops data | 0.434, 0.423 | 1.2-1.3% | -2.9 [-4.4, -1.5] | 0.482 | 3.2% |
+| 4 | drops data, reports | 0.424, 0.399 | 1.6-2.0% | -0.9 to -2.4 | 0.436 | 5.4% |
+| 4 | drops reports | 0.832, 0.837 | 0.2-0.3% | -1.2 to -1.3 | 0.833 | 0.5% |
+| 4 | waits, drops 25% | 0.684, 0.683 | 0.8-1.0% | 0.0 to +0.7 | 0.697 | 2.5% |
+| 4 | waits, drops 3 of 8 | 0.656, 0.654 | 0.9-1.3% | +0.8 | 0.665 | 3.1% |
+| 4 | waits, drops 4 of 8 | 0.616, 0.611 | 1.2-1.7% | -0.3 to +0.5 | 0.631 | 2.7% |
+
+- **The rule leaves little for itself to move.** What `failing` would still
+  move is 2% of packets or less early and under 6% late, and none of it is
+  worth more than 0.8 points (the `failing` gain's 95% interval) in any cell.
+  That is a consistency check, not a ceiling: the shadow and the router read
+  the same alarms. **Most of the loss stays.** The best hop in the source's
+  record is still worth 0.853 against 0.742 delivered with one data dropper,
+  and 0.590 against 0.434 with four (`Row.best`, `EARLY`, `--mac-offset` 0,
+  the principal's run on #689).
+- **It gains less than the shadow forecast, within the forecast's interval.**
+  Gain against gain, so the per-frame noise in a worth cancels: the router of
+  #652 (ebde41b9, these fields, `EARLY`, seeds 0-19, one OGM schedule, tracking
+  off against on) delivers 70.2% to 74.2% with one data dropper and 36.0% to
+  43.4% with four, +4.0 and +7.4 points, against the +6.3 and +9.5 forecast
+  below (38736144, before #636). Both sit inside the forecast's 95% intervals,
+  [+3.2, +9.9] and [+6.4, +13.2], at the low end. The cause is not traced;
+  "What it cannot say" lists reasons a router would get less than the shadow.
+  `failing_fields.py` measured 3 to 4 and 4 to 9 points on the same fields.
+- **Plain `ratio` is still worse on top of the rule** on the honest fields,
+  by 1.2 to 1.5 points on average, and by up to 2.9 against four data
+  droppers. Only against radios that wait, by chance or by number, is it
+  level, and never ahead outside noise.
+- **Under tick timing, dropping reports costs the honest mesh nothing
+  measurable:** 0.832 and 0.837 with four such radios against 0.836 and 0.834
+  with none. This sweep runs only `timing="tick"` (`build_field`); under
+  `timing="arrival"` `failing_fields.py` measured -1.3 [-2.1, -0.6] points
+  early with four.
 
 **Setup.** `compromised_sweep.py`'s fields, placement and onset, on a signed
 mesh with tracking on: `insiders` busiest relays, `FLOWS` streams between the
