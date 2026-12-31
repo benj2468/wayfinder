@@ -34,25 +34,33 @@ Not traced: why the built router pays more than §5's prototype. wf-izh1 notes o
 
 ## Traced
 
-🤖 **routing-engineer**: main at 2257e3db, `timing="arrival"` unless said, the scripts in the comments on this bean's PR.
+🤖 **routing-engineer**: main at 2257e3db, the scripts in the comments on this bean's PR. The 24-seed rows are the principal engineer's runs of those scripts (review of #690); they reproduce my own rows where the two overlap.
 
-**The router matches the prototype. The dropper is stronger than §5's.** The bean's two branches split on layout, but the layout is not the cause. The 12 points come from the attacker.
+**The router matches the prototype. Most of the price is the dropper's.** Of the 12 points between §5's 75% and this case's 63%, the layout accounts for about 3, and this dropper's report gate for the rest.
 
-| layout | dropper | seeds | delivered, mean (range) | sent through M |
-|---|---|---|---|---|
-| chosen_flow.py, perfect wires | `ReportDropper`, first 4 of 8 | 0-63 | 62.6% (59 to 69) | |
-| §5's `diamond.py` (lossy shared radio, M carries 1.4% with tracking off) | `ReportDropper`, first 4 of 8 | 0-7 | 63.0% (59 to 67) | 74% |
-| the same, onset 30 s, `tick` | `ReportDropper`, first 4 of 8 | 0-23 | 69.9% (60 to 84) | |
-| the same, onset 30 s, `tick` | §5's `Rev` (from the ml-engineer's `gray5.py`/`even.py` on #621), frames 0-3 of 8 | 0-23 | 73.9% (67 to 83) | 52% |
-| the same, onset 30 s, `tick` | §5's `Even`, frames 0, 2, 4, 6 of 8 | 0-23 | 76.9% (69 to 90) | 46% |
+| layout | dropper | onset, timing | seeds | delivered, mean (range) | sent through M |
+|---|---|---|---|---|---|
+| chosen_flow.py, perfect wires | `ReportDropper`, frames 0-3 of 8 | 25 s, arrival | 0-63 | 62.6% (59 to 69) | |
+| §5's `diamond.py` (lossy shared radio, M carries 1.4% with tracking off) | `ReportDropper`, frames 0-3 of 8 | 25 s, arrival | 0-23 | 66.4% (59 to 85) | |
+| the same | the same | 25 s, tick | 0-23 | 65.9% (61 to 73) | |
+| the same | the same | 30 s, arrival | 0-23 | 69.1% (59 to 81) | |
+| the same | the same | 30 s, tick | 0-23 | 69.7% (60 to 83) | |
+| the same | §5's `Rev` (the ml-engineer's `gray5.py`/`even.py` on #621), frames 0-3 of 8 | 30 s, tick | 0-23 | 73.9% (67 to 83) | 52% |
+| the same | the same | 30 s, arrival | 0-23 | 77.0% (70 to 85) | 46% |
+| the same | `Rev`, frames 0, 2, 4, 6 of 8 | 30 s, tick | 0-23 | 76.9% (69 to 90) | 46% |
+| the same | the same | 30 s, arrival | 0-23 | 76.8% (66 to 87) | 47% |
 
 §5 measured 75% (66 to 82), sending M 51%. Run against §5's own dropper on §5's own layout, the built router gives 74 to 77% and sends M 46 to 52%. So #652 does not depart from the prototype.
 
-What makes this case's dropper stronger, from the rows above, one change at a time (not traced further):
+Where the 12 points go, each from cells that differ in one thing only (not traced further):
 
-- **Onset at 25 s instead of 30 s** (about 5 points, 8 seeds; noisy). N has carried 25 frames when the attack starts, not 50.
-- **Its report gate and run count** (`ReportDropper` against `Rev`, about 4 points).
-- **Dropping frames 0-3 rather than 0, 2, 4, 6** (about 3 points).
+- **The layout, about 3 to 4 points.** This dropper gets 62.6% on `chosen_flow.py`'s perfect wires and 65.9 to 66.4% on `diamond.py` (25 s onset, either timing).
+- **The onset, about 3 points.** 25 s against 30 s: 66.4 against 69.1 (arrival), 65.9 against 69.7 (tick). N has carried 25 frames when the attack starts, not 50.
+- **The timing, under a point** with this dropper (69.1 against 69.7 at 30 s).
+- **The report gate, the largest part: 4 to 8 points.** `ReportDropper` against `Rev`, same frames (0-3), same onset: 69.7 against 73.9 (tick), 69.1 against 77.0 (arrival).
+- **Which frames are dropped, 0 to 3 points.** Both `ReportDropper` and `Rev` drop frames 0-3 of 8, so this is not a difference between them. Under `Rev`, frames 0, 2, 4, 6 against 0-3: 76.9 against 73.9 (tick), 76.8 against 77.0 (arrival).
+
+Which of these patterns §5's 75% used is not known. Neither `Rev` pattern is it to the digit, and the security-engineer's by-number run on #621 reported 79.3% for 4 of 8, so §5's figure came from a third script.
 
 One cycle, `diamond.py` seed 0: S holds M for 100 to 110 s while N's alarm fades unused, then holds N for 24 to 55 s until N's alarm comes back.
 
@@ -60,7 +68,8 @@ The lowest mean of 4 consecutive seeds over seeds 0-63 is 60.3%, and the highest
 
 **Ben's decision.** Neither branch above fits exactly. This is the first one: the router works as designed, and the price depends on the attacker.
 
-- **A, recommended: accept this dropper's price.** Design 71 §8 decision 2 records 63% on average against this dropper, and 60% as the floor of a mean of 4 seeds. `CHOSEN_FLOW_ACCEPTED` moves from 0.75 to 0.60, and the case and design 09 §8.16 read `BY DESIGN`. Why: the rule is as built and as reviewed. Decision 2's own argument still holds, because any rule that acts on missing reports can be fed missing reports. On the random fields the same dropper costs about a point.
+- **A, recommended: accept this dropper's price.** Design 71 §8 decision 2 records 63% on average against this dropper, and 60% as the floor of a mean of 4 seeds. `CHOSEN_FLOW_ACCEPTED` moves from 0.75 to 0.60, and the case and design 09 §8.16 read `BY DESIGN`. Why: the rule is as built and as reviewed. Decision 2's own argument still holds, because any rule that acts on missing reports can be fed missing reports. Two things for weighing it: 0.60 is the observed floor (60.3%), so the case would then flag only a loss of several points; and nobody has looked for a dropper stronger than this one.
+  Not measured: this dropper (40 frames, then 4 of 8 by number) on the random fields. The nearest measurement is wf-izh1's 16-frame by-number droppers, where the dropper costs the mesh 19 to 27 points and the rule wins 2 to 7 of them back.
 - **B: make the rule pay less against it.** That is new routing semantics, for example a hop's alarm fading more slowly while it is unused, so a design doc comes before any code. Nothing measured here says what B would win back or what it would cost elsewhere.
 
 A's edits wait for Ben's choice. Once he chooses, the PR is small: `red_team.py`, `test_red_team.py`, design 71 §8 and design 09 §8.16.
