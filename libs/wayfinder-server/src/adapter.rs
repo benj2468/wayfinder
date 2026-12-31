@@ -1000,6 +1000,10 @@ impl<
                 .as_ref()
                 .map(|kp| kp.x_pubkey().to_vec())
                 .unwrap_or_default(),
+            own_key_binding_sig: identity
+                .as_ref()
+                .map(|kp| kp.key_binding_sig().to_vec())
+                .unwrap_or_default(),
             // Reported with the posture rather than with the auth block below,
             // because a revoked node *has* no auth block — dropping the
             // certificate is what going inert means. Without it here, the one

@@ -831,6 +831,10 @@ pub struct SecurityStatusData {
     /// This node's own X25519 public key, on the same terms as
     /// [`own_ed_pubkey`](Self::own_ed_pubkey).
     pub own_x_pubkey: Vec<u8>,
+    /// This node's key binding over its two keys (design 75 §4.2), for a
+    /// client enrolling it on its behalf; empty exactly when
+    /// [`own_ed_pubkey`](Self::own_ed_pubkey) is.
+    pub own_key_binding_sig: Vec<u8>,
     /// Whether this node has been revoked from the mesh and is inert as a
     /// result — distinct from "fail-closed and never enrolled", which needs a
     /// different remedy.
@@ -2439,6 +2443,7 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                 }),
                 own_ed_pubkey: s.own_ed_pubkey,
                 own_x_pubkey: s.own_x_pubkey,
+                own_key_binding_sig: s.own_key_binding_sig,
                 self_revoked: s.self_revoked,
                 self_revocation_not_after: s.self_revocation_not_after,
                 cert_due_renewal: s.cert_due_renewal,
@@ -4868,12 +4873,13 @@ mod tests {
         );
         assert_eq!(
             Audited::Mutation,
-            audited(&RequestKind::SubmitCsr(SubmitCsrRequest {
+            audited(&RequestKind::SubmitCsr(Box::new(SubmitCsrRequest {
                 node_mac: Vec::new(),
                 ed_pubkey: Vec::new(),
                 x_pubkey: Vec::new(),
                 enrollment_token: String::new(),
-            }))
+                key_binding_sig: Vec::new(),
+            })))
         );
         assert_eq!(
             Audited::Mutation,

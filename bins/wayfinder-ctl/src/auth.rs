@@ -314,7 +314,13 @@ async fn poll_enroll(
     token: &str,
 ) -> anyhow::Result<CsrIssued> {
     let resp = client
-        .submit_csr(mac, &kp.ed_pubkey(), &kp.x_pubkey(), token)
+        .submit_csr(
+            mac,
+            &kp.ed_pubkey(),
+            &kp.x_pubkey(),
+            &kp.key_binding_sig(),
+            token,
+        )
         .await
         .context("enrollment (submit_csr) failed")?;
     match resp.outcome {

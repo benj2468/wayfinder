@@ -66,6 +66,11 @@ const MOCK_ED_PUBKEY: [u8; 32] = [0x11; 32];
 /// The mock node's own X25519 key; see [`MOCK_ED_PUBKEY`].
 const MOCK_X_PUBKEY: [u8; 32] = [0x22; 32];
 
+/// The mock node's key binding (design 75); see [`MOCK_ED_PUBKEY`]. Not a real
+/// signature, since the keys above come from no seed: what a test checks is
+/// that an enrolling client carries these bytes, not that they verify.
+const MOCK_KEY_BINDING_SIG: [u8; 64] = [0x33; 64];
+
 /// The mesh root seed of [`Mock::authority`]. A test fixture, never a real key.
 const MESH_ROOT_SEED: [u8; 32] = [0x33; 32];
 
@@ -166,6 +171,7 @@ impl Default for Mock {
                 enrollment: None,
                 own_ed_pubkey: MOCK_ED_PUBKEY.to_vec(),
                 own_x_pubkey: MOCK_X_PUBKEY.to_vec(),
+                own_key_binding_sig: MOCK_KEY_BINDING_SIG.to_vec(),
                 self_revoked: false,
                 self_revocation_not_after: 0,
                 // Enrolled online, so the node knows where it renews — the
@@ -215,6 +221,7 @@ impl Mock {
                 // populated even though every other identity field is empty.
                 own_ed_pubkey: MOCK_ED_PUBKEY.to_vec(),
                 own_x_pubkey: MOCK_X_PUBKEY.to_vec(),
+                own_key_binding_sig: MOCK_KEY_BINDING_SIG.to_vec(),
                 self_revoked: false,
                 self_revocation_not_after: 0,
                 // Never enrolled, so nowhere to renew: the credential and the
@@ -797,6 +804,7 @@ impl RouterWrites for Mock {
             let kp = wayfinder_auth::Keypair::from_seed(&seed);
             self.security.own_ed_pubkey = kp.ed_pubkey().to_vec();
             self.security.own_x_pubkey = kp.x_pubkey().to_vec();
+            self.security.own_key_binding_sig = kp.key_binding_sig().to_vec();
         }
         // Certifying the identity already held (an empty seed) must keep the
         // address that identity runs under, exactly as `RouterAdapter::set_auth`

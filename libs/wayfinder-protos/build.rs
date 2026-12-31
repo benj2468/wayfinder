@@ -30,6 +30,9 @@ fn main() {
     // The same, for the firmware manifest: two byte strings and a build id
     // that only `BeginFirmwareUpdate` carries.
     config.boxed(".wayfinder.v1alpha.BeginFirmwareUpdateRequest.manifest");
+    // The same, for a certificate request: four byte strings and a token, which
+    // its key binding (design 75) pushed past the threshold by itself.
+    config.boxed(".wayfinder.v1alpha.WayfinderRequest.request.submit_csr");
 
     config
         .include_file("_includes.rs")
