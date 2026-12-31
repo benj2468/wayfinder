@@ -64,20 +64,15 @@ worth.
   run. A hole that exists only with a debug flag, a test-only constructor or a
   config no deployment uses is at most `low`, and the bean says so.
 
-### Disclosure
+### Severity: critical
 
-This repository is public, so a bean is a published advisory. A finding is
-**critical** when an outsider, with nothing a member holds, can gain
-membership or management access, forge routes for the whole mesh, or take over
-the CA. A finding of any severity is also critical if its PoC would work
+A finding is **critical** when an outsider, with nothing a member holds, can
+gain membership or management access, forge routes for the whole mesh, or take
+over the CA. A finding of any severity is also critical if its PoC would work
 against a surface the deployed CA or dashboard exposes to the internet (its
-management API, the web dashboard): a pushed branch is already published.
-For a critical finding, **file nothing on GitHub**: no bean, no PR, no
-log comment, nothing in a commit. Finish with
-`RESULT: blocked critical finding for Ben: <surface>, no details on GitHub`
-and put the full finding, PoC included, only in your run's output. That output
-stays in the run's transcript on Ben's server. Ben decides how it is filed.
-Every other severity is filed as a bean as usual.
+management API, the web dashboard). File a critical finding as a bean like any
+other, at priority `critical`, and name it in your run's `RESULT:` line so Ben
+sees it first.
 
 ## Standing work: attack a surface
 
@@ -149,13 +144,12 @@ most valuable findings you can make.
 --tag type::security --tag found-by::pentest --tag area::<area>`.
 Never add an `agent::*` tag (`rules.md`). Priority follows severity:
 
+- `critical`: see Severity: critical above.
 - `high`: a member or management client escalates privilege; one frame or
   request takes a node down; one node partitions or black-holes others.
 - `normal`: a bounded denial of service; a leak of metadata or state that the
   design says is withheld.
 - `low`: hardening, or a hole that needs a configuration no deployment uses.
-
-(Critical findings are never filed. See Disclosure.)
 
 The body states, in this order:
 
