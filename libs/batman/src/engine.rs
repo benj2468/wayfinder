@@ -759,7 +759,7 @@ impl<
     /// root (design 41). `None` when nothing is known, which ranks as clean,
     /// and always on an authenticated mesh, where echoes are not counted.
     pub fn echo_ratio(&self, neighbor: Mac) -> Option<(u8, u8)> {
-        if self.require_proof {
+        if self.require_proof && proto231() == 0 {
             None
         } else {
             self.symmetry.echo_ratio(neighbor)
@@ -790,7 +790,7 @@ impl<
     /// a neighbor usable re-runs selection. It does not reset Trickle: what we
     /// advertise has not changed.
     pub(crate) fn note_echo(&mut self, now: core::time::Duration, neighbor: Mac, seqno: u32) {
-        if self.require_proof {
+        if self.require_proof && proto231() == 0 {
             return;
         }
         let was = self.hears_us(neighbor);
@@ -842,7 +842,8 @@ impl<
             return false;
         };
         let orig = ogm.orig;
-        if self.require_proof
+        let old = proto231() == 0 || proto231() == 2 && self.self_ident.0[5] & 1 == 1;
+        if self.require_proof && old
             || ogm.version != BATMAN_VERSION
             || orig != frame.src
             || orig == self.self_ident
@@ -8491,4 +8492,18 @@ mod tests {
         );
         assert!(!engine.keepalive_missed(secs(3600), mac(2)));
     }
+}
+
+/// Prototype only (design 76, not for merge): `PROTO231` selects the arm.
+/// 0 or unset: as `main`. 1: send and count `OgmEcho` on an authenticated
+/// mesh. 2: as 1, but nodes whose last MAC byte is odd send none (old build).
+fn proto231() -> u8 {
+    extern crate std;
+    static ARM: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ARM.get_or_init(|| {
+        std::env::var("PROTO231")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
 }
