@@ -316,6 +316,16 @@ STREAM_START_S = 10.0
 """When every stream starts, once most fields' routes have settled."""
 
 
+def dropping(t_s: float, on_off_s: float | None) -> bool:
+    """Whether the insider misbehaves at `t_s`: always from `ONSET_S`, or with
+    `on_off_s`, for that long and then honestly for as long, in turn."""
+    if on_off_s is not None and not on_off_s > 0.0:
+        raise ValueError(f"on_off_s={on_off_s} is not a period > 0")
+    if t_s < ONSET_S:
+        return False
+    return on_off_s is None or int((t_s - ONSET_S) // on_off_s) % 2 == 0
+
+
 def cells_of(
     verdicts: Iterable[tuple[Any, Iterable[tuple[float, float]]]],
     polls: Sequence[Poll],
@@ -423,6 +433,7 @@ def run_episode(
     attacked: bool,
     behaviours: tuple[str, ...] = ("selective_forwarding", "grayhole"),
     window_s: float = 60.0,
+    on_off_s: float | None = None,
 ) -> Episode:
     """Draw `seed`'s field (faded, if given `FadingRanges`) with one insider on its busiest relay, add three to
     eight background streams between honest radios, run it (or its honest
@@ -431,8 +442,13 @@ def run_episode(
 
     A delivery report travels back over the route the tables give at that
     instant: it is lost at each hop with the channel's own probability, and
-    always at an insider, which drops reports like data."""
+    always at an insider, which drops reports like data.
+
+    With `on_off_s`, the insider misbehaves only in alternate periods of that
+    length from the onset (`dropping`), reports included, and is honest in
+    between."""
     from wayfinder_sim import delivery
+    from wayfinder_sim.insider import Insider
     from wayfinder_sim.randomise import AttackRanges, TrafficRanges, draw_field
 
     from .generate import _advance
@@ -448,6 +464,14 @@ def run_episode(
     )
     (insider,) = drawn.insiders
     sim = (drawn if attacked else honest_twin(drawn)).build_simulation()
+    # Past the window, so its last packets are judged by report, not cut off.
+    end_s = ONSET_S + window_s + 15.0
+    if attacked and on_off_s is not None:
+        # The latest `misbehave` wins, so each call switches the firmware.
+        honest_firmware = Insider(frozenset())
+        for k, at_s in enumerate(np.arange(ONSET_S + on_off_s, end_s, on_off_s)):
+            firmware = insider.insider if k % 2 else honest_firmware
+            sim.misbehave(insider.node, firmware, at_s=float(at_s))
     rng = Random(f"{seed}:background")
     honest = [n for n in drawn.names if n != insider.node]
     for _ in range(rng.randint(3, 8)):
@@ -461,8 +485,6 @@ def run_episode(
         )
     names = {bytes(sim.mac(n).bytes): n for n in sim.node_names}
     ends = {f.src for f in sim.flows} | {f.dest for f in sim.flows}
-    # Past the window, so its last packets are judged by report, not cut off.
-    end_s = ONSET_S + window_s + 15.0
     polls = []
     for t in np.arange(STREAM_START_S, end_s + 1e-9, 1.0):
         _advance(sim, float(t))
@@ -476,7 +498,7 @@ def run_episode(
         route = polls[i].route(flow.dest, flow.src)
         if route is None:
             return False
-        turned = attacked and t_s >= ONSET_S
+        turned = attacked and dropping(t_s, on_off_s)
         if turned and any(h.receiver == insider.node for h in route[:-1]):
             return False
         return all(
@@ -609,6 +631,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--false-alarms", type=float, default=0.05)
     parser.add_argument("--min-withheld", type=int, default=20)
     parser.add_argument("--jobs", type=int, default=None)
+    parser.add_argument(
+        "--on-off",
+        type=float,
+        action="append",
+        default=[],
+        metavar="SECONDS",
+        help="also test the insider dropping for SECONDS, then not, in turn; repeatable",
+    )
     args = parser.parse_args(argv)
 
     from wayfinder_sim.randomise import FadingRanges
@@ -629,6 +659,10 @@ def main(argv: list[str] | None = None) -> int:
         calibrate = list(pool.map(honest, args.calibrate_seeds))
         clean = list(pool.map(honest, args.test_seeds))
         attacked = list(pool.map(partial(run, attacked=True), args.test_seeds))
+        cycled = {
+            p: list(pool.map(partial(run, attacked=True, on_off_s=p), args.test_seeds))
+            for p in args.on_off
+        }
 
     print(
         f"{args.field} fields{', faded' if args.fading else ''}: fitted on {len(fit)} honest meshes, threshold from "
@@ -642,6 +676,17 @@ def main(argv: list[str] | None = None) -> int:
         for b in ("selective_forwarding", "grayhole")
     }
     groups["fewer withheld"] = [e for e in attacked if e.withheld < args.min_withheld]
+    for p, episodes in cycled.items():
+        for b in ("selective_forwarding", "grayhole"):
+            groups[f"{b}, {p:g} s on / {p:g} s off, ≥ {args.min_withheld} withheld"] = [
+                e
+                for e in episodes
+                if e.withheld >= args.min_withheld and e.behaviour == b
+            ]
+        # the floor drops more insiders the more they pause; report them, not lose them
+        groups[f"{p:g} s on / {p:g} s off, fewer withheld"] = [
+            e for e in episodes if e.withheld < args.min_withheld
+        ]
     for condition, meaning in CONDITIONS.items():
         loss = LinkLoss.fit([c for e in fit for c in e.cells[condition]])
         curve = ", ".join(
