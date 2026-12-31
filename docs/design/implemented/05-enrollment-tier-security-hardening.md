@@ -144,14 +144,23 @@ credential.
    It does forbid enrolling a node on behalf of another, which `authz.rs:150`
    currently documents as deliberately allowed; see §6.
 
-**Implemented: items 1–3.** `MAX_HELD_CSRS = 128` bounds `held` by count
-(`libs/wayfinder-server/src/authority.rs`), and a full queue refuses the new
-entry with a `warn!` naming the offending MAC rather than evicting an
-incumbent — closing the memory-exhaustion consequence. Covered by
+**Implemented: items 1–3.** `MAX_HELD_CSRS = 128` bounds the `Pending` rows
+of `held` by count (`libs/wayfinder-server/src/authority.rs`), and a full
+queue refuses the new entry with a `warn!` naming the offending MAC rather
+than evicting an incumbent — closing the memory-exhaustion consequence for an
+anonymous client. The store's total is 128 pending rows plus every row an
+operator approved or denied in the last `pending_ttl_secs`, so only operator
+decisions grow it past the cap. Covered by
 `authority::tests::a_full_held_csr_queue_refuses_new_requests_rather_than_evicting`
 (fills the queue, confirms the newcomer is refused and nothing evicted, and
 that an incumbent's own re-poll/collect path still works through a full
 queue).
+
+The cap counts `Pending` rows only (wf-rz93). It first counted every held
+row, so an operator who drained a flood by denying it kept the queue shut for
+another `pending_ttl_secs` behind an empty `list_pending`. Decided rows exist
+only by an operator's action, so they need no anonymous bound. Covered by
+`authority::tests::deciding_every_held_csr_reopens_a_full_queue`.
 
 Item 3 (the per-source limiter) is also in: `EnrollmentLimiter`
 (`libs/wayfinder-server/src/transport.rs`) is a token bucket per source IP —
