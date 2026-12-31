@@ -32,22 +32,32 @@ send another way; `ratio` is plain `ratio` over the rule in points:
 | 4 | waits, drops 3 of 8 | 0.656, 0.654 | 0.9-1.3% | +0.8 | 0.665 | 3.1% |
 | 4 | waits, drops 4 of 8 | 0.616, 0.611 | 1.2-1.7% | -0.3 to +0.5 | 0.631 | 2.7% |
 
-- **The rule leaves nothing to move.** What `failing` would still move is under
-  2% of packets early and under 6% late, and none of it is worth more than 0.8
-  points (the `failing` gain's 95% interval) in any cell.
-- **It delivers less than the shadow promised, by about 2 points.** Early, the
-  table below put one data dropper's routes at 0.69-0.71 plus 6.3 points and
-  four at 0.35-0.36 plus 9.5, about 0.76 and 0.45; the router gives 0.74 and
-  0.42-0.43. Part of that gap is the per-frame noise the old `in_use` left
-  out (0.3 to 1.9 points, below); the rest is not traced. Late, the old
-  table's 0.692 + 8.0 and 0.375 + 13.2 against 0.749 and 0.482 is the same 2
-  to 3 points, but on a router before #636 too, so not like for like.
+- **The rule leaves little for itself to move.** What `failing` would still
+  move is 2% of packets or less early and under 6% late, and none of it is
+  worth more than 0.8 points (the `failing` gain's 95% interval) in any cell.
+  That is a consistency check, not a ceiling: the shadow and the router read
+  the same alarms. **Most of the loss stays.** The best hop in the source's
+  record is still worth 0.853 against 0.742 delivered with one data dropper,
+  and 0.590 against 0.434 with four (`Row.best`, `EARLY`, `--mac-offset` 0,
+  the principal's run on #689).
+- **It gains less than the shadow forecast, within the forecast's interval.**
+  Gain against gain, so the per-frame noise in a worth cancels: the router of
+  #652 (ebde41b9, these fields, `EARLY`, seeds 0-19, one OGM schedule, tracking
+  off against on) delivers 70.2% to 74.2% with one data dropper and 36.0% to
+  43.4% with four, +4.0 and +7.4 points, against the +6.3 and +9.5 forecast
+  below (38736144, before #636). Both sit inside the forecast's 95% intervals,
+  [+3.2, +9.9] and [+6.4, +13.2], at the low end. The cause is not traced;
+  "What it cannot say" lists reasons a router would get less than the shadow.
+  `failing_fields.py` measured 3 to 4 and 4 to 9 points on the same fields.
 - **Plain `ratio` is still worse on top of the rule** on the honest fields,
   by 1.2 to 1.5 points on average, and by up to 2.9 against four data
-  droppers. Only against radios that wait and drop by number is it level, and
-  never ahead outside noise.
-- **Dropping reports still costs the honest mesh nothing measurable:** 0.832
-  and 0.837 with four such radios against 0.836 and 0.834 with none.
+  droppers. Only against radios that wait, by chance or by number, is it
+  level, and never ahead outside noise.
+- **Under tick timing, dropping reports costs the honest mesh nothing
+  measurable:** 0.832 and 0.837 with four such radios against 0.836 and 0.834
+  with none. This sweep runs only `timing="tick"` (`build_field`); under
+  `timing="arrival"` `failing_fields.py` measured -1.3 [-2.1, -0.6] points
+  early with four.
 
 **Setup.** `compromised_sweep.py`'s fields, placement and onset, on a signed
 mesh with tracking on: `insiders` busiest relays, `FLOWS` streams between the
