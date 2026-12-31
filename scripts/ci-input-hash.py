@@ -15,6 +15,8 @@ What goes in:
   `.cargo/config.toml`;
 - `.github/workflows/ci.yml` and `containers/testenv.Dockerfile`, the job
   definitions and the image (and so the toolchain) they run in;
+- the same closure of every `--also-package`, a root-workspace package whose
+  binary the job runs beside its own (test-python runs `wayfinderctl`);
 - any extra git pathspecs the job names, for inputs that aren't Rust crates.
 
 Registry dependencies need no walking: `Cargo.lock` pins them. The graph comes
@@ -101,9 +103,13 @@ def ls_files(repo, pathspecs):
     return sorted(out.splitlines())
 
 
-def input_hash(repo, manifest, package, extra):
+def input_hash(repo, manifest, package, extra, also=()):
     repo = Path(repo).resolve()
     crates, workspaces = crate_closure(Path(manifest).resolve(), package)
+    for name in also:
+        more, more_ws = crate_closure(repo / "Cargo.toml", name)
+        crates += more
+        workspaces += more_ws
 
     def rel(path):
         return str(path.relative_to(repo))
@@ -117,6 +123,8 @@ def input_hash(repo, manifest, package, extra):
 
     digest = hashlib.sha256()
     digest.update(f"package {package}\n".encode())
+    for name in also:
+        digest.update(f"also {name}\n".encode())
     for line in ls_files(repo, sorted(set(pathspecs))):
         digest.update(line.encode() + b"\n")
     return digest.hexdigest()
@@ -131,6 +139,12 @@ def main():
         help="manifest of the workspace (or crate) to start from",
     )
     ap.add_argument(
+        "--also-package",
+        action="append",
+        default=[],
+        help="root-workspace package the job also runs (repeatable)",
+    )
+    ap.add_argument(
         "--extra",
         action="append",
         default=[],
@@ -143,7 +157,11 @@ def main():
         capture_output=True,
         text=True,
     ).stdout.strip()
-    print(input_hash(repo, args.manifest_path, args.package, args.extra))
+    print(
+        input_hash(
+            repo, args.manifest_path, args.package, args.extra, args.also_package
+        )
+    )
 
 
 if __name__ == "__main__":
