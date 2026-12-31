@@ -117,12 +117,13 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    offers as a last resort (TQ 0 after too few hops to explain it): taking one
    of those can close a loop. Its own numbers, like those of a neighbour this
    node sends no data to, make another path late only if that path's neighbour
-   has gone quiet. Once this node has re-flooded the newest seqno
+   has gone quiet. Once this node has re-flooded a seqno, and until it re-floods
+   a newer one
    (`note_reflooded`, called by the router when the frame leaves), it only
    moves to a neighbour that offered more for that seqno than it advertised
    (TQ, or TTL where both are 0), or a loop can close that nobody hears about
    (`docs/design/implemented/47-loop-free-selection.md` §11). A refused next hop
-   that still brings the newest number holds it to the same, and before the
+   that still brings the newest number any usable neighbour has holds it to the same, and before the
    re-flood it yields only to an offer of that number (design 36 §11.1). So does
    a failing one, but by rank: an older offer goes behind it. One selection
    serves both forwarding (`next_hop`) and the reported `best_next_hop`/
@@ -131,9 +132,12 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
 5. Folds the OGM's multicast TVLV into `mcast_members` (authoritative per
    originator, so dropped groups are pruned).
 6. Re-floods the first copy of each seqno with decremented TTL, preserving the
-   TVLV tail verbatim. A copy from a neighbour this node sends no data to does
-   not count as the first (`reflood_due`): it would put a new number on an old
-   offer, which keeps a ring of three alive. The re-flood describes the path this node would forward
+   TVLV tail verbatim. A copy from a neighbour this node cannot send data to
+   (unproven, not shown to hear us, or on a `tx_data`-off link) does not count
+   as the first, and the number stays owed until one that it can brings it
+   (`carries_data`, `unflooded`), even after a newer number has overtaken it:
+   passing it on would put a new number on an
+   old offer, which keeps a ring of three alive. The re-flood describes the path this node would forward
    on, not the one the copy arrived on: `PrevSender` is `next_hop(orig)`, the TQ
    is clamped to that path's, and with no next hop, or one this node sends no
    data to, nothing is sent. At TQ 0 the
@@ -142,6 +146,15 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    copy from a refused neighbour, or one that says the route was given up (TQ 0
    after few hops), does not count as the first while a better route is in use,
    unless no other came for `SINK_AFTER_OGMS` numbers; it then goes out at TQ 0.
+   A refused neighbour carries data, so where it is the only way its copy goes
+   out at once, at TQ 0. The two counts are not one: `unflooded` is every number
+   owed since the last re-flood, lost ones and those of the originator's other
+   radios included, and says which offer binds selection. `withheld` is those of
+   them that a refused or given-up copy brought, each counted once however often it
+   is repeated (`last_withheld`), and ends the wait. Only a number
+   going out (`pass_on`) or a restarted high-water resets `withheld`. The bound
+   (`advertised_tq`, `advertised_ttl`) is cleared by those two, and by
+   `unflooded` saturating, never by a number that is only owed or withheld.
    Naming the copy's sender looped two nodes across a one-way link (#120,
    `docs/design/implemented/29-relay-advertises-its-own-path.md`). The router
    then holds the re-flood for a random time, and `refresh_reflood` rewrites

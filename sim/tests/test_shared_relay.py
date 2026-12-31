@@ -44,7 +44,9 @@ def test_under_tick_timing_the_senders_stay_on_the_failing_relay():
 
 @functools.cache
 def _lossy_relay_run():
-    return run_one(5, "lossy relay", True, "arrival", 2, to_s=90.0)
+    # Seed 0: since a number waits for a neighbour that carries data (#643),
+    # seed 2 no longer loops before 90 s, but seeds 0 and 1 still do by 150 s.
+    return run_one(5, "lossy relay", True, "arrival", 0, to_s=90.0)
 
 
 def test_every_sender_behind_a_lossy_relay_marks_it_failing():

@@ -634,7 +634,7 @@ Sim tests:
   path does take over from a refused neighbour. The hops are read from the
   advert's TTL, which no signature covers, like the TQ itself.
 - **A refused next hop yields only to an offer that cannot lead back.** While it
-  still brings the newest number, the node leaves it only for an offer of that
+  still brings the newest number any usable neighbour has, the node leaves it only for an offer of that
   same number, and once it has passed that number on, only for one that beats
   what it advertised (`select_path`). Nodes that share a relay refuse it
   together, and each still holds what the others offered while they used it.
@@ -652,7 +652,9 @@ Sim tests:
   that hears the tunnel as well as its own good route would pass that copy on as
   worthless, and so tell the next node that it has no route. It now holds back
   while its route in use is a good one, and passes on the number when another
-  neighbour brings it.
+  neighbour that can carry data brings it. The wait is counted in numbers held
+  back (`OriginatorRecord::withheld`), whoever brought them first and however
+  often: a tunnel that sent each advert four times used to end it.
 
   **A copy that says the route was given up waits the same way**, if this node's
   own route has TQ left. The node that refuses the tunnel makes such a copy, and
@@ -712,6 +714,7 @@ Sim tests:
   cannot be sent on goes behind a refused neighbour, which may still deliver. A
   next hop that gets no data sets no bound in `select_path`, refused or not. Its
   copy of an advert neither ends the wait for a better copy nor starts it again.
+  The same goes for a neighbour that has not proven itself.
 
 ### 11.2 The attacks
 
@@ -773,10 +776,16 @@ the rule in `select_path`:
 **The second row is a GAP in the battery**
 (`attack_wormhole_beside_lossy_links`, wf-7acx). It allows the tunnel 12% of the
 time, and asks for 85% of what arrives without a tunnel. Seeds 5 and 9 of 0-9
-miss that, and 6 of 60. With an advert schedule drawn for each seed (wf-chj7) it is
-seed 6, and 5 of 60, with the route held 7% of the time on average and 13% at
-worst. The rule in `select_path` causes most of this: without
-it, it was 1 of 60. Probably a lost honest advert leaves `field` no offer of the
+missed that, and 6 of 60. With an advert schedule drawn for each seed (wf-chj7) it
+was seed 6, and 5 of 60, with the route held 7% of the time on average and 13% at
+worst. The rule in `select_path` caused most of this: without it, it was 1 of 60.
+Since a number is passed on only when a neighbour that can carry data brings it
+(design 29 §8), it is 1 of 60 with the rule too (seed 40, measured before wf-chj7).
+The tunnel then held the route 6.6% of the time and 12% at worst. Why it
+improved was not traced, and on wf-chj7's schedules it did not: seed 6 still
+misses, with the same 7% and 13%, so the case stays a GAP.
+
+The runs that miss are probably those where a lost honest advert leaves `field` no offer of the
 newest number, so it stays on the tunnel for another round (from reading, not
 traced).
 
