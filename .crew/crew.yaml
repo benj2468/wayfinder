@@ -144,6 +144,10 @@ roles:
     title: principal-engineer
     prompt: scripts/agents/principal-engineer.md
     model: fable
+    # Rounds 2 and 3 of a PR that touches no gate mostly check that requested
+    # changes were made: half of all reviews, and Fable's were $385 of the
+    # team's ~$880 from 2026-12-25 to 12-31. Round 1 and gated PRs stay on Fable.
+    reReviewModel: claude-opus-5-5
     budgetUsd: 10
 gates:
   - name: keys-credentials-wire
