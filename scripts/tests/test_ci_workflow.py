@@ -4,6 +4,7 @@ import fnmatch
 import importlib.util
 import re
 import shlex
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -185,3 +186,65 @@ def test_nothing_runs_npms_newest_release():
         for path in files
         if re.search(r"\bnpx\b|\bnpm (i|install|exec)\b", path.read_text())
     ]
+
+
+def changes_code(*changed):
+    """What the `changes` job's `code=$(…)` line leaves in `$code` for these
+    changed paths: empty means nothing but skippable files changed."""
+    line = re.search(r"^\s*(code=\$\(.*)$", WORKFLOW, re.MULTILINE)[1]
+    script = f'set -eo pipefail\nchanged="$1"\n{line}\nprintf %s "$code"'
+    return subprocess.run(
+        ["bash", "-c", script, "bash", "\n".join(changed)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        [".beans/wf-1234--x.md"],
+        [".beans.yml"],
+        ["docs/design/76-x.md"],
+        ["README.md", "libs/batman/CLAUDE.md", ".beans/wf-1234--x.md"],
+    ],
+)
+def test_a_change_to_only_prose_builds_nothing(changed):
+    assert changes_code(*changed) == ""
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param(["libs/batman/src/lib.rs"], id="control"),
+        ["docs/design/76-x.md", "libs/batman/src/lib.rs"],
+        # Rendered into the site and read by scripts/tests/test_render_site.py.
+        ["www/content.md"],
+        ["docs/design/diagram.svg"],
+        ["notes.md.in"],
+    ],
+)
+def test_a_change_to_anything_else_builds_everything(changed):
+    assert changes_code(*changed) != ""
+
+
+def test_renaming_code_to_markdown_builds_everything(tmp_path):
+    """Git's rename detection prints only a rename's new name, so without
+    `--no-renames` a source file renamed to `*.md` would hide the deletion."""
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (tmp_path / "lib.rs").write_text("fn main() {}\n" * 20)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "a"], check=True)
+    subprocess.run([*git, "mv", "lib.rs", "lib.md"], check=True)
+    subprocess.run([*git, "commit", "-qm", "b"], check=True)
+    line = re.search(r"^\s*(changed=\$\(git diff .*)$", WORKFLOW, re.MULTILINE)[1]
+    changed = subprocess.run(
+        ["bash", "-c", f'base=HEAD^1\n{line}\nprintf %s "$changed"'],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert changes_code(*changed.splitlines()) != ""
