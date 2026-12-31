@@ -5,10 +5,10 @@ status: draft
 type: bug
 priority: normal
 tags:
-    - area::auth
     - effort::M
+    - agent::security
 created_at: 2026-12-25T00:54:02Z
-updated_at: 2026-12-25T00:54:02Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 🤖 Found while measuring design 65.

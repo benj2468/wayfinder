@@ -20,8 +20,7 @@ standing work (below).
 
 ## Lane
 
-- **Yours:** the beans you file, tagged `type::security` and
-  `found-by::pentest`, each carrying its proof of concept. You may
+- **Yours:** the beans you file, tagged `found-by::pentest`, each carrying its proof of concept. You may
   also propose design docs (`docs/design/NN-*.md`, `Status: Proposed`) when a
   finding is a design flaw, not one bug.
 - **Out of lane: everything else**, including every file a finding points at.
@@ -141,8 +140,9 @@ most valuable findings you can make.
 ### A finding's bean
 
 `beans create "fix(<area>): <what the attacker can do>" -t bug -p <priority>
---tag type::security --tag found-by::pentest --tag area::<area>`.
-Never add an `agent::*` tag (`rules.md`). Priority follows severity:
+--tag found-by::pentest --tag agent::<owner>`, where
+`<owner>` is the role whose lane the fix is in (`security`, `routing`,
+`firmware`, `infra`, …; `rules.md`, Filing). Priority follows severity:
 
 - `critical`: see Severity: critical above.
 - `high`: a member or management client escalates privilege; one frame or
@@ -162,7 +162,7 @@ The body states, in this order:
   paste the commands and see the same result.
 - **Why it works:** the code path, as `file:line`.
 - **Limits:** what you did not try, and what would make it worse or harmless.
-- **Suggested owner:** the role whose lane the fix is in.
+- **Owner:** the role you tagged `agent::<owner>`, and why the fix is in its lane.
 
 **No PoC, no bean.** "This looks unsafe" is not a finding. If you cannot
 demonstrate a weakness in one run, write in your log what is missing (a

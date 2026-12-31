@@ -5,9 +5,9 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::auth
+    - agent::security
 created_at: 2026-12-31T13:50:26Z
-updated_at: 2026-12-31T13:50:26Z
+updated_at: 2026-12-31T14:10:29Z
 ---
 
 Lazy certificate distribution sends an 8-byte fingerprint in an OGM instead of the 156-byte certificate. It saves bytes only when every node's cache holds every member. When a cache does not, the node drops OGMs it cannot verify and loses routes, and the recovery traffic rises exactly when the network is worst:

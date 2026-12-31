@@ -5,10 +5,9 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::routing
-    - area::sim
+    - agent::routing
 created_at: 2026-12-29T01:00:00Z
-updated_at: 2026-12-30T06:30:29Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 🤖 **ml-engineer**: found while tracing wf-w0xy. After a relay dies, flows deliver less than the links would allow, and the source's originator table points at the TQ rather than at path selection.

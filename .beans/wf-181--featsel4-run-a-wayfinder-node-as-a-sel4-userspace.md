@@ -5,11 +5,11 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - 'area::embedded'
-    - 'effort::L'
+    - effort::L
     - needs-design
+    - agent::firmware
 created_at: 2026-11-29T18:09:25Z
-updated_at: 2026-11-29T18:09:25Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 seL4 now has first-party Rust support for userspace ([docs](https://docs.sel4.systems/projects/rust/), [`seL4/rust-sel4`](https://github.com/seL4/rust-sel4)). The routing core is already `#![no_std]` and heap-free, and `wayfinder-embedded-driver` is HAL-agnostic, so a wayfinder node should run as a seL4 userspace component the same way it runs on the nRF, STM32 and ESP32 boards.

@@ -5,9 +5,9 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::ci
+    - agent::infra
 created_at: 2026-12-22T18:00:00Z
-updated_at: 2026-12-22T18:00:00Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 The only tests that send a request through `PyManagementServer.serve` and `LiveRun`'s management wiring are the `needs_ctl` cases in `sim/tests/test_live.py`: `wayfinderctl` reading a live node's routes (open and authenticated mesh), and a node's alarms being its own. They need the `wayfinderctl` binary, and CI's `test-python` job does not build it, so CI skips all three. They run and pass where it is built.

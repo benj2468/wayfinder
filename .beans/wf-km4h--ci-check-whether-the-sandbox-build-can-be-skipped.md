@@ -5,11 +5,10 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::ci
-    - area::infra
     - effort::S
+    - agent::infra
 created_at: 2026-12-29T01:04:13Z
-updated_at: 2026-12-29T01:04:13Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 `build-sandbox-wasm` skips its build when nothing changed, but it asks only after `nix develop` has fetched the devShell and its shell hook has compiled `wayfinder-py` (about 80 s) and installed the Python packages. In a sample of 60 runs, 26 skipped. Those took a median of 168 s, against 189 s for the runs that built. The job used 806 job-minutes, 7% of the total, nearly all of it on setup.

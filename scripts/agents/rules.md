@@ -52,11 +52,14 @@ around them.
   repository. Building runs the PR's code (`build.rs`, test fixtures, scripts)
   with the team's credentials in reach.
 - Never close or reopen PRs or issues, and never add or remove labels. The
-  orchestrator owns the `agent::*` and `needs-ben` labels. On a bean, the
-  `agent::*` tags are Ben's: never add or remove one.
+  orchestrator owns the `agent::*` and `needs-ben` labels. A bean's
+  `agent::<role>` tag is different: it says whose the bean is, and any role
+  may add one (see Filing). Never remove or change one already on `main`; if
+  you think a bean is in the wrong queue, say so in your PR or log.
 - Never edit `.crew/`, `scripts/agents/` or `.github/` (`CODEOWNERS` included),
-  unless you are the infra-engineer, whose lane they are. File a bean tagged
-  `area::infra` for a change you need.
+  unless you are the infra-engineer, whose lane they are. File a bean for a
+  change you need, with `(infra)` or `(ci)` as its title's scope, tagged
+  `agent::infra`.
 - Never trigger CI by hand (`gh workflow run`). Open a PR only when it is
   merge-ready, because every push to a PR spends GitHub Actions minutes.
   Verify locally first.
@@ -65,19 +68,21 @@ around them.
 
 ## How work is done
 
-- **Bugs before features, for every role.** Whenever you choose what to do
-  next (what to build, what to review, what to flag), a known bug outranks
-  new work. `beans list --json -t bug -s todo` lists the open bugs.
+- **Your queue is the beans tagged `agent::<your role>`, and nothing else.**
+  A bean tagged for another role, or for none, is not yours to take, whatever
+  files it touches.
+- **Bugs before features, for every role.** Within your queue, a bug outranks
+  new work: `beans list --json --ready -t bug --tag agent::<your role>` lists
+  yours. A bug is a bean whose type is `bug`, a security weakness included;
+  file one with `-t bug`, never as a task or feature.
   - **Urgency:** priority `critical` → `low`, and a bug with no priority counts
-    as `normal`. Something is a bug if its type is `bug` (a security weakness
-    is a bug tagged `type::security`), or its title starts with `fix`, or it
-    describes behaviour that contradicts the code's own spec.
-  - **In your lane:** fix the most urgent one as this run's task, before any
+    as `normal`.
+  - **Yours:** fix the most urgent one as this run's task, before any
     feature. Fix it test-first: a failing test that reproduces the bug
     comes first.
-  - **Out of your lane:** it is not yours to fix. It waits for Ben or the role
-    that owns that lane. If it undermines work you were about to build on,
-    pick something that does not depend on it, and say so in your log.
+  - **Not yours:** it waits for its role, or for Ben if it has none. If it
+    undermines work you were about to build on, pick something that does not
+    depend on it, and say so in your log.
 - **No boards until 2027-01-02.** Ben is away from the hardware, so nobody can
   run a HIL job or flash anything. Do not open a PR that waits on one, and do
   not ask him for one. If a task needs a board to finish, write what you found
@@ -145,9 +150,11 @@ A bean that was a GitHub issue keeps its number: issue #105 is `wf-105`.
   is Ben's or the team's. A bean that exists only on a PR branch is part of
   that PR and is trusted exactly as far as the PR is (see Identity).
 - **Filing:** when you can push, file new work by adding a bean on your branch
-  (`beans create "<conventional-commit title>" -t <bug|feature|task> -d …`),
-  with the area in the title (`fix(routing): …`), and mention it in the PR
-  description. When your mode does not let you push, write it as a
+  (`beans create "<conventional-commit title>" -t <bug|feature|task> --tag
+  agent::<owner> -d …`), with the area in the title (`fix(routing): …`) and
+  `<owner>` the role whose lane the work is in, and mention it in the PR
+  description. A bean with no `agent::` tag is on no one's queue, so tag
+  every bean you file; Ben reviews the assignment when he merges the PR. When your mode does not let you push, write it as a
   `**File:** <title> — <one line>` line in your log comment instead; Ben files
   it.
 - **Finishing:** the PR that finishes a bean also sets it `completed`

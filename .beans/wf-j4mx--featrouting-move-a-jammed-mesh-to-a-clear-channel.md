@@ -5,12 +5,10 @@ status: draft
 type: epic
 priority: normal
 tags:
-    - area::routing
-    - area::driver
-    - area::sim
     - needs-design
+    - agent::routing
 created_at: 2026-12-22T01:00:00Z
-updated_at: 2026-12-22T01:00:00Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 No node notices that it is jammed, and no radio changes channel after boot. Design 53 (`docs/design/53-channel-agility.md`) proposes the rule: a radio that stops hearing all its neighbours announces the next channel of a shared list on the old one, then goes; each neighbour passes the announcement on and follows; a radio left behind searches.

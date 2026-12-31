@@ -4,8 +4,10 @@ title: 'security(auth): next-hop proof is satisfied through an outsider wormhole
 status: todo
 type: bug
 priority: normal
+tags:
+    - agent::security
 created_at: 2026-11-27T00:11:05Z
-updated_at: 2026-12-27T02:30:00Z
+updated_at: 2026-12-31T13:53:57Z
 blocked_by:
     - wf-0ovf
     - wf-rjwp

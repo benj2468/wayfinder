@@ -5,10 +5,9 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - area::auth
-    - type::security
+    - agent::security
 created_at: 2026-12-30T07:36:00Z
-updated_at: 2026-12-30T07:36:00Z
+updated_at: 2026-12-31T14:10:37Z
 blocked_by:
     - wf-rjwp
 ---

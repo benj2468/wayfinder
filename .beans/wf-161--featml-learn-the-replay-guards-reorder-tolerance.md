@@ -3,8 +3,11 @@
 title: 'feat(ml): learn the replay guard''s reorder tolerance per link from its traffic'
 status: todo
 type: feature
+priority: normal
+tags:
+    - agent::ml
 created_at: 2026-11-29T01:44:59Z
-updated_at: 2026-11-29T01:44:59Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 🤖 **security-engineer**:

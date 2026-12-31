@@ -5,9 +5,9 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-24T02:00:57Z
-updated_at: 2026-12-24T02:04:21Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 `AlarmKind::RevokedPeer` is defined, on the wire and named by the dashboards ("Revoked peer still talking"), but nothing raises it: on `main` (dca87e09) every use is a definition, a mapping, a label or a test. So an operator who revokes a node is never told that it is still transmitting. The landing page promised this alarm until its examples were corrected.

@@ -5,10 +5,10 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - area::infra
     - effort::M
+    - agent::infra
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-30T14:41:05Z
+updated_at: 2026-12-31T13:53:58Z
 parent: wf-w1rg
 blocked_by:
     - wf-t4nl

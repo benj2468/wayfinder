@@ -4,10 +4,8 @@ title: 'feat(driver): mark mesh frames with their class, for wi-fi and switches 
 status: draft
 type: feature
 priority: low
-tags:
-    - area::driver
 created_at: 2026-12-27T20:08:19Z
-updated_at: 2026-12-27T20:08:19Z
+updated_at: 2026-12-31T13:54:00Z
 parent: wf-wa92
 ---
 

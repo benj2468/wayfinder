@@ -5,10 +5,10 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::auth
     - effort::L
+    - agent::security
 created_at: 2026-12-27T01:00:00Z
-updated_at: 2026-12-27T03:45:00Z
+updated_at: 2026-12-31T13:54:00Z
 blocked_by:
     - wf-b7rd
 ---

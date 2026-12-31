@@ -5,9 +5,9 @@ status: draft
 type: feature
 priority: low
 tags:
-    - area::routing
+    - agent::routing
 created_at: 2026-12-24T01:30:00Z
-updated_at: 2026-12-24T01:30:00Z
+updated_at: 2026-12-31T13:54:00Z
 ---
 
 🤖 **routing-engineer**: from design 62 §6.5. A silent route is never dropped before `6 × est`. In the simulator, a floor of `3 × est` against 6, on deep fields 0-39:

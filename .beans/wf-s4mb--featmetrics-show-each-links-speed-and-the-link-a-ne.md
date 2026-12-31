@@ -1,14 +1,13 @@
 ---
 # wf-s4mb
-title: "feat(metrics): show each link's speed and the link a neighbour is sent to on"
+title: 'feat(metrics): show each link''s speed and the link a neighbour is sent to on'
 status: todo
 type: feature
 priority: normal
 tags:
-    - area::routing
-    - area::mgmt
+    - agent::routing
 created_at: 2026-12-22T00:20:00Z
-updated_at: 2026-12-22T00:20:00Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 🤖 Follow-up to wf-k7rq (design 52).

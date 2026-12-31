@@ -5,10 +5,9 @@ status: in-progress
 type: epic
 priority: high
 tags:
-    - area::routing
-    - type::security
+    - agent::routing
 created_at: 2026-12-22T20:09:26Z
-updated_at: 2026-12-22T20:09:26Z
+updated_at: 2026-12-31T14:06:43Z
 ---
 
 A source learns what share of its data arrived, per destination and first hop, from evidence a relay cannot forge. Accepted with every recommendation in §9 (Ben, 2026-12-22): `docs/design/46-end-to-end-delivery-reports.md`.

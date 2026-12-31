@@ -5,11 +5,9 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::sim
-    - area::ml
-    - type::security
+    - agent::ml
 created_at: 2026-12-29T23:12:16Z
-updated_at: 2026-12-29T23:12:16Z
+updated_at: 2026-12-31T14:06:43Z
 parent: wf-7m5g
 ---
 

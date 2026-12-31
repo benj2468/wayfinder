@@ -5,11 +5,9 @@ status: todo
 type: bug
 priority: critical
 tags:
-    - type::security
     - found-by::pentest
-    - area::web
 created_at: 2026-12-31T11:56:16Z
-updated_at: 2026-12-31T15:00:00Z
+updated_at: 2026-12-31T14:06:43Z
 ---
 
 

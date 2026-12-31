@@ -3,8 +3,11 @@
 title: 'feat(routing): send and count OgmEcho on an authenticated mesh (design 41 §9.2 A)'
 status: todo
 type: feature
+priority: normal
+tags:
+    - agent::routing
 created_at: 2026-12-04T20:41:10Z
-updated_at: 2026-12-04T20:41:10Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 🤖 **routing-engineer**: split out of design 41 (PR #229, §9.2 option A).

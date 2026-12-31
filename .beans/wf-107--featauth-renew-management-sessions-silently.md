@@ -5,11 +5,10 @@ status: todo
 type: feature
 priority: normal
 tags:
-    - 'area::auth'
-    - 'area::ui'
-    - 'effort::M'
+    - effort::M
+    - agent::security
 created_at: 2026-10-18T23:21:59Z
-updated_at: 2026-10-18T23:21:59Z
+updated_at: 2026-12-31T13:53:57Z
 ---
 
 ## Problem

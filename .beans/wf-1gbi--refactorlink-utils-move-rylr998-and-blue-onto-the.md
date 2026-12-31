@@ -5,10 +5,10 @@ status: todo
 type: task
 priority: low
 tags:
-    - area::driver
+    - agent::firmware
     - type::refactor
 created_at: 2026-12-23T21:10:17Z
-updated_at: 2026-12-23T21:10:17Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 Found by the 2026-12-23 repo audit, by reading the code at 166b7d30.

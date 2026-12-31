@@ -5,13 +5,12 @@ status: draft
 type: epic
 priority: normal
 tags:
-    - area::embedded
-    - area::routing
+    - type::refactor
+    - agent::firmware
     - effort::L
     - needs-design
-    - type::refactor
 created_at: 2026-09-28T04:45:03Z
-updated_at: 2026-12-16T04:20:10Z
+updated_at: 2026-12-31T13:53:59Z
 ---
 
 > Imported from GitLab wf-73, opened 2026-09-13.

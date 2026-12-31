@@ -5,10 +5,9 @@ status: draft
 type: feature
 priority: normal
 tags:
-    - area::auth
-    - type::security
+    - agent::security
 created_at: 2026-12-30T16:00:00Z
-updated_at: 2026-12-30T16:00:00Z
+updated_at: 2026-12-31T14:06:43Z
 parent: wf-w1rg
 blocked_by:
     - wf-t4nl

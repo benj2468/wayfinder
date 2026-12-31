@@ -5,11 +5,10 @@ status: todo
 type: task
 priority: high
 tags:
-    - area::auth
     - effort::S
-    - type::security
+    - agent::security
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-27T06:20:00Z
+updated_at: 2026-12-31T14:06:43Z
 parent: wf-w1rg
 ---
 

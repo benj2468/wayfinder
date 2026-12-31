@@ -3,11 +3,11 @@
 title: 'feat(ml): delivery features, and insiders that try to fool delivery reports'
 status: todo
 type: feature
+priority: normal
 tags:
-    - area::ml
-    - area::sim
+    - agent::ml
 created_at: 2026-12-22T20:09:26Z
-updated_at: 2026-12-22T20:09:26Z
+updated_at: 2026-12-31T13:53:58Z
 parent: wf-7m5g
 blocked_by:
     - wf-mcj9

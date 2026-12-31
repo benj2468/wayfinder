@@ -5,11 +5,10 @@ status: todo
 type: task
 priority: normal
 tags:
-    - area::ci
-    - area::infra
     - effort::S
+    - agent::infra
 created_at: 2026-12-29T01:04:13Z
-updated_at: 2026-12-29T01:04:13Z
+updated_at: 2026-12-31T13:53:58Z
 ---
 
 A PR that edits only Markdown runs every build and test. 53 of 240 PR runs were such PRs (mostly design docs). They took 1,153 of the 7,863 job-minutes PRs used, and 1,076 of those (14% of all PR minutes) were in jobs that cannot see a Markdown file. Five pushes to `main` were Markdown only too, at 49 minutes each, 14 of them publishing images.
