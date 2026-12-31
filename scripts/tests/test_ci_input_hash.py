@@ -72,8 +72,10 @@ def repo(tmp_path):
     return tmp_path
 
 
-def hash_of(repo, package="app", extra=()):
-    return ci_input_hash.input_hash(repo, repo / "Cargo.toml", package, list(extra))
+def hash_of(repo, package="app", extra=(), also=()):
+    return ci_input_hash.input_hash(
+        repo, repo / "Cargo.toml", package, list(extra), list(also)
+    )
 
 
 def test_is_stable_across_calls(repo):
@@ -128,6 +130,15 @@ def test_changes_when_an_extra_path_changes(repo):
     write(repo, "sim/model.py", "x = 2\n")
     commit(repo)
     assert hash_of(repo, extra=["sim"]) != before
+
+
+def test_changes_when_an_also_package_changes(repo):
+    """A job that also runs a second package's binary (test-python runs
+    `wayfinderctl`) reads that package's whole closure too."""
+    before = hash_of(repo, also=["other"])
+    write(repo, "other/src/lib.rs", "// other, edited\n")
+    commit(repo)
+    assert hash_of(repo, also=["other"]) != before
 
 
 def test_depends_on_which_package_is_asked_for(repo):
