@@ -776,7 +776,20 @@ impl<
     ///   boundary. It can no longer obtain one, so what remains is the ordering
     ///   between two genuine colliding members — and the alarm is what makes
     ///   the collision visible either way.
-    pub(super) fn cache_neighbor(&mut self, mut keys: NeighborKeys) -> Cached {
+    ///
+    /// On a full cache the newcomer displaces the first-cached entry nobody
+    /// holds, preferring one not kept by its neighbour having been heard
+    /// directly (`direct_until`); see [`admit_neighbor`](Self::admit_neighbor)
+    /// for an originator heard through a relay.
+    pub(super) fn cache_neighbor(&mut self, keys: NeighborKeys) -> Cached {
+        self.admit_neighbor(keys, false)
+    }
+
+    /// [`cache_neighbor`](Self::cache_neighbor), for keys whose OGM came
+    /// through a relay when `relayed`: they may displace only an entry nobody
+    /// holds and no neighbour heard directly is keeping, and are refused
+    /// otherwise.
+    pub(super) fn admit_neighbor(&mut self, mut keys: NeighborKeys, relayed: bool) -> Cached {
         if self.identity_conflict(keys.cert.mac, &keys.cert.ed_pubkey) {
             Self::report_identity_conflict(keys.cert.mac, &keys.cert.ed_pubkey);
             return Cached::RefusedLiveIdentity;
@@ -805,11 +818,31 @@ impl<
                     return Cached::RefusedOlder;
                 }
                 keys.held_until = slot.held_until;
+                keys.direct_until = keys.direct_until.max(slot.direct_until);
             }
             *slot = keys;
         } else if self.neighbors.push(keys).is_err() {
-            let Some(oldest) = self.neighbors.iter().position(|n| n.held_until <= now) else {
-                crate::load::report_full_table(Severity::Warning, "neighbor_keys");
+            let unheld = |n: &NeighborKeys| n.held_until <= now;
+            let victim = self
+                .neighbors
+                .iter()
+                .position(|n| unheld(n) && n.direct_until <= now)
+                .or_else(|| {
+                    if relayed {
+                        None
+                    } else {
+                        self.neighbors.iter().position(unheld)
+                    }
+                });
+            let Some(oldest) = victim else {
+                // A relayed originator refused is routine in a mesh larger than
+                // the cache, not a sign that every key is in use.
+                let severity = if relayed && self.neighbors.iter().any(unheld) {
+                    Severity::Info
+                } else {
+                    Severity::Warning
+                };
+                crate::load::report_full_table(severity, "neighbor_keys");
                 return Cached::RefusedFull;
             };
             // Not `remove`, whose return value is a 352-byte entry on the
@@ -2549,6 +2582,97 @@ mod tests {
         }
         assert!((1..=2).all(|n| !node.has_live_key(mac(n))));
         assert!((3..=6).all(|n| node.has_live_key(mac(n))));
+    }
+
+    /// `node` verifies an OGM of member `n`'s that `sender` put on the air: the
+    /// member itself, or a relay.
+    fn heard_from(authority: &Authority, node: &mut OgmAuth<4, 4, 2, 2>, n: u8, sender: Mac) {
+        let mut peer = member(authority, n, mac(n), 1_000_000);
+        let (mut buf, len) = bare_ogm(mac(n), 1);
+        let len = peer.augment_ogm(0, &mut buf, len).expect("augment");
+        assert_eq!(
+            node.verify_ogm_from(sender, &buf[..len]),
+            OgmVerdict::Verified
+        );
+    }
+
+    /// wf-0mj5: a node hears of every originator in the mesh, and in a mesh far
+    /// larger than its key cache the distant ones arrive faster than a
+    /// neighbour can be challenged and answer. Their keys must not push out a
+    /// neighbour's before it has had the chance to earn a hold.
+    #[test]
+    fn relayed_originators_cannot_push_out_a_neighbours_key() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=3 {
+            heard_from(&authority, &mut node, n, mac(n));
+        }
+        for n in 4..40 {
+            heard_from(&authority, &mut node, n, mac(1));
+            assert!(
+                (1..=3).all(|m| node.has_live_key(mac(m))),
+                "pushed out by originator {n}"
+            );
+            assert!(node.has_live_key(mac(n)), "originator {n} got no slot");
+        }
+    }
+
+    /// In a real mesh each neighbour's OGM is re-broadcast by its other
+    /// neighbours, so a relayed copy follows every direct one. That copy must
+    /// not take back the protection the direct one gave.
+    #[test]
+    fn a_relayed_copy_of_a_neighbours_ogm_keeps_it_protected() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=3 {
+            heard_from(&authority, &mut node, n, mac(n));
+            heard_from(&authority, &mut node, n, mac(n % 3 + 1));
+        }
+        for n in 4..40 {
+            heard_from(&authority, &mut node, n, mac(1));
+            assert!(
+                (1..=3).all(|m| node.has_live_key(mac(m))),
+                "pushed out by originator {n}"
+            );
+        }
+    }
+
+    /// The rule above must not lock a neighbour out: with every slot taken by a
+    /// neighbour nobody is using yet, a new neighbour still gets one, and an
+    /// originator heard only through a relay does not.
+    #[test]
+    fn a_new_neighbour_displaces_an_unused_one_but_a_relayed_originator_does_not() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        for n in 1..=4 {
+            heard_from(&authority, &mut node, n, mac(n));
+        }
+        heard_from(&authority, &mut node, 5, mac(1));
+        assert!(
+            !node.has_live_key(mac(5)),
+            "a relayed originator took a slot"
+        );
+        assert!((1..=4).all(|m| node.has_live_key(mac(m))));
+
+        heard_from(&authority, &mut node, 6, mac(6));
+        assert!(node.has_live_key(mac(6)), "a new neighbour got no slot");
+        assert!(!node.has_live_key(mac(1)), "the first cached goes first");
+    }
+
+    /// A neighbour that has not been heard from itself for a hold's length is
+    /// treated as one heard through a relay: it may have moved away.
+    #[test]
+    fn a_neighbour_not_heard_directly_for_a_hold_gives_its_slot_up() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut node = small_node(&authority);
+        node.set_key_hold(Duration::from_secs(60));
+        for n in 1..=4 {
+            heard_from(&authority, &mut node, n, mac(n));
+        }
+        node.set_time(Duration::from_secs(161), Clocked::At(161));
+        heard_from(&authority, &mut node, 5, mac(1));
+        assert!(node.has_live_key(mac(5)));
+        assert!(!node.has_live_key(mac(1)));
     }
 
     /// Member 2 before and after a renewal, and a node that heard it renew. The
