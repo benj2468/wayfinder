@@ -359,7 +359,9 @@ condition is the full table the alarm already reports.
      eight tests and a sim run, and leaves the multi-hop advice in place.
    - **B. No fix now.** Close wf-mxdr by putting design 39 §4.3's sentence
      where the operator turns lazy on: the `lazy_cert_distribution` config
-     doc and the dashboard toggle's help text. The `TableSaturation` alarm for
+     doc (`Config::lazy_cert_distribution`, `libs/wayfinder/src/config.rs`)
+     and the dashboard toggle's help text
+     (`bins/wayfinder-web/src/components/security.rs`). The `TableSaturation` alarm for
      `neighbor_keys` already tells an operator that a node's cache is full,
      which is the condition. Revisit A if a shipped configuration turns lazy
      on beside a small board.
@@ -369,8 +371,10 @@ condition is the full table the alarm already reports.
    runs lazy beside a board today. The cheapest complete answer is to make the
    advice impossible to miss. A stays specified here, corrected, so it can be
    built without a new design if that changes. If Ben merges this doc with B,
-   its status becomes *Declined* in the PR that does B, and decisions 2–4
-   apply only if A is later chosen.
+   its status becomes *Rejected* in the PR that does B, and decisions 2–4
+   apply only if A is later chosen. Both files of B are outside the security
+   lane (the routing-engineer's crate and the dashboard), so wf-mxdr records
+   the work and it waits for Ben to assign it.
 2. **Unsigned, bounded by §5.1.** Recommend unsigned. Signing it breaks every
    older verifier while the board asks.
 3. **Relays drop it (§4.4).** Recommend dropping it: one type in

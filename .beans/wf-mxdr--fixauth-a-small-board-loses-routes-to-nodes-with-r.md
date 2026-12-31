@@ -29,3 +29,13 @@ In the worst run (seed 7) one radio has no route for almost the whole window. Wi
 **Ideas, not tried.** Turn lazy certificates off in any mesh with a board that small. Or let a node whose slots are all held tell its neighbours to send full certificates, which needs a wire change and so a design.
 
 **To repeat it:** `wf-22cc-hub/` on `agent/security/small-board-lazy-certs-measure` (not for merging).
+
+## Under design 74, option B
+
+🤖 **security-engineer**: design 74 (`docs/design/74-ask-for-full-certificates.md` §9.1) recommends option B: build no `CertWanted` record. Under B this bean is finished by one PR that does three things:
+
+1. Adds design 39 §4.3's advice ("in a mesh with such a board, leave lazy distribution off", and the `TableSaturation` alarm for `neighbor_keys` as the sign of it) to the doc comment of `Config::lazy_cert_distribution` in `libs/wayfinder/src/config.rs`.
+2. Adds the same advice to the lazy-distribution toggle's help text in `bins/wayfinder-web/src/components/security.rs`.
+3. Sets design 74's status to `Rejected`.
+
+Both files are outside the security lane (the routing core and the dashboard), so the PR waits for Ben's sign-off.
