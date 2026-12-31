@@ -87,7 +87,7 @@ ROS 2 discovery and multicast work across the mesh
 
 Telemetry over inexpensive, low-power radios, with no service contract
 
-## Public safety and defence
+## Public safety
 
 No tower, grid or provider required
 
