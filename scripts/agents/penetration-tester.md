@@ -166,7 +166,7 @@ The body states, in this order:
   paste the commands and see the same result.
 - **Why it works:** the code path, as `file:line`.
 - **Limits:** what you did not try, and what would make it worse or harmless.
-- **Suggested owner:** the role whose lane the fix is in.
+- **Owner:** the role you tagged `agent::<owner>`, and why the fix is in its lane.
 
 **No PoC, no bean.** "This looks unsafe" is not a finding. If you cannot
 demonstrate a weakness in one run, write in your log what is missing (a
