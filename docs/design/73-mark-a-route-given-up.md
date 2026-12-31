@@ -57,7 +57,10 @@ will carry the status of the route offered through that hop as well as the hop.
 The type number and the layout stay.
 
 **Its header's `version` byte is a route status, not a format version.** It is 1
-today and no receiver reads it, nor does any TVLV type read its own. Nobody
+today and no receiver reads it. It is not the first header `version` used
+this way: the `OgmSig` record's already carries a flag, `OGM_SIG_GROUPS_LEFT_OUT`,
+written by `leave_groups_out` and read by `groups_left_out` (`libs/batman/src/wire.rs`).
+So `RouteVia` is the second record whose `version` is a per-record field. Nobody
 "bumps" it: if the record's format ever changes, it gets a new type number. The
 doc comment on the type in `wire.rs` says so too (§10). The status becomes:
 
@@ -178,7 +181,11 @@ Three parts, weighed apart:
   while an old relay can be on a path. Nothing promises outside firmware more, so
   it is removed in the first change after every node the team runs has step 1,
   not "once every node anywhere does". Rule 1 and the status 1 column can go in the
-  same change, and status 1 is then read as a mark with no bits.
+  same change. What a receiver then reads status 1 as is settled in that change,
+  not here, with §10's loop run for all eight cases: rule 6 still writes status 1
+  on ordinary paths, for a path that brought an older number, so reading it as a
+  mark with no bits (TQ 0, given up) would refuse at TQ above 0 what the status 1
+  column takes today, and no trial covers that.
 - **Decision 6 costs nothing.** It is the simple choice: a path through an old
   relay gains nothing, rather than taking rules that would let it gain.
 
@@ -409,7 +416,8 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
 5. **Drop the guess for status 1 later.** *Recommended:* keep it, with rule 1,
    while a rollout mixes firmware, and remove all three (the guess, rule 1 and the
    status 1 column) in the first change after every node the team runs has step 1
-   (§3.5). Wayfinder is in beta, so older firmware is not supported beyond that.
+   (§3.5). This decision accepts only *when*; *what* status 1 is read as after
+   that is settled in that change, with its own loop counts. Wayfinder is in beta, so older firmware is not supported beyond that.
 6. **A path through an old relay gains nothing** (§3.5). *Recommended:* accept it.
    The other way round adds loops to a mesh that is half updated.
 7. **The WL55 takes both steps.** *Recommended:* yes. Step 1 fits only
@@ -431,7 +439,9 @@ the same `rank`, and the two have not been tried together.
   `PREV_SENDER_*` and `stamp_prev_sender` follow, in `libs/batman` (`wire.rs`,
   `engine.rs`, `engine_tests.rs`, `CLAUDE.md`), `libs/batman/fuzz`, `libs/wayfinder`
   (`lib.rs`, `reflood_tests.rs`), `libs/wayfinder-test`, `libs/wayfinder-server`'s
-  `adapter.rs` and the dissector with its tests. Designs that are already
+  `adapter.rs`, the dissector with its tests, and a comment in
+  `libs/wayfinder-protos/protos/wayfinder/v1alpha/wayfinder.proto` (only a comment,
+  but that crate is the wire, so the PR waits for Ben on it). Designs that are already
   implemented keep the old name.
 - `libs/batman/src/wire.rs`: the statuses, a reader, and the stamp taking the
   mark. The doc comment on `RouteVia` says that its header's `version` is the
