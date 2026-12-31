@@ -5131,6 +5131,46 @@ mod tests {
         ));
     }
 
+    /// wf-rz93: an operator who drains a flooded queue by deciding every row
+    /// must get the queue back at once. The cap bounds what an anonymous
+    /// client can park, which is `Pending` rows; a denial tombstone or an
+    /// uncollected approval exists only because an operator acted, so it
+    /// must not hold a slot for another `pending_ttl_secs` while
+    /// `list_pending` shows the operator an empty queue.
+    #[test]
+    fn deciding_every_held_csr_reopens_a_full_queue() {
+        let mut ca = approval_ca();
+        for n in 0..MAX_HELD_CSRS {
+            let (ed, x) = node_keys(n as u8);
+            assert!(matches!(
+                ca.submit_csr(&node_mac(n as u8), &ed, &x, "").unwrap(),
+                CsrOutcome::Pending
+            ));
+        }
+        // Deny all but one, approve the last (never collected).
+        for n in 0..MAX_HELD_CSRS - 1 {
+            ca.deny_csr(&node_mac(n as u8)).unwrap();
+        }
+        ca.approve_csr(&node_mac((MAX_HELD_CSRS - 1) as u8), None)
+            .unwrap();
+        assert!(ca.list_pending().is_empty(), "the operator sees no queue");
+
+        // A new node is parked rather than told the queue is full.
+        let (ed, x) = node_keys(200);
+        assert!(matches!(
+            ca.submit_csr(&node_mac(200), &ed, &x, "").unwrap(),
+            CsrOutcome::Pending
+        ));
+
+        // The decided rows are still held, so each requester still reads its
+        // own outcome, and a denied key cannot re-open its MAC.
+        let (ed0, x0) = node_keys(0);
+        assert!(matches!(
+            ca.submit_csr(&node_mac(0), &ed0, &x0, "").unwrap(),
+            CsrOutcome::Rejected(_)
+        ));
+    }
+
     #[test]
     fn a_held_csr_is_evicted_after_the_pending_ttl() {
         let mut ca = approval_ca(); // pending TTL = DEFAULT_PENDING_TTL_SECS, clock = 100
