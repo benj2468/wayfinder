@@ -138,7 +138,7 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    (`carries_data`, `unflooded`), even after a newer number has overtaken it:
    passing it on would put a new number on an
    old offer, which keeps a ring of three alive. The re-flood describes the path this node would forward
-   on, not the one the copy arrived on: `PrevSender` is `next_hop(orig)`, the TQ
+   on, not the one the copy arrived on: `RouteVia` is `next_hop(orig)`, the TQ
    is clamped to that path's, and with no next hop, or one this node sends no
    data to, nothing is sent. At TQ 0 the
    TTL is clamped the same way (`cap_ttl`), and nothing is sent if that leaves

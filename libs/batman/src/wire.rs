@@ -253,7 +253,7 @@ pub enum TvlvType {
     /// propagate with normal control-plane traffic; each record is independently
     /// signed by the mesh root, so its authenticity does not depend on the
     /// carrying OGM's signature.  An OGM may carry several of these back-to-back.
-    /// Only a node's own OGMs carry them: [`stamp_prev_sender`] drops them from
+    /// Only a node's own OGMs carry them: [`stamp_route_via`] drops them from
     /// one a relay passes on, and each node that learns one sends it itself.
     Revoke = 0x82,
     /// An 8-byte `MembershipCert::fingerprint()`, replacing [`TvlvType::Cert`]
@@ -310,7 +310,7 @@ pub enum TvlvType {
     /// full path vector would be needed, at a cost this medium cannot pay.
     /// The two-hop case is the one a stub neighbour manufactures continuously,
     /// which is what makes it worth the ten bytes a record costs
-    /// ([`PREV_SENDER_RECORD_LEN`] — a four-byte TVLV header around the six
+    /// ([`ROUTE_VIA_RECORD_LEN`] — a four-byte TVLV header around the six
     /// address bytes).
     ///
     /// # Not signed, and it must stay that way
@@ -328,39 +328,39 @@ pub enum TvlvType {
     /// hostile relay declines the guard for free by simply not stamping —
     /// exactly as an un-upgraded peer does. It buys correct path selection
     /// among cooperating nodes; it buys nothing against an adversary.
-    PrevSender = 0x84,
+    RouteVia = 0x84,
 }
 
 /// Length of a TVLV record header on the wire.
 const TVLV_HDR_LEN: usize = core::mem::size_of::<BatmanTvlvHdr>();
 
-/// Value length of a [`TvlvType::PrevSender`] record: one `Mac`.
+/// Value length of a [`TvlvType::RouteVia`] record: one `Mac`.
 ///
 /// Derived from `Mac` rather than written as `6`, so the record and the type
 /// it carries cannot drift apart.
-const PREV_SENDER_LEN: usize = core::mem::size_of::<Mac>();
+const ROUTE_VIA_LEN: usize = core::mem::size_of::<Mac>();
 
-/// Total wire cost of a [`TvlvType::PrevSender`] record, header included —
+/// Total wire cost of a [`TvlvType::RouteVia`] record, header included —
 /// what forwarding an OGM adds to it.
-pub const PREV_SENDER_RECORD_LEN: usize = TVLV_HDR_LEN + PREV_SENDER_LEN;
+pub const ROUTE_VIA_RECORD_LEN: usize = TVLV_HDR_LEN + ROUTE_VIA_LEN;
 
 /// Whether a relay copies a record of this type into the OGM it passes on.
 ///
-/// It leaves out two. The previous hop's [`TvlvType::PrevSender`] is replaced by
+/// It leaves out two. The previous hop's [`TvlvType::RouteVia`] is replaced by
 /// its own. A [`TvlvType::Revoke`] record goes one hop only (design 68 §3.1): a node
 /// that reads one stores it and sends it in its own OGMs, so relaying it too
 /// would repeat it on the air for every originator that carries it, and could
 /// make the OGM too long for the next link. The originator's signature covers
 /// neither.
 fn passes_a_relay(tvlv_type: u8) -> bool {
-    tvlv_type != TvlvType::PrevSender.as_u8() && tvlv_type != TvlvType::Revoke.as_u8()
+    tvlv_type != TvlvType::RouteVia.as_u8() && tvlv_type != TvlvType::Revoke.as_u8()
 }
 
-/// The exact number of bytes [`stamp_prev_sender`] would write for `tail`, or
+/// The exact number of bytes [`stamp_route_via`] would write for `tail`, or
 /// `None` if `tail` is malformed.
 ///
 /// Exists so a caller can tell the two ways a rewrite fails apart *before*
-/// attempting it. `stamp_prev_sender` returns `None` both for a malformed tail
+/// attempting it. `stamp_route_via` returns `None` both for a malformed tail
 /// and for an output buffer too small to hold the result, but those are
 /// opposite diagnoses: a small buffer is this node's own scratchpad being
 /// wrong for the link it is relaying onto, while a malformed tail is a peer
@@ -369,7 +369,7 @@ fn passes_a_relay(tvlv_type: u8) -> bool {
 ///
 /// The count is exact rather than an upper bound, which matters because it is
 /// the number an operator sizes a link by: a tail that already carries a
-/// previous hop's stamp does not grow, since [`stamp_prev_sender`] replaces
+/// previous hop's stamp does not grow, since [`stamp_route_via`] replaces
 /// that record rather than appending to it, and one with revocations shrinks.
 pub fn stamped_len(tail: &[u8]) -> Option<usize> {
     let mut read = 0usize;
@@ -387,11 +387,11 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
         read = value_end;
     }
 
-    kept.checked_add(PREV_SENDER_RECORD_LEN)
+    kept.checked_add(ROUTE_VIA_RECORD_LEN)
 }
 
 /// Copy the TVLV region `tail` into `out`, dropping any
-/// [`TvlvType::PrevSender`] and [`TvlvType::Revoke`] record already there and
+/// [`TvlvType::RouteVia`] and [`TvlvType::Revoke`] record already there and
 /// appending a stamp naming `prev`.  Returns the number of bytes written, or `None` if `out` cannot
 /// hold the result, or a record in `tail` claims more bytes than `tail` holds.
 /// A trailing fragment shorter than a TVLV header is dropped rather than
@@ -403,7 +403,7 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
 /// **Replace rather than append**, which is the whole reason this is a
 /// function and not two calls: every hop stamps this record, so a tail
 /// carrying the previous hop's copy must lose it here. Appending instead
-/// would grow an OGM by [`PREV_SENDER_RECORD_LEN`] at every hop, so the cost
+/// would grow an OGM by [`ROUTE_VIA_RECORD_LEN`] at every hop, so the cost
 /// would scale with path length rather than staying flat.
 ///
 /// Every other record is copied through byte-for-byte and in order, since a
@@ -411,7 +411,7 @@ pub fn stamped_len(tail: &[u8]) -> Option<usize> {
 /// the signature over it and multicast memberships all propagate unchanged.
 /// A revocation is not the originator's word but the mesh root's, and travels in
 /// each node's own OGMs instead (design 68 §3.1).
-pub fn stamp_prev_sender(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize> {
+pub fn stamp_route_via(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize> {
     let mut read = 0usize;
     let mut written = 0usize;
 
@@ -433,16 +433,16 @@ pub fn stamp_prev_sender(tail: &[u8], out: &mut [u8], prev: Mac) -> Option<usize
     }
 
     let hdr = BatmanTvlvHdr {
-        tvlv_type: TvlvType::PrevSender.as_u8(),
+        tvlv_type: TvlvType::RouteVia.as_u8(),
         version: 1,
-        len: (PREV_SENDER_LEN as u16).to_be(),
+        len: (ROUTE_VIA_LEN as u16).to_be(),
     };
     out.get_mut(written..written.checked_add(TVLV_HDR_LEN)?)?
         .copy_from_slice(hdr.as_bytes());
     written += TVLV_HDR_LEN;
-    out.get_mut(written..written.checked_add(PREV_SENDER_LEN)?)?
+    out.get_mut(written..written.checked_add(ROUTE_VIA_LEN)?)?
         .copy_from_slice(prev.as_bytes());
-    written += PREV_SENDER_LEN;
+    written += ROUTE_VIA_LEN;
 
     Some(written)
 }
@@ -531,20 +531,20 @@ pub fn groups_left_out(ogm: &[u8]) -> bool {
 }
 
 /// The neighbour the forwarder of this OGM heard it from, if it said — the
-/// value of the **first** [`TvlvType::PrevSender`] record in `tail`.
+/// value of the **first** [`TvlvType::RouteVia`] record in `tail`.
 ///
-/// First rather than only: [`stamp_prev_sender`] emits exactly one, but a
+/// First rather than only: [`stamp_route_via`] emits exactly one, but a
 /// hand-crafted OGM can carry several and nothing on receipt rejects that.
 /// Reading the first is safe because the guard is cooperative either way (see
-/// [`TvlvType::PrevSender`]) — a sender wanting to evade it omits the record
+/// [`TvlvType::RouteVia`]) — a sender wanting to evade it omits the record
 /// rather than duplicating it.
 ///
 /// `None` for an originated OGM (which has no previous sender), for a peer
 /// too old to stamp one, and for a malformed record. All three mean "cannot
 /// tell", which leaves the pre-existing behaviour in place rather than
 /// dropping traffic on a guess.
-pub fn prev_sender(tail: &[u8]) -> Option<Mac> {
-    Mac::try_from(find_tvlv(tail, TvlvType::PrevSender)?).ok()
+pub fn route_via(tail: &[u8]) -> Option<Mac> {
+    Mac::try_from(find_tvlv(tail, TvlvType::RouteVia)?).ok()
 }
 
 impl TvlvType {
@@ -1311,16 +1311,16 @@ mod tests {
             kept[0],
             (TvlvType::Revoke, &[2; 5]),
             kept[1],
-            (TvlvType::PrevSender, mac(4).as_bytes()),
+            (TvlvType::RouteVia, mac(4).as_bytes()),
             kept[2],
             (TvlvType::Revoke, &[]),
             (TvlvType::Revoke, &[3; 5]),
         ]);
 
         let mut expected = [0u8; 128];
-        let expected_len = stamp_prev_sender(&without, &mut expected, mac(5)).unwrap();
+        let expected_len = stamp_route_via(&without, &mut expected, mac(5)).unwrap();
         let mut out = [0u8; 128];
-        let len = stamp_prev_sender(&with, &mut out, mac(5)).unwrap();
+        let len = stamp_route_via(&with, &mut out, mac(5)).unwrap();
         assert_eq!(out[..len], expected[..expected_len]);
         assert_eq!(stamped_len(&with), Some(len));
     }

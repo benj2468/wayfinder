@@ -1,7 +1,7 @@
 //! Fuzz [`find_tvlv`]/[`iter_tvlv`], the TVLV-tail scanner every OGM's
 //! variable-length trailer is parsed through (multicast membership, cert,
 //! signature, fingerprint, revocation and previous-sender records), plus
-//! [`stamp_prev_sender`]/[`stamped_len`], the rewrite a relay applies to that
+//! [`stamp_route_via`]/[`stamped_len`], the rewrite a relay applies to that
 //! same attacker-controlled tail on the forwarding path. Zero setup: pure
 //! functions over an attacker-controlled OGM tail.
 #![no_main]
@@ -9,8 +9,8 @@
 use batman::wire::TvlvType;
 use batman::wire::find_tvlv;
 use batman::wire::iter_tvlv;
-use batman::wire::prev_sender;
-use batman::wire::stamp_prev_sender;
+use batman::wire::route_via;
+use batman::wire::stamp_route_via;
 use batman::wire::stamped_len;
 use interfaces::frame::Mac;
 use libfuzzer_sys::fuzz_target;
@@ -21,7 +21,7 @@ const TYPES: [TvlvType; 6] = [
     TvlvType::OgmSig,
     TvlvType::Revoke,
     TvlvType::CertFp,
-    TvlvType::PrevSender,
+    TvlvType::RouteVia,
 ];
 
 fuzz_target!(|data: &[u8]| {
@@ -30,7 +30,7 @@ fuzz_target!(|data: &[u8]| {
         // `iter_tvlv` is lazy — drain it so the scanning logic actually runs.
         for _ in iter_tvlv(data, ty) {}
     }
-    let _ = prev_sender(data);
+    let _ = route_via(data);
 
     // The relay rewrite: a second attacker-reachable parse loop, and unlike
     // the scanners above it also *writes*. Two output buffers, one comfortably
@@ -39,7 +39,7 @@ fuzz_target!(|data: &[u8]| {
     let stamp = Mac([1, 2, 3, 4, 5, 6]);
     for cap in [4usize, 2048] {
         let mut out = vec![0u8; cap];
-        let written = stamp_prev_sender(data, &mut out, stamp);
+        let written = stamp_route_via(data, &mut out, stamp);
 
         // `stamped_len` is what the engine asks *before* stamping to tell a
         // malformed tail from a short buffer, so the two must agree about
@@ -49,7 +49,7 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(need, n, "stamped_len must predict the write exactly");
                 assert!(n <= cap);
                 assert_eq!(
-                    prev_sender(&out[..n]),
+                    route_via(&out[..n]),
                     Some(stamp),
                     "a stamped tail must read back the stamp"
                 );

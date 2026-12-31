@@ -1611,8 +1611,8 @@ impl<
     }
 
     /// How many OGMs this node dropped as its own re-flood echoed back by a
-    /// neighbour — a `PrevSender` record naming this node (see
-    /// [`crate::wire::TvlvType::PrevSender`]).
+    /// neighbour — a `RouteVia` record naming this node (see
+    /// [`crate::wire::TvlvType::RouteVia`]).
     ///
     /// Steadily non-zero is normal and not a fault: it is the ordinary cost of
     /// flooding out every interface. What it is *for* is sizing that cost — a
@@ -2305,7 +2305,7 @@ impl<
         // it creates none. It does touch the one there is, as the same OGM
         // without the stamp would: the high-water mark, `last_heard`, the
         // eviction key and the memberships.
-        let echoed = crate::wire::prev_sender(ogm_tail) == Some(self.self_ident);
+        let echoed = crate::wire::route_via(ogm_tail) == Some(self.self_ident);
         if echoed {
             self.withdraw_echoed_path(now, orig_ident, frame.src, u32::from_be(ogm.seqno));
             if !self.dead_route_owes(now, orig_ident, u32::from_be(ogm.seqno)) {
@@ -2748,13 +2748,13 @@ impl<
                 // Build the outgoing TVLV tail directly in the caller's
                 // scratchpad: every record the originator sent propagates
                 // unchanged except revocations, which go one hop (design 68
-                // §3.1), with our `PrevSender` stamp rewritten onto it. Naming our next hop is what lets *that* neighbour see
+                // §3.1), with our `RouteVia` stamp rewritten onto it. Naming our next hop is what lets *that* neighbour see
                 // our route runs through it and discard the copy (see Rule
                 // 1b) — the guard is useless unless every forwarder stamps.
                 //
                 // The tail is written before the header because the header
                 // carries its length, which is only known once the rewrite has
-                // run: `stamp_prev_sender` drops any stamp the previous hop
+                // run: `stamp_route_via` drops any stamp the previous hop
                 // left and any revocation, so the tail can shrink as well as grow.
                 let size = core::mem::size_of::<BatmanOgmPacket>();
 
@@ -2785,7 +2785,7 @@ impl<
                     .payload
                     .get_mut(size..)
                     .filter(|out| out.len() >= out_tvlv_len)
-                    .and_then(|out| crate::wire::stamp_prev_sender(ogm_tail, out, via))
+                    .and_then(|out| crate::wire::stamp_route_via(ogm_tail, out, via))
                     .and_then(|len| u16::try_from(len).ok());
 
                 if let Some(wire_len) = stamped {
@@ -2887,7 +2887,7 @@ impl<
         }
         let size = core::mem::size_of::<BatmanOgmPacket>();
         let tail_len =
-            crate::wire::stamp_prev_sender(tail, out.get_mut(size..)?, path.neighbor_ident)?;
+            crate::wire::stamp_route_via(tail, out.get_mut(size..)?, path.neighbor_ident)?;
         ogm.tvlv_len = u16::try_from(tail_len).ok()?.to_be();
         out.get_mut(..size)?.copy_from_slice(ogm.as_bytes());
         Some(size + tail_len)
@@ -5073,7 +5073,7 @@ mod tests {
         tail.extend_from_slice(hdr.as_bytes());
         tail.extend_from_slice(&value);
         let mut stamped = [0u8; 64];
-        let stamped_len = crate::wire::stamp_prev_sender(&tail, &mut stamped, mac(9)).unwrap();
+        let stamped_len = crate::wire::stamp_route_via(&tail, &mut stamped, mac(9)).unwrap();
 
         let bytes = ogm_with_tail(3, 2, 1, 235, &stamped[..stamped_len]);
         let frame = LinkFrame::ref_from_prefix(&bytes).unwrap().0;
@@ -5091,7 +5091,7 @@ mod tests {
              the header must say so"
         );
         assert_eq!(
-            crate::wire::prev_sender(out_tail),
+            crate::wire::route_via(out_tail),
             Some(mac(2)),
             "the stamp names who *we* heard it from"
         );
@@ -5101,7 +5101,7 @@ mod tests {
             "and the originator's record still rides along"
         );
         assert_eq!(
-            count_records(out_tail, TvlvType::PrevSender),
+            count_records(out_tail, TvlvType::RouteVia),
             1,
             "exactly one stamp — records must not accumulate per hop"
         );
@@ -5127,7 +5127,7 @@ mod tests {
         // Exactly big enough for the OGM and its incoming tail, one byte short
         // of the stamp.
         let size = core::mem::size_of::<BatmanOgmPacket>();
-        let mut tx = vec![0u8; size + tail.len() + crate::wire::PREV_SENDER_RECORD_LEN - 1];
+        let mut tx = vec![0u8; size + tail.len() + crate::wire::ROUTE_VIA_RECORD_LEN - 1];
         let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
 
         let bytes = ogm_with_tail(3, 2, 1, 235, &tail);
@@ -5176,7 +5176,7 @@ mod tests {
     /// `tvlv_len` is a remote-supplied `u16` that nothing on the receive path
     /// validates against the frame, so a peer can state any length it likes.
     /// Treating an out-of-range slice as an *empty* tail is the dangerous
-    /// reading: `stamp_prev_sender` then succeeds against nothing and the node
+    /// reading: `stamp_route_via` then succeeds against nothing and the node
     /// re-floods an OGM whose TVLV region holds only its own stamp — the
     /// originator's certificate, signature, memberships and revocations all
     /// silently stripped. Downstream neighbours on an authenticated mesh then
@@ -5223,7 +5223,7 @@ mod tests {
     /// A malformed TVLV tail is reported as its own condition, not as the
     /// scratchpad being too small.
     ///
-    /// Both reach the same `None` from `stamp_prev_sender`, but they are
+    /// Both reach the same `None` from `stamp_route_via`, but they are
     /// different faults with different fixes: an oversize drop tells an
     /// operator to look at an MTU, while a malformed tail tells them to look
     /// at a peer. Collapsing them makes `relay_oversize_drops` climb for a
@@ -5266,7 +5266,7 @@ mod tests {
         );
     }
 
-    /// `stamp_prev_sender` refuses a tail whose record overruns it, rather
+    /// `stamp_route_via` refuses a tail whose record overruns it, rather
     /// than forwarding a truncated one.
     #[test]
     fn stamping_refuses_a_malformed_tail() {
@@ -5280,26 +5280,23 @@ mod tests {
         tail.extend_from_slice(&[1u8, 2]);
 
         let mut out = [0u8; 128];
-        assert_eq!(
-            crate::wire::stamp_prev_sender(&tail, &mut out, mac(4)),
-            None
-        );
+        assert_eq!(crate::wire::stamp_route_via(&tail, &mut out, mac(4)), None);
     }
 
-    /// `stamp_prev_sender` refuses rather than truncates when `out` cannot
+    /// `stamp_route_via` refuses rather than truncates when `out` cannot
     /// hold the result.
     #[test]
     fn stamping_refuses_an_output_buffer_that_is_too_small() {
-        let mut out = [0u8; crate::wire::PREV_SENDER_RECORD_LEN - 1];
-        assert_eq!(crate::wire::stamp_prev_sender(&[], &mut out, mac(4)), None);
+        let mut out = [0u8; crate::wire::ROUTE_VIA_RECORD_LEN - 1];
+        assert_eq!(crate::wire::stamp_route_via(&[], &mut out, mac(4)), None);
     }
 
-    /// A `PrevSender` record whose value is not exactly one `Mac` is not a
+    /// A `RouteVia` record whose value is not exactly one `Mac` is not a
     /// stamp, and must not be read as one.
     #[test]
-    fn a_prev_sender_record_of_the_wrong_length_is_not_a_stamp() {
+    fn a_route_via_record_of_the_wrong_length_is_not_a_stamp() {
         let hdr = crate::wire::BatmanTvlvHdr {
-            tvlv_type: TvlvType::PrevSender.as_u8(),
+            tvlv_type: TvlvType::RouteVia.as_u8(),
             version: 1,
             len: 4u16.to_be(),
         };
@@ -5307,7 +5304,7 @@ mod tests {
         tail.extend_from_slice(hdr.as_bytes());
         tail.extend_from_slice(&[1u8, 2, 3, 4]);
 
-        assert_eq!(crate::wire::prev_sender(&tail), None);
+        assert_eq!(crate::wire::route_via(&tail), None);
     }
 
     /// A forwarded OGM names the neighbour it was heard from, so that
@@ -5331,7 +5328,7 @@ mod tests {
         let size = core::mem::size_of::<BatmanOgmPacket>();
         assert_eq!(reply.protocol, ETH_P_BATMAN, "the OGM must be re-flooded");
         assert_eq!(
-            crate::wire::prev_sender(&reply.payload[size..]),
+            crate::wire::route_via(&reply.payload[size..]),
             Some(mac(2)),
             "the stamp names who we heard it from, not ourselves"
         );
@@ -5768,16 +5765,16 @@ mod tests {
     #[test]
     fn stamping_replaces_the_previous_hops_record() {
         let mut out = [0u8; 128];
-        let first = crate::wire::stamp_prev_sender(&[], &mut out, mac(7)).unwrap();
-        assert_eq!(first, crate::wire::PREV_SENDER_RECORD_LEN);
-        assert_eq!(crate::wire::prev_sender(&out[..first]), Some(mac(7)));
+        let first = crate::wire::stamp_route_via(&[], &mut out, mac(7)).unwrap();
+        assert_eq!(first, crate::wire::ROUTE_VIA_RECORD_LEN);
+        assert_eq!(crate::wire::route_via(&out[..first]), Some(mac(7)));
 
         // Re-stamping an already-stamped tail must not grow it.
         let tail = out[..first].to_vec();
         let mut out2 = [0u8; 128];
-        let second = crate::wire::stamp_prev_sender(&tail, &mut out2, mac(9)).unwrap();
+        let second = crate::wire::stamp_route_via(&tail, &mut out2, mac(9)).unwrap();
         assert_eq!(second, first, "a re-stamp replaces rather than appends");
-        assert_eq!(crate::wire::prev_sender(&out2[..second]), Some(mac(9)));
+        assert_eq!(crate::wire::route_via(&out2[..second]), Some(mac(9)));
     }
 
     /// Records the relay is not entitled to touch — the originator's cert, its
@@ -5802,11 +5799,11 @@ mod tests {
         }
 
         let mut out = [0u8; 128];
-        let len = crate::wire::stamp_prev_sender(&tail, &mut out, mac(4)).unwrap();
+        let len = crate::wire::stamp_route_via(&tail, &mut out, mac(4)).unwrap();
 
         assert_eq!(
             len,
-            tail.len() + crate::wire::PREV_SENDER_RECORD_LEN,
+            tail.len() + crate::wire::ROUTE_VIA_RECORD_LEN,
             "an unstamped tail grows by exactly one record"
         );
         assert_eq!(
@@ -5814,18 +5811,18 @@ mod tests {
             &tail[..],
             "foreign records pass through"
         );
-        assert_eq!(crate::wire::prev_sender(&out[..len]), Some(mac(4)));
+        assert_eq!(crate::wire::route_via(&out[..len]), Some(mac(4)));
         assert_eq!(
             crate::wire::find_tvlv(&out[..len], TvlvType::Mcast),
             Some(&[9u8, 9, 9][..])
         );
     }
 
-    /// [`ogm_via`], plus a `PrevSender` stamp naming `heard_from` — an OGM as
+    /// [`ogm_via`], plus a `RouteVia` stamp naming `heard_from` — an OGM as
     /// a relay actually puts it on the wire.
     fn ogm_via_stamped(orig: u8, src: u8, seqno: u32, tq: u8, heard_from: Mac) -> Vec<u8> {
         let mut tail = [0u8; 32];
-        let tail_len = crate::wire::stamp_prev_sender(&[], &mut tail, heard_from).unwrap();
+        let tail_len = crate::wire::stamp_route_via(&[], &mut tail, heard_from).unwrap();
 
         let ogm = BatmanOgmPacket {
             packet_type: BatmanPacketType::Ogm.as_u8(),
@@ -5923,7 +5920,7 @@ mod tests {
     }
 
     /// What a re-flood claims about the path to its originator: the neighbour
-    /// it names in `PrevSender`, and its TQ. `None` if nothing was re-flooded.
+    /// it names in `RouteVia`, and its TQ. `None` if nothing was re-flooded.
     fn reflood_claim<const N: usize>(
         engine: &mut BatmanEngine<N>,
         now: u64,
@@ -5946,7 +5943,7 @@ mod tests {
         let ogm = BatmanOgmPacket::ref_from_prefix(reply.payload).unwrap().0;
         let size = core::mem::size_of::<BatmanOgmPacket>();
         let tail = &reply.payload[size..size + u16::from_be(ogm.tvlv_len) as usize];
-        Some((crate::wire::prev_sender(tail), ogm.tq))
+        Some((crate::wire::route_via(tail), ogm.tq))
     }
 
     /// A re-flood describes the path this node would forward on, not the one

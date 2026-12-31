@@ -219,7 +219,7 @@ fn a_reflood_describes_the_route_when_it_leaves() {
     let sent = drain(&mut r, ms(400));
     assert_eq!(sent.len(), 1);
     let size = size_of::<BatmanOgmPacket>();
-    assert_eq!(batman::wire::prev_sender(&sent[0].1[size..]), Some(mac(2)));
+    assert_eq!(batman::wire::route_via(&sent[0].1[size..]), Some(mac(2)));
     assert_eq!(header(&sent[0].1).tq, 190);
 }
 

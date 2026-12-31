@@ -1296,7 +1296,7 @@ mod ogm_tvlv {
     /// "Verbatim" means every record the originator sent survives unchanged
     /// and in order — a relay may not alter what the originator said. The
     /// relay does append one record of its *own*,
-    /// [`TvlvType::PrevSender`](crate::wire::TvlvType::PrevSender), naming the
+    /// [`TvlvType::RouteVia`](crate::wire::TvlvType::RouteVia), naming the
     /// neighbour it heard the OGM from; that is the only permitted difference,
     /// and it is what lets that neighbour recognise its own re-flood coming
     /// back rather than learning it as a path that does not exist.
@@ -1337,7 +1337,7 @@ mod ogm_tvlv {
         assert_eq!(fwd.ttl, 49); // decremented
         assert_eq!(
             u16::from_be(fwd.tvlv_len) as usize,
-            tvlv.len() + crate::wire::PREV_SENDER_RECORD_LEN,
+            tvlv.len() + crate::wire::ROUTE_VIA_RECORD_LEN,
             "tvlv_len must survive forwarding, grown by the relay's own stamp"
         );
         assert_eq!(
@@ -1346,7 +1346,7 @@ mod ogm_tvlv {
             "the originator's records must be preserved, unchanged and in order"
         );
         assert_eq!(
-            crate::wire::prev_sender(&tail[..tvlv.len() + crate::wire::PREV_SENDER_RECORD_LEN]),
+            crate::wire::route_via(&tail[..tvlv.len() + crate::wire::ROUTE_VIA_RECORD_LEN]),
             Some(mac(2)),
             "and the relay names the neighbour it heard this from"
         );
