@@ -1,14 +1,15 @@
 ---
 # wf-rz93
 title: 'fix(auth): an anonymous caller fills the csr queue, and denying the flood keeps it shut for an hour'
-status: todo
+status: completed
 type: bug
 priority: critical
 tags:
-    - agent::security
+    - type::security
     - found-by::pentest
+    - area::auth
 created_at: 2026-12-31T06:49:00Z
-updated_at: 2026-12-31T14:06:43Z
+updated_at: 2026-12-31T13:23:20Z
 ---
 
 **Attacker:** a management client at the enrollment tier: no certificate, no account, one source IP. They need to reach the provider's management port and complete the raw-public-key TLS handshake with any key they generate. On a provider with `enrollment_token` set they also need the token. The deployed CA sets none (`nix/machines/wayfinder-ca/common.nix:291` sets `auto_approve = false` and nothing sets `enrollment_token`), so its internet-facing `SubmitCsr` is open to this. That is why this bean is `critical`, under the penetration-tester's rule that a finding is critical when its PoC works against a surface the deployed CA exposes. On its own merits it is a bounded denial of service (`normal`).
@@ -107,3 +108,9 @@ test poc_denied_flood_holds_the_csr_queue_shut ... ok
 **Fix direction (for the owner):** a decided row should not hold a slot that only a pending row should need. For example, a `Denied` tombstone could be dropped from the cap's count (or kept under a separate, smaller bound). Also, the "queue is full" path should report how many rows are decided rather than pending, so the operator's view matches the refusal. Whether denial tombstones still need to outlive a denial at all (they stop the same key from re-submitting at once) is the owner's call.
 
 **Suggested owner:** security-engineer (`libs/wayfinder-server/src/authority.rs`, design 05).
+
+## Summary of Changes
+
+`submit_csr`'s cap (`libs/wayfinder-server/src/authority.rs`, the `pending >= MAX_HELD_CSRS` check) now counts only `Pending` rows, so denying or approving a flood frees its slots at once instead of after `pending_ttl_secs`. The refusal now names the same rows `list_pending` shows. Decided rows stay held, so a denied key still reads its rejection and cannot re-open its MAC. The deployed CA reaches this through `SubmitCsr` → `authority_task` → `CertAuthority::submit_csr`. Test: `authority::tests::deciding_every_held_csr_reopens_a_full_queue`; the bean's PoC now queues the victim at t+705 s rather than t+4305 s.
+
+Not changed: an anonymous source can still refill 128 pending rows in about 620 s once the operator drains them. The only mitigation for that is an `enrollment_token`, which the deployed CA does not set.

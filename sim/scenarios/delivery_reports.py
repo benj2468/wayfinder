@@ -15,53 +15,67 @@ by the real router alone:
   nothing failed. Reported: windows whose own ratio fell under the alarm
   threshold, alarms, and whether the field delivered at least 90% overall.
   The reference assumes that every report gets back. So each field is also run
-  with tracking on, and the source's own router is read every `SAMPLE_MS`: its
-  reports cross the same lossy links as the data.
+  with tracking on, and the source's own alarms (`driver.alarms()`) are read
+  every `SAMPLE_MS`: its reports cross the same lossy links as the data.
 
 - **Junk.** The attack again, with tracking on and the captured relay sending
   data on with its payload zeroed or stripped, signed for the next hop with its
-  own key. The source's own router is read every `SAMPLE_MS`.
+  own key. The source's own alarms are read every `SAMPLE_MS`, and so is
+  every node's route to HQ.
 - **Replays.** The same, with the captured relay sending recorded data and
   reports again after the onset, at the stream's rate (`REPLAY_ARMS`).
 
-Design 46's figures were measured on one OGM schedule. The attack's, on four
-drawn ones (`--mac-offset` 0, 1000, 5000, 9000; 40 runs of each behaviour): the
-selective forwarder is flagged on every run, 1.8 to 9.4 s after the onset
-(median 7.1), the grayhole on every run, 3.5 to 26.6 s (median 8.1), and the
-blackhole on 22: on the rest it was handed too little to judge. No other first
-hop was alarmed in the 160 runs. Design 46 has the grayhole at 12.7 s at worst.
+Design 46's figures were measured on one OGM schedule. The figures below are
+from 2257e3db, a router that applies design 71's rule: with tracking on, the
+source leaves a first hop its reports call failing.
 
-The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 45 and 76 of
-about 1,905 windows were low, on 13 and 10 of 39 fields; the reference alarmed
-on 6 and 7 and the router on 8 and 7 (design 46: 4). No field that delivered at
-least 90% was alarmed by either, on either draw.
+The attack, judged by the reference over traces with tracking off, on three
+drawn schedules (`--mac-offset` 0, 1000, 5000; 30 runs of each behaviour): the
+selective forwarder is flagged on every run, 3.3 to 14.6 s after the onset
+(median 7.1), the grayhole on every run, 3.6 to 26.1 s (median 8.2), and the
+blackhole on 16: on the rest it was handed too little to judge. No other first
+hop was alarmed in the 120 runs. Design 46 has the grayhole at 12.7 s at worst.
+`--mac-offset 9000` stops at seed 8, whose grayhole withholds nothing (wf-6pp7).
 
-The tables below are from routers that did not act on reports. Since design 71 the
-source leaves a hop its reports call failing, so more is delivered, and the other
-way it then takes is flagged too if that also crosses the captured relay.
+The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 36 and 38 of
+about 1,885 windows were low, on 8 of 39 fields each; the reference alarmed on
+3 and 2 and the router on 3 and 3 (design 46: 4). No field that delivered at
+least 90% was alarmed by either, on either draw. An older router gave 45 and 76
+low windows and 6-8 alarmed fields on the same draws; which change since moved
+them was not measured.
 
-Junk gains the relay nothing over dropping, on the same four draws (40 runs of
-each arm, this signed grid only). The source's router put the captured hop under
-the alarm threshold on every run:
+Junk gains the relay nothing over dropping, on four draws (`--mac-offset` 0,
+1000, 5000, 9000; 40 runs of each arm, this signed grid only). The source's
+router raised `data_not_delivered` against the captured hop on every run, and then
+sent the stream another way:
 
 | arm | flagged after the onset, median (range) | delivered, median (range) |
 | --- | --- | --- |
-| dropped | 7.4 s (1.6-17.8) | 0.44 (0.00-0.74) |
-| payload zeroed | 7.7 s (1.5-14.7) | 0.46 (0.00-0.67) |
-| payload stripped | 7.7 s (1.5-14.7) | 0.46 (0.00-0.67) |
+| dropped | 5.8 s (3.3-12.9) | 0.94 (0.16-0.97) |
+| payload zeroed | 6.5 s (3.2-9.9) | 0.94 (0.01-0.98) |
+| payload stripped | 6.5 s (3.2-9.9) | 0.94 (0.01-0.98) |
 
-It put no other first hop there. What is delivered went by the other relay. On
-an open mesh there is no tag to fail, and junk reads as delivered
+On 13, 9 and 9 of the 40 runs it also raised `data_not_delivered` against
+another first hop, always n13 or n22, the source's other first hops. That is
+the rule's second alarm, not an honest hop blamed: on every one of those runs,
+on all four draws, the alarmed hop's own route to HQ ran through the captured
+relay at some sample in the `CROSSED_BEFORE_S` (10 s) before its alarm
+(`InsiderResult.unexplained` is empty). Before design 71 the source stayed
+on the captured hop and delivered a median 0.40 to 0.46 in every dropping arm.
+On an open mesh there is no tag to fail, and junk reads as delivered
 (`sim/tests/test_junk_forwarding.py`, design 46 §4.2).
 
-Replays do not hide a dropper and blame nobody, on the same 40 runs of each
-arm. No first hop but the captured one was put under the threshold:
+Replays do not hide a dropper, on the same 40 runs of each arm:
 
 | arm | flagged after the onset, median (range) | delivered, median (range) |
 | --- | --- | --- |
 | relayed, all replayed | never | 1.00 (0.99-1.00) |
-| dropped, reports replayed | 7.2 s (1.6-15.4) | 0.46 (0.00-0.75) |
-| dropped, all replayed | 7.6 s (1.6-10.3) | 0.40 (0.00-0.64) |
+| dropped, reports replayed | 7.2 s (3.3-12.1) | 0.92 (0.18-0.97) |
+| dropped, all replayed | 6.2 s (3.1-11.1) | 0.93 (0.14-0.98) |
+
+The second alarm, on n13 or n22, rose on 8 and 8 of the 40 dropping runs, each
+time on a hop that had routed through the dropper in the 10 s before, and on
+none with the relay honest.
 
 That is within one boot of the source, whose flow HQ is counting. What a replay
 can do is hold HQ's 32 rows for sources that have gone quiet, and then a source
@@ -95,6 +109,7 @@ ATTACK_SEEDS = tuple(range(10))
 FIELD_SEEDS = tuple(range(40))
 FIELD_HEALTHY = 0.9
 SAMPLE_MS = 100
+CROSSED_BEFORE_S = 10.0
 JUNK_ARMS = {
     "dropped": Insider.selective_forwarding(),
     "payload zeroed": Insider.junk_forwarding(),
@@ -200,7 +215,7 @@ def stream_field(
     draw: FieldDraw, pick: FlowPick, *, track_data: bool, mac_seed: int
 ) -> tuple[Flow, frozenset[str]]:
     """Stream `pick`'s pair over `draw`. Returns the stream, and the first hops
-    whose ratio the source's own router put under the alarm threshold."""
+    the source's own router raised `data_not_delivered` against."""
     sim = draw.build_simulation(
         keepalive_ms=None, track_data=track_data, mac_seed=mac_seed
     )
@@ -218,23 +233,37 @@ def stream_field(
 
 def record_alarms(sim: Simulation, src: str) -> dict[str, float]:
     """Read `src`'s own router at every sample from here on. The returned dict
-    fills, as the simulation runs, with each first hop whose ratio it put under
-    the alarm threshold and when it first did."""
-    names = {bytes(sim.mac(n).bytes): n for n in sim.node_names}
+    fills, as the simulation runs, with each first hop it raised
+    `data_not_delivered` against (`driver.alarms()`) and when it first did. An
+    alarm up for less than a sample may be missed."""
+    names = {str(sim.mac(n)): n for n in sim.node_names}
     alarmed: dict[str, float] = {}
 
     def sample(sim: Simulation) -> int:
-        for _, hop, ratio, judged in sim.driver(src).delivery_ratios():
-            if (
-                ratio is not None
-                and ratio < delivery.ALARM_BELOW
-                and judged >= delivery.ALARM_MIN_JUDGED
-            ):
-                alarmed.setdefault(names[bytes(hop.bytes)], sim.env.now / 1000.0)
+        for kind, subject in sim.driver(src).alarms():
+            if kind == "data_not_delivered" and str(subject) in names:
+                alarmed.setdefault(names[str(subject)], sim.env.now / 1000.0)
         return len(alarmed)
 
     sim.record("alarmed", sample)
     return alarmed
+
+
+def record_crossings(sim: Simulation, via: str, dst: str) -> dict[str, list[float]]:
+    """Every sample from here on at which each node's own route to `dst`
+    (`Simulation.route_path`) ran through `via`."""
+    crossed: dict[str, list[float]] = {n: [] for n in sim.node_names}
+
+    def sample(sim: Simulation) -> int:
+        now = sim.env.now / 1000.0
+        for n in sim.node_names:
+            path = sim.route_path(n, dst)
+            if n != via and path is not None and via in path:
+                crossed[n].append(now)
+        return 0
+
+    sim.record("crossed", sample)
+    return crossed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -245,8 +274,11 @@ class InsiderResult:
     """After the onset."""
     flagged_after_s: float | None
     """Seconds from the onset to the source's own router putting the captured
-    first hop under the alarm threshold, or `None`."""
+    first hop's `data_not_delivered` alarm, or `None`."""
     other_alarms: frozenset[str]
+    unexplained: frozenset[str]
+    """Of `other_alarms`, the hops whose own route to HQ did not run through the
+    captured relay in the `CROSSED_BEFORE_S` before their alarm."""
 
 
 def junk_attack(
@@ -300,6 +332,7 @@ def insider_run(
         raise RuntimeError(f"seed {seed}: no multi-hop route: {route}")
     captured = route[1]
     alarmed = record_alarms(sim, TEAM)
+    crossed = record_crossings(sim, captured, HQ)
     if insider is not None:
         sim.misbehave(captured, insider, at_s=ATTACK_AT_S)
     sim.run(until_s=ATTACK_AT_S, sample_interval_ms=SAMPLE_MS)
@@ -332,6 +365,11 @@ def insider_run(
         flow.delivery_ratio(ATTACK_AT_S, ATTACK_END_S - 1.0) or 0.0,
         None if raised is None else raised - ATTACK_AT_S,
         frozenset(alarmed),
+        frozenset(
+            hop
+            for hop, at_s in alarmed.items()
+            if not any(at_s - CROSSED_BEFORE_S <= t < at_s for t in crossed[hop])
+        ),
     )
 
 
@@ -358,14 +396,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
     print("junk and replays, judged by the source's router:")
-    print("  arm, seed, delivered, flagged (s), other alarms")
+    print("  arm, seed, delivered, flagged (s), other alarms, of them unexplained")
     for j in [
         *junk_attack(a_seeds, mac_offset=args.mac_offset),
         *replay_attack(a_seeds, mac_offset=args.mac_offset),
     ]:
         flagged = "-" if j.flagged_after_s is None else f"{j.flagged_after_s:.1f}"
         others = ",".join(sorted(j.other_alarms)) or "-"
-        print(f"  {j.arm:22} {j.seed:2} {j.delivered:.3f} {flagged:>6} {others}")
+        unexplained = ",".join(sorted(j.unexplained)) or "-"
+        print(
+            f"  {j.arm:22} {j.seed:2} {j.delivered:.3f} {flagged:>6} {others} "
+            f"{unexplained}"
+        )
 
     fields = honest_fields(f_seeds, mac_offset=args.mac_offset)
     low = sum(f.low_windows for f in fields)

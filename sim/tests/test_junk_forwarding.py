@@ -142,3 +142,4 @@ def test_on_the_field_grid_junk_is_flagged_like_a_drop():
         # The source tries `n22` instead (design 71), whose own route also
         # crosses the captured relay at times.
         assert r.other_alarms <= {"n22"}
+        assert not r.unexplained

@@ -1701,6 +1701,14 @@ fn a_relay_sends_only_urgent_data_and_arp_on_an_urgent_link() {
         vec![ef_bcast, arp],
         "the relay itself still takes both broadcasts"
     );
+    assert_eq!(
+        harness
+            .get_machine("machine2")
+            .router()
+            .interface_class_drops(1),
+        Some(wayfinder::load::ClassDrops { bulk: 0, normal: 2 }),
+        "the relay counts the unmarked unicast and the EF broadcast it held back"
+    );
 }
 
 /// Unset, a slow link's lowest class is `normal` (design 72 §3.2): a relay

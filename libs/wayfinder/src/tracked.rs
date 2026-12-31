@@ -1063,6 +1063,26 @@ mod tests {
         }
     }
 
+    /// Refused for its class, a frame of this node's own is counted on its
+    /// link like a relayed one (design 72 §3.6).
+    #[test]
+    fn own_data_below_the_lowest_class_is_refused_and_counted() {
+        let mut pair = Pair::open();
+        pair.source.set_link_features(
+            0,
+            LinkFeatures {
+                tx_priority_min: Some(crate::class::TrafficClass::Urgent),
+                ..track()
+            },
+        );
+        let refused = send(&mut pair.source, 0, mac(2));
+        assert_eq!(refused, Err(LocalSendError::TxGated));
+        assert_eq!(
+            pair.source.interface_class_drops(0),
+            Some(crate::load::ClassDrops { bulk: 0, normal: 1 })
+        );
+    }
+
     /// Nothing would send it, so nothing may count on it.
     #[test]
     fn data_with_no_interface_to_leave_on_goes_untracked() {

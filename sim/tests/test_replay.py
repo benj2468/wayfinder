@@ -274,6 +274,9 @@ def test_on_the_field_grid_replays_neither_hide_a_dropper_nor_blame_anyone():
     assert not relayed.other_alarms
     for r in results.values():
         assert r.flagged_after_s is not None and 0.0 < r.flagged_after_s < 20.0
+        # A second alarm is design 71's rule moving to a hop that also routes
+        # through the dropper; one that did not is an honest hop blamed.
+        assert not r.unexplained
         # The source tries `n22` instead (design 71), whose own route also
         # crosses the captured relay at times, and on seed 0 that raises its
         # alarm and sends the source back to the dropper (`wf-7rb2`).

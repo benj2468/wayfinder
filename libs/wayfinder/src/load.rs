@@ -41,6 +41,33 @@ pub struct InterfaceTxDrops {
     pub ratio: f64,
 }
 
+/// Frames one interface held back because their class was below the link's
+/// lowest ([`tx_priority_min`](crate::CentralRouter::tx_priority_min), design
+/// 72 §3.6), since startup, by class. Each saturates. See
+/// [`CentralRouter::interface_class_drops`](crate::CentralRouter::interface_class_drops).
+///
+/// No urgent or control count: no lowest class refuses either.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClassDrops {
+    /// Bulk frames held back.
+    pub bulk: u32,
+    /// Normal frames held back.
+    pub normal: u32,
+}
+
+impl ClassDrops {
+    /// Count one frame of `class` held back.
+    pub(crate) fn note(&mut self, class: crate::class::TrafficClass) {
+        use crate::class::TrafficClass::*;
+        let n = match class {
+            Bulk => &mut self.bulk,
+            Normal => &mut self.normal,
+            Urgent | Control => return,
+        };
+        *n = n.saturating_add(1);
+    }
+}
+
 /// A smoothed share of events that went wrong, in 1/65535ths.
 ///
 /// Weighted per event and not per second, so it means the same on a link
