@@ -6978,6 +6978,19 @@ mod tests {
         ogm
     }
 
+    /// [`ogm_after`] at TQ 0, relayed by a node that says it gave the route up:
+    /// its `RouteVia` record carries the mark of node `by` (design 73 §3.1).
+    fn ogm_given_up(orig: u8, src: u8, seqno: u32, hops: u8, by: u8) -> Vec<u8> {
+        let mut ogm = ogm_after(orig, src, seqno, 0, hops);
+        let mut tail = [0u8; 16];
+        let len = crate::wire::stamp_route_via(&[], &mut tail, mac(by)).unwrap();
+        tail[1] = 0x80 | (by & 0x7f);
+        ogm[14 + core::mem::offset_of!(BatmanOgmPacket, tvlv_len)..][..2]
+            .copy_from_slice(&(len as u16).to_be_bytes());
+        ogm.extend_from_slice(&tail[..len]);
+        ogm
+    }
+
     /// At TQ 0 after a few hops, some node on the way offers the route only as
     /// a last resort, and that node may be this one. Moving to it from a
     /// refused next hop would close a loop that nothing ends, since no offer
@@ -6990,7 +7003,7 @@ mod tests {
             engine.note_proven(now, mac(via), 0);
         }
         engine.note_refused(now, mac(2), true);
-        feed(&mut engine, 0, &ogm_after(4, 3, 1, 0, 3));
+        feed(&mut engine, 0, &ogm_given_up(4, 3, 1, 3, 3));
         assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)), "the only way");
 
         feed(&mut engine, 0, &ogm_after(4, 2, 1, 255, 1));
@@ -7133,7 +7146,7 @@ mod tests {
     fn a_route_given_up_does_not_stand_in_for_a_better_one() {
         let mut engine = engine_refusing_2_for_3();
         for seqno in 2..10 {
-            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            let given_up = ogm_given_up(4, 5, seqno, 2, 5);
             assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
             assert_eq!(
                 reflood_claim(&mut engine, 0, &ogm_via(4, 3, seqno, 200)),
@@ -7141,11 +7154,11 @@ mod tests {
             );
         }
         for seqno in 10..13 {
-            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            let given_up = ogm_given_up(4, 5, seqno, 2, 5);
             assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
         }
         assert_eq!(
-            reflood_claim(&mut engine, 0, &ogm_after(4, 5, 13, 0, 2)),
+            reflood_claim(&mut engine, 0, &ogm_given_up(4, 5, 13, 2, 5)),
             Some((Some(mac(3)), 0))
         );
     }
@@ -7195,7 +7208,7 @@ mod tests {
     fn a_number_two_neighbours_gave_up_counts_once() {
         let mut engine = engine_refusing_2_for_3();
         for seqno in 2..5 {
-            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            let given_up = ogm_given_up(4, 5, seqno, 2, 5);
             assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
             let refused = ogm_via(4, 2, seqno, 255);
             assert_eq!(reflood_claim(&mut engine, 0, &refused), None);
@@ -7212,7 +7225,7 @@ mod tests {
     fn repeated_copies_of_a_number_count_once() {
         let copies: [fn(u32) -> Vec<u8>; 2] = [
             |seqno| ogm_via(4, 2, seqno, 255),
-            |seqno| ogm_after(4, 5, seqno, 0, 2),
+            |seqno| ogm_given_up(4, 5, seqno, 2, 5),
         ];
         for copy in copies {
             let mut engine = engine_refusing_2_for_3();
