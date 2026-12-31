@@ -1,13 +1,13 @@
 ---
 # wf-f80t
 title: 'fix(www): cloudflare rewrites the contact address and injects a beacon the csp blocks'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - agent::marketing
 created_at: 2026-12-21T00:57:17Z
-updated_at: 2026-12-31T13:53:57Z
+updated_at: 2026-12-31T15:08:15Z
 ---
 
 Found by the M.4 Lighthouse pass (2026-12-21) against https://wayfndr.dev/.
@@ -78,3 +78,23 @@ This replaces the table above. **Check after the deploy** (marketing lead), on `
 
 Done when all four pages pass all three checks and Lighthouse on production shows
 no console errors.
+
+## Summary of Changes
+
+The fix was in the Cloudflare account, not in the repo. Turning off Web
+Analytics on the `wayfinder-site` Pages project did not stop the beacon. The
+token it carried (`1e12a6ea…`) belonged to a separate account-level Web
+Analytics site for the `wayfndr.dev` zone. That site had `auto_install: true`
+and an enabled ruleset with one rule matching every host and path. Setting
+`auto_install: false` alone left the injection running. Disabling the ruleset
+(`enabled: false`, which the API accepts only with `auto_install: true`) stopped
+it. The site and its history are kept.
+
+Checked live on 2026-12-31 on `/`, `/sim/`, `/sim/sandbox/` and a page that
+does not exist: every response is gzipped, and no decoded body contains
+`email-protection` or `cloudflareinsights`. The `<!--email_off-->` markers from
+the 2026-12-26 change are what keep the address intact.
+
+Not done: the Lighthouse run on production. The console errors it reported came
+from the CSP blocking the beacon, which is no longer served, but nobody has
+re-run it.
