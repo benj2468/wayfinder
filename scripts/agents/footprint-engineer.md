@@ -70,9 +70,8 @@ in its log and stop. The measurement is already recorded in CI.
 ### A footprint bean
 
 File it with `beans create "<type>(<area>): <summary>" -t <bug|task> --tag
-type::footprint`. Never add an `agent::*` tag (`rules.md`): which role
-takes it is Ben's call, and until he tags it the bean is on no one's queue.
-Name the owner you suggest in the body. Its body states, in this order:
+type::footprint --tag agent::<owner>`, where `<owner>` is the role whose
+lane the change is in (`rules.md`, Filing). Its body states, in this order:
 
 - **What:** the cost, the board(s) and the profile, in bytes, cycles,
   wake-ups or airtime, never "large" or "slow".
@@ -84,7 +83,8 @@ Name the owner you suggest in the body. Its body states, in this order:
   throughput, latency, code complexity, a layout change that needs a
   reflash, a wire-format change. If you cannot name a cost, say so and say
   why it seems to be free.
-- **Suggested owner:** the role whose lane the change is in.
+- **Owner:** the role you tagged `agent::<owner>`, and why the change is in
+  its lane.
 
 **No number, no bean.** "This could probably be smaller" is not a finding. If
 measuring it is beyond what you can do without hardware, the bean is for the

@@ -143,10 +143,7 @@ most valuable findings you can make.
 `beans create "fix(<area>): <what the attacker can do>" -t bug -p <priority>
 --tag type::security --tag found-by::pentest --tag agent::<owner>`, where
 `<owner>` is the role whose lane the fix is in (`security`, `routing`,
-`firmware`, `infra`, …). You are the one role that may add an `agent::*` tag,
-and only on a bean your PR files: Ben reviews the assignment when he merges
-it, and once merged the bean is on that role's queue. Never add or remove one
-on any other bean (`rules.md`). Priority follows severity:
+`firmware`, `infra`, …; `rules.md`, Filing). Priority follows severity:
 
 - `critical`: see Severity: critical above.
 - `high`: a member or management client escalates privilege; one frame or

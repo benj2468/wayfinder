@@ -407,12 +407,11 @@ carries the beans it files and finishes, and review sees both together.
 
 - **Find work:** `beans list --ready` (unblocked, not started); `beans show <id>`.
 - **File work:** `beans create "<conventional-commit title>" -t <bug|feature|task|epic>
-  -p <critical|high|normal|low> -d "…"`, with the area in the title's scope
-  (`fix(routing): …`). Tags keep the old label vocabulary (`effort::*`,
-  `type::security`, `agent::<role>`), but there is no `area::*`: the one tag
-  that says whose a bean is, `agent::<role>`, is Ben's to add (the
-  penetration-tester also tags the beans it files), and a bean without it is
-  on no agent's queue. A `needs-design` item is status `draft`.
+  -p <critical|high|normal|low> --tag agent::<role> -d "…"`, with the area in
+  the title's scope (`fix(routing): …`). Tags keep the old label vocabulary
+  (`effort::*`, `type::security`, `agent::<role>`), but there is no
+  `area::*`: `agent::<role>` is the one tag that says whose a bean is, and a
+  bean without it is on no agent's queue, so tag every bean you file. A `needs-design` item is status `draft`.
 - **Finish work:** the PR that completes a bean sets it `completed` and appends a
   `## Summary of Changes`, in the same PR; say `Completes <id>` in the
   description. A partial PR says `Part of <id>`.
