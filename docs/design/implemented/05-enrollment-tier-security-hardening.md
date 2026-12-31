@@ -153,6 +153,12 @@ incumbent — closing the memory-exhaustion consequence. Covered by
 that an incumbent's own re-poll/collect path still works through a full
 queue).
 
+The cap counts `Pending` rows only (wf-rz93). It first counted every held
+row, so an operator who drained a flood by denying it kept the queue shut for
+another `pending_ttl_secs` behind an empty `list_pending`. Decided rows exist
+only by an operator's action, so they need no anonymous bound. Covered by
+`authority::tests::deciding_every_held_csr_reopens_a_full_queue`.
+
 Item 3 (the per-source limiter) is also in: `EnrollmentLimiter`
 (`libs/wayfinder-server/src/transport.rs`) is a token bucket per source IP —
 5-token burst, refilling one token per 5 seconds (matching `APPROVAL_POLL` in

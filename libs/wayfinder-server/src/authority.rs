@@ -145,9 +145,15 @@ pub struct CertAuthority {
     log: CaLog,
 }
 
-/// Largest number of certificate-signing requests the authority will hold at
-/// once, counted across every lifecycle state (pending, approved-but-not-yet
-/// collected, and denial tombstones).
+/// Largest number of *pending* certificate-signing requests the authority will
+/// hold at once.
+///
+/// Only `Pending` rows count. An approved-but-uncollected row or a denial
+/// tombstone exists only because an operator decided it, so the store's other
+/// rows grow at the operator's pace, not an anonymous client's. Counting them
+/// let an operator who drained a flood by denying it keep the queue shut for a
+/// further `pending_ttl_secs`, behind a `list_pending` that showed it empty
+/// (wf-rz93).
 ///
 /// `SubmitCsr` is reachable on the management API's *enrollment* tier, which
 /// by design admits a client holding no credential at all. Without a count
@@ -2488,14 +2494,20 @@ impl MeshAuthority for CertAuthority {
         // which is visible in `list_pending` and recoverable. Only *new*
         // entries are gated; every path above — an existing holder re-polling,
         // or collecting an approved cert — has already returned.
-        if self.log.held().len() >= MAX_HELD_CSRS {
+        let pending = self
+            .log
+            .held()
+            .iter()
+            .filter(|h| matches!(h.status, CsrStatus::Pending))
+            .count();
+        if pending >= MAX_HELD_CSRS {
             // A capacity drop that is security-relevant and reachable by a peer
             // presenting no credential, so the operator whose enrollment queue
             // has just stopped accepting anyone hears about it. The MAC is not
             // a secret (every OGM carries one), and it is what an operator
             // needs to tell a stuck node from a flood.
             tracing::warn!(
-                held = self.log.held().len(),
+                pending,
                 capacity = MAX_HELD_CSRS,
                 node_mac = ?mac,
                 "drop: held-CSR store full; refusing a new enrollment request"
