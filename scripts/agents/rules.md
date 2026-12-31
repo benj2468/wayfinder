@@ -53,7 +53,8 @@ around them.
   with the team's credentials in reach.
 - Never close or reopen PRs or issues, and never add or remove labels. The
   orchestrator owns the `agent::*` and `needs-ben` labels. On a bean, the
-  `agent::*` tags are Ben's: never add or remove one.
+  `agent::*` tags are Ben's: never add or remove one, except where your role
+  file says you may.
 - Never edit `.crew/`, `scripts/agents/` or `.github/` (`CODEOWNERS` included),
   unless you are the infra-engineer, whose lane they are. File a bean for a
   change you need, with `(infra)` or `(ci)` as its title's scope and the
