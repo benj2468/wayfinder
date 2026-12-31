@@ -151,6 +151,17 @@ pub struct LinkFeatures {
     /// types, so turn it on only once the whole mesh runs a build that does. A
     /// node relays, counts and reports on tracked data whatever this says.
     pub track_data: bool,
+    /// The lowest class of user data sent on this link (design 72 §3.2):
+    /// `bulk` sends everything, `normal` everything but bulk, `urgent` only
+    /// urgent data. Routing frames, ARP, IPv6 neighbour discovery and
+    /// certificate requests and replies are sent whatever it says, and
+    /// [`tx_data`](Self::tx_data) off still stops all data. `None` (the
+    /// default) is `normal` on a [`Slow`](crate::link::LinkSpeed::Slow) link
+    /// and `bulk` elsewhere; see
+    /// [`CentralRouter::tx_priority_min`](crate::CentralRouter::tx_priority_min).
+    ///
+    /// It does not steer: a frame refused here is dropped, not sent another way.
+    pub tx_priority_min: Option<crate::class::TrafficClass>,
 }
 
 impl Default for LinkFeatures {
@@ -162,6 +173,7 @@ impl Default for LinkFeatures {
             rx_data: true,
             tx_keepalive: None,
             track_data: false,
+            tx_priority_min: None,
         }
     }
 }
