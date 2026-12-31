@@ -34,10 +34,13 @@ env:
   # and filled the disk. Losing it costs one full debug build. Board
   # workspaces keep their own target/, less its incremental caches. The
   # wayfinder-py and fuzz workspaces under libs/ lose theirs whole: they held
-  # ~12 GB across the roles when the disk next filled up.
+  # ~12 GB across the roles when the disk next filled up. The crew user's uv
+  # cache, shared by every role, never shrinks either (most likely a new
+  # build kept per `--reinstall-package wayfinder-py`): it held 9 GB on
+  # 2026-12-30. Losing it costs one round of downloads.
   prune:
     belowGb: 15
-    dirs: ["target/debug", "target/*/incremental", "bins/*/target/*/*/incremental", "libs/*/target", "libs/*/fuzz/target"]
+    dirs: ["target/debug", "target/*/incremental", "bins/*/target/*/*/incremental", "libs/*/target", "libs/*/fuzz/target", "~/.cache/uv"]
   # One target/ for every role's worktree (a symlink to the state dir's
   # shared/target): dependencies compile and sit on disk once, not once per
   # role (~31 GB for five worktrees). Safe because runs hold one lock. Only the
