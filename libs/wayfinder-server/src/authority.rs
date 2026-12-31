@@ -2388,8 +2388,19 @@ impl MeshAuthority for CertAuthority {
                 // A record from before the key was kept lands here too, and
                 // fails closed: its holder renews over the mesh, which proves
                 // the key and writes the record anew (`renew_holder`).
+                //
+                // `x_key_on_file` tells the two apart for the operator: `false`
+                // is a pre-upgrade row (expected, recovers over the mesh),
+                // `true` is a swap attempt.
+                let x_key_on_file = self
+                    .log
+                    .issued()
+                    .iter()
+                    .find(|c| c.node_mac == mac.0 && self.now_unix() <= c.not_after)
+                    .is_some_and(|c| !c.x_pubkey.is_empty());
                 tracing::warn!(
                     node_mac = ?mac,
+                    x_key_on_file,
                     "drop: CSR for a live holder's key with an X25519 key not on file"
                 );
                 return Ok(CsrOutcome::Rejected(
