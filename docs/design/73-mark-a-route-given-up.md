@@ -51,10 +51,17 @@ Both are `GAP` in `sim/scenarios/red_team.py`.
 
 ### 3.1 On the wire
 
-Every relay already appends a `PrevSender` record naming its own next hop. Its
-`version` byte is 1 today and no receiver reads it. It becomes:
+Every relay already appends a record naming its own next hop, type `0x84`,
+called `PrevSender` in the code today. It is renamed **`RouteVia`**, because it
+will carry the status of the route offered through that hop as well as the hop.
+The type number and the layout stay.
 
-| `version` | meaning |
+**Its header's `version` byte is a route status, not a format version.** It is 1
+today and no receiver reads it, nor does any TVLV type read its own. Nobody
+"bumps" it: if the record's format ever changes, it gets a new type number. The
+doc comment on the type in `wire.rs` says so too (§10). The status becomes:
+
+| status | meaning |
 |---|---|
 | 1 | it does not say: an older relay, or a newer one that cannot tell |
 | 2 | the route is in good order, whatever its TQ |
@@ -62,14 +69,14 @@ Every relay already appends a `PrevSender` record naming its own next hop. Its
 | anything else | read as 1 |
 
 The 7 bits are the low bits of the last byte of that node's address. Two nodes may
-share them; §3.3 stays safe if they do. An advert with no `PrevSender` comes from
+share them; §3.3 stays safe if they do. An advert with no `RouteVia` comes from
 the originator itself and is in good order.
 
 ### 3.2 Who writes it
 
 A relay writes, about the path it offers, the first of these that fits:
 
-1. **1**, if that path arrived as version 1 and reads TQ 0 here. An older relay
+1. **1**, if that path arrived as status 1 and reads TQ 0 here. An older relay
    may have removed a mark from it.
 2. **a mark**, if the next hop is `unfit` (dead or refused): its own bits, or the
    mark that path arrived with if that is higher;
@@ -77,7 +84,7 @@ A relay writes, about the path it offers, the first of these that fits:
 4. **a mark**, if the copy it is passing on came from a refused neighbour or was
    marked, and the wait for a better one has run out (design 36 §11.1): its own
    bits, or that copy's;
-5. **2**, if that path arrived as version 2 and brought this very number;
+5. **2**, if that path arrived as status 2 and brought this very number;
 6. **1** otherwise. A path that brought an older number says nothing about this
    one.
 
@@ -85,7 +92,7 @@ A next hop that is *failing* (design 71, #652) but not refused is not `unfit`, s
 causes no mark.
 
 A marked advert carries TQ 0, as now. A receiver that sees a mark with any other
-TQ reads the TQ as 0. `refresh_reflood` works the version out again when a waiting
+TQ reads the TQ as 0. `refresh_reflood` works the status out again when a waiting
 advert leaves, by the same rules, as it does the TQ.
 
 ### 3.3 Who reads it
@@ -101,19 +108,19 @@ lowest, over several interfaces). Three places use them:
 - **`select_path`.** This decides which other offers a node may move to after it has
   passed a number on, when they are of that same number:
 
-  | this node sent | version 2 | marked | version 1, TQ 0 | version 1, TQ above 0 |
+  | this node sent | status 2 | marked | status 1, TQ 0 | status 1, TQ above 0 |
   |---|---|---|---|---|
   | a mark | yes, whatever its TTL | only if lower than **the mark sent** | no | yes |
-  | version 2 | today's bound | no | no | today's bound |
-  | version 1 | today's bound | no | today's bound | today's bound |
+  | status 2 | today's bound | no | no | today's bound |
+  | status 1 | today's bound | no | today's bound | today's bound |
 
   "Today's bound" is design 47's on the TQ and design 66's on the TTL. Where a
-  node sent different versions over its interfaces, 2 counts before 1, and 1
+  node sent different statuses over its interfaces, 2 counts before 1, and 1
   before a mark.
 - **`withhold`.** A marked copy waits for a better one while the route in use is
   neither unfit nor marked.
 
-**For version 1 the guess stays**, so an old relay is ranked as it is today.
+**For status 1 the guess stays**, so an old relay is ranked as it is today.
 
 ### 3.4 Why this does not loop
 
@@ -127,9 +134,9 @@ strictly above it after a move. Take the offers of one number, and sort them:
 
 - **M**, marked. Whoever sent one uses a hop in M with a mark no higher, or a hop
   in S. After a move the hop's mark is lower, or the hop is in S.
-- **S**, version 2, or a TQ above 0. Whoever sent one uses a hop in S, and may move
+- **S**, status 2, or a TQ above 0. Whoever sent one uses a hop in S, and may move
   only within S.
-- **O**, version 1 at TQ 0. Nobody in M or S uses one.
+- **O**, status 1 at TQ 0. Nobody in M or S uses one.
 
 A ring cannot leave M or S and come back. Inside M the marks would have to be lower
 than themselves. Inside S and inside O, today's bound holds. Equal bits do not
@@ -149,13 +156,31 @@ mesh tried. Rings over two numbers become more common on short poor paths.
 
 Boards and hosts are updated at different times, so this is a normal state.
 
-- **An old relay ignores the version, drops it, and writes 1.** From there on the
+- **An old relay ignores the status, drops it, and writes 1.** From there on the
   path says nothing, and new relays keep it that way (rules 1 and 6).
 - **So one old relay on a path takes the gain away for that path.** With one old
   relay among the 16 hops of §1, 0.4% is delivered, as today. Nothing gets worse.
-- **No flag day and no switch.** Old relays accept every version. The gain comes
+- **No flag day and no switch.** Old relays accept every status. The gain comes
   path by path, once every relay on one is new.
 - **Rolling back** a node makes it an old relay again. Nothing is stored.
+
+**Is this worth keeping while wayfinder is in beta?** It need not stay
+wire-compatible with older firmware, so the question is only what a rollout costs,
+and a rollout mixes firmware for days: boards are flashed by hand, one at a time.
+Three parts, weighed apart:
+
+- **Rule 1 and the "no" for status 1 at TQ 0 in §3.3 stay.** They are one rule
+  and 32 B of flash (§7). Without them ("its four changes" in §6) a half-updated
+  mesh closes 25% to 80% more rings of one number than with them, and more than
+  today in cases 3, 5 and 7, for as long as the rollout lasts. With them it closes
+  fewer than today in all four.
+- **The guess for status 1 goes sooner** (decision 5). It earns its place only
+  while an old relay can be on a path. Nothing promises outside firmware more, so
+  it is removed in the first change after every node the team runs has step 1,
+  not "once every node anywhere does". Rule 1 and the status 1 column can go in the
+  same change, and status 1 is then read as a mark with no bits.
+- **Decision 6 costs nothing.** It is the simple choice: a path through an old
+  relay gains nothing, rather than taking rules that would let it gain.
 
 ## 4. Step 2: ask before believing a mark
 
@@ -167,9 +192,9 @@ honest route never carries.
 So a node whose next hop is refused asks the neighbour itself.
 
 **When.** On an authenticated mesh, a proven neighbour's copy arrives for a
-destination whose next hop in use is refused, and the copy is marked or is version
+destination whose next hop in use is refused, and the copy is marked or is status
 1 at TQ 0. The forger can write either. It asks once for each neighbour,
-destination and number, and only if version 2 would let it use the path.
+destination and number, and only if status 2 would let it use the path.
 
 **What.** Two new packet types, link-local like the next-hop proof, each 12 bytes
 and the 24-byte pairwise trailer:
@@ -180,11 +205,11 @@ RouteVouch    [type 0x14][version][destination: 6][seqno: 4, big endian]
 ```
 
 - The neighbour answers only if the last advert it passed on for that destination
-  was version 2 or had a TQ above 0, and its next hop is still neither unfit nor
+  was status 2 or had a TQ above 0, and its next hop is still neither unfit nor
   marked, and is not the asker. Otherwise it is silent. A neighbour that did give
   the route up is therefore silent, so honest nodes get no new way to loop.
 - The asker accepts a `RouteVouch` only for a question it has asked, while the
-  path's last number is still that one. It then reads the path as version 2, and
+  path's last number is still that one. It then reads the path as status 2, and
   ignores what further copies of that number from that neighbour say.
 - **Until the answer comes, the mark counts.** No answer, a full queue, or a
   neighbour that does not know the packet all leave today's behaviour.
@@ -203,7 +228,7 @@ answer. A forger could then keep an honest neighbour from proving itself.
 | attacker | today | step 1 | step 2 |
 |---|---|---|---|
 | two radios, no key, honest route reads TQ 0 | takes the route for good | caught | caught |
-| the same, and forges TQ 0 | 42% delivered | 42%, by writing the mark or version 1 | 96% on LoRa at SF7 or faster, 74% at SF12, with the default adverts (§6). Not built |
+| the same, and forges TQ 0 | 42% delivered | 42%, by writing the mark or status 1 | 96% on LoRa at SF7 or faster, 74% at SF12, with the default adverts (§6). Not built |
 | the same, and strips a genuine mark | - | as forging a TQ of 200 today | the same |
 | the same, and writes a low mark to make nodes follow each other | - | no loop seen (§6) | the same |
 | a member that lies about its own route | loses or attracts traffic, as with TQ | the same | the same |
@@ -261,7 +286,7 @@ better and no worse. One old relay among the 16 hops (4 seeds each at two places
 0.4%.
 
 **An outsider beside three nodes that share a relay** gains nothing by forging
-offers from each of them at TQ 200, writing version 2 over their marks, or writing
+offers from each of them at TQ 200, writing status 2 over their marks, or writing
 the lowest mark there is: 2.03 to 2.04 sent, and no loop.
 
 **Loops, looked for directly.** The runs above rarely lose or cross two adverts,
@@ -285,7 +310,7 @@ number:
 | 7 | long, old, loss | 164 | 2,014 | 248 | **137** |
 
 **The last column needs one rule more than the review asked for:** rule 1 of §3.2
-with the "no" for version 1 at TQ 0 in §3.3. Without it, an old relay that follows
+with the "no" for status 1 at TQ 0 in §3.3. Without it, an old relay that follows
 100's mark hides it from 50, and 100 → 50 → old → 100 closes (rows 3, 5 and 7).
 
 **Rings of any kind, over two numbers too, get more common on short poor paths.**
@@ -309,7 +334,7 @@ Share of the same runs, now and with §3:
   lasts until a later number breaks it.
 
 **Step 2 was not built, so its gain is a hypothesis** until `wf-3vay`'s red-team
-case is run. The trial stood in for the answer with a copy that says version 2 some
+case is run. The trial stood in for the answer with a copy that says status 2 some
 time after the forged one. What is lost is the time to the answer out of the time
 between adverts:
 
@@ -370,7 +395,7 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
 
 ## 9. Decisions
 
-1. **Carry the mark in `PrevSender`'s `version`** (§3.1). *Recommended:* yes. It is
+1. **Carry the mark in `RouteVia`'s status byte** (§3.1). *Recommended:* yes. It is
    the only place that costs no bytes. The price is more short-lived rings on short
    poor paths (§6); the simulated cases without an attacker lose nothing to them.
 2. **Include the order of §3.4.** *Recommended:* yes, in step 1.
@@ -381,8 +406,10 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
    step 2 is not merged.
 4. **Believe a mark until it is answered** (§4). *Recommended:* yes. The other way
    round, honest nodes that share a relay could loop until each answer came.
-5. **Drop the guess for version 1 later.** *Recommended:* keep it until every
-   node's firmware writes version 2. Removing it is a separate change.
+5. **Drop the guess for status 1 later.** *Recommended:* keep it, with rule 1,
+   while a rollout mixes firmware, and remove all three (the guess, rule 1 and the
+   status 1 column) in the first change after every node the team runs has step 1
+   (§3.5). Wayfinder is in beta, so older firmware is not supported beyond that.
 6. **A path through an old relay gains nothing** (§3.5). *Recommended:* accept it.
    The other way round adds loops to a mesh that is half updated.
 7. **The WL55 takes both steps.** *Recommended:* yes. Step 1 fits only
@@ -400,8 +427,16 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
 case. Build it after #643, which rewrites the same functions. #652 adds fields to
 the same `rank`, and the two have not been tried together.
 
-- `libs/batman/src/wire.rs`: the versions, a reader, and `stamp_prev_sender`
-  taking the mark. Read the record by walking the tail. The trial first read the
+- **The rename comes first in this PR**: `PrevSender` becomes `RouteVia`, and
+  `PREV_SENDER_*` and `stamp_prev_sender` follow, in `libs/batman` (`wire.rs`,
+  `engine.rs`, `engine_tests.rs`, `CLAUDE.md`), `libs/batman/fuzz`, `libs/wayfinder`
+  (`lib.rs`, `reflood_tests.rs`), `libs/wayfinder-test`, `libs/wayfinder-server`'s
+  `adapter.rs` and the dissector with its tests. Designs that are already
+  implemented keep the old name.
+- `libs/batman/src/wire.rs`: the statuses, a reader, and the stamp taking the
+  mark. The doc comment on `RouteVia` says that its header's `version` is the
+  route status of §3.1, not a format version, and that a new format takes a new
+  type number. Read the record by walking the tail. The trial first read the
   last ten bytes, and took random signature bytes for a mark about once in 500
   adverts.
 - `libs/batman/src/engine.rs`: `rank`, `select_path`, `withhold`, `handle_rx`,
@@ -416,17 +451,17 @@ the same `rank`, and the two have not been tried together.
      refuses 120, has nothing else, and must send 120, not 100. 110 refuses its own
      hop and hears 100; 120 hears 110. No 120 → 110 → 100 → 120.
   3. *An old relay removes the mark.* 100 sends mark 100, 30 (old) follows it and
-     sends version 1, 40 follows 30 and must send version 1 too. 100 hears 40 and
+     sends status 1, 40 follows 30 and must send status 1 too. 100 hears 40 and
      must not take it.
   4. *An older number.* Every TQ is 0. 30 routes through 100 and misses its marked
      advert. It hears the number from another neighbour, and must pass it on as
-     version 1, also through `refresh_reflood`. 40 repeats it. 100 must not take it.
+     status 1, also through `refresh_reflood`. 40 repeats it. 100 must not take it.
   5. *An old relay hides a mark from a node that sent one.* 30 hops out, 100 and 50
      refuse their hops and send marks, TTL 20 and 9. 30 (old) follows 100. 50 must
      not take 30's offer. The trial has this one:
      `an_old_relay_hides_a_mark_from_a_node_that_sent_one`.
-- Then: a TQ 0 path of 16 hops in version 2 beats a refused next hop; the
-  same path in version 1 does not; a mark survives a relay whose own next hop is
+- Then: a TQ 0 path of 16 hops in status 2 beats a refused next hop; the
+  same path in status 1 does not; a mark survives a relay whose own next hop is
   good; of three nodes that refuse one relay, only the lowest keeps it; equal bits
   do not yield; a failing next hop that is not refused causes no mark. Four tests in `engine.rs` spell "given up" as TQ 0 without a mark
   and need one: `a_refused_next_hop_does_not_yield_to_a_last_resort`,
