@@ -759,7 +759,7 @@ impl<
     /// root (design 41). `None` when nothing is known, which ranks as clean,
     /// and always on an authenticated mesh, where echoes are not counted.
     pub fn echo_ratio(&self, neighbor: Mac) -> Option<(u8, u8)> {
-        if self.require_proof && proto231() == 0 {
+        if self.require_proof && proto231() == 0 || proto231() == 3 {
             None
         } else {
             self.symmetry.echo_ratio(neighbor)
@@ -8497,6 +8497,7 @@ mod tests {
 /// Prototype only (design 76, not for merge): `PROTO231` selects the arm.
 /// 0 or unset: as `main`. 1: send and count `OgmEcho` on an authenticated
 /// mesh. 2: as 1, but nodes whose last MAC byte is odd send none (old build).
+/// 3: echoes sent and counted as on `main`, but never scale the rank (term off).
 fn proto231() -> u8 {
     extern crate std;
     static ARM: std::sync::OnceLock<u8> = std::sync::OnceLock::new();

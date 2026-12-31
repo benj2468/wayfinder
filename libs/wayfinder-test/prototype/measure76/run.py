@@ -9,7 +9,12 @@ import time
 sys.path.insert(0, "sim/scenarios")
 import functools
 
+import delivery_rank_shadow
 from failing_fields import run_one
+
+if os.environ.get("OPEN") == "1":
+    # The open-mesh control: the same fields with authentication off.
+    delivery_rank_shadow.mesh = lambda *_: None
 from wayfinder_sim.sweep import run_over
 
 
