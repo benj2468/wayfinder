@@ -30,8 +30,8 @@ costs delivery, and recommends not building it.
 
 ## 2. The prototype
 
-`agent/routing/echo-auth-prototype` at `c85a9570` (`main` at `6e0c9223` plus
-one commit, not for merge). An environment variable, `PROTO231`, read once per
+`agent/routing/echo-auth-prototype` at `a430d08c` (`main` at `6e0c9223` plus
+two commits, not for merge; the second adds arm 3 and the open-mesh control). An environment variable, `PROTO231`, read once per
 process, picks the arm, so one `wayfinder_py` build serves all three:
 
 | arm | what it does |
@@ -39,13 +39,19 @@ process, picks the arm, so one `wayfinder_py` build serves all three:
 | 0 | `main`: no echo sent or counted on an authenticated mesh |
 | 1 | A: `echo_direct_ogm`, `note_echo` and `echo_ratio` behave as on an open mesh. Link symmetry stays off (`hears_us` still returns true when proof is required), so only the rank changes |
 | 2 | A on a mixed mesh: every node whose last MAC byte is odd sends no echo (an old build), but all nodes count |
+| 3 | the term off: echoes are sent and counted as on `main`, but `echo_ratio` is always `None`, so they never scale the rank. Used only for the open-mesh control |
+
+With `OPEN=1` the harness runs the same fields with authentication off (no
+mesh root, so no credentials and no next-hop proof).
 
 The harness is `libs/wayfinder-test/prototype/measure76/` on that branch,
 with the commands in its README. It runs `failing_fields.py`'s `run_one`:
 `delivery_rank_shadow.py`'s signed random fields, one radio named as captured
 but behaving honestly (the `honest` arm), delivery tracking off, flows from
 `STREAM_START_S`, to 240 s. `early` is 25 to 89 s, `late` 89 to 239 s
-(`compromised_sweep.MEASURE_FROM_S`/`MEASURE_TO_S`).
+(`compromised_sweep.MEASURE_FROM_S`/`MEASURE_TO_S`). Every radio sits on one
+shared segment (`randomise.Field.build_simulation`'s `shared_lan`), the
+channel these fields have always used.
 
 ## 3. Measurements
 
@@ -73,22 +79,39 @@ stale.
 A delivers more on 8 of 24 fields early under arrival timing and on 4 of 24
 under tick. The worst fields lose 6 to 10 points (seeds 0, 1, 4 and 9).
 
+**The open-mesh control** (`OPEN=1`): the same 24 fields with authentication
+off, where `main` already applies the term. Changes are the term on (arm 0,
+`main`) minus the term off (arm 3), so a positive number means the term helps:
+
+| timing | delivered early, on / off | change | late, on / off | change | sends per packet, on / off |
+|---|---|---|---|---|---|
+| arrival | 0.874 / 0.862 | +1.2 [+0.3, +2.2] | 0.872 / 0.858 | +1.3 [+0.5, +2.3] | 2.33 / 2.17 |
+| tick | 0.872 / 0.854 | +1.8 [+0.5, +3.2] | 0.871 / 0.855 | +1.6 [+0.6, +2.8] | 2.24 / 2.04 |
+
+The term off delivers more on 7 of 24 fields early under both timings. On an
+open mesh the term moves flows onto longer paths too (7 to 10% more sends), and
+there that pays.
+
 **What this answers.**
 
 - **Question 4.** On a signed mesh A costs 1.6 to 2.0 points early under both
-  timings, and up to 1.7 late, where on an open mesh the same term gained 3.7 points
-  before a failure on the reroute sweep (design 41 §9.1, a different scenario). Packets take about 5% more sends, so the term moves flows
-  onto longer paths.
+  timings, and up to 1.7 late. On the same fields with authentication off the
+  term gains 1.2 to 1.8 points early and 1.3 to 1.6 late, every interval above
+  zero. So the sign of the term's effect turns on whether the mesh is signed,
+  and the open-mesh term `main` runs today is not what costs here. Design 41
+  §9.1's +3.7 is a different scenario (the reroute sweep, no contention) and
+  is not the comparison. In both cases the term moves flows onto longer paths.
 - **Question 1.** A mesh where half the nodes send no echo costs about what
   A costs alone (arm 2 against arm 1: −1.6 against −1.8 early, −1.0 against
   −0.6 late). Mixed versions are not where A's cost comes from.
 
-**Not traced:** why the term helps an open mesh and hurts a signed one. One
+**Not traced:** why the term helps an open mesh and hurts a signed one on the
+same fields. One
 reading, not tested: on a signed mesh next-hop proof (design 36) already drops
 a neighbour that does not deliver, so a lossy first hop that keeps its proof is
 one whose data gets across, and discounting it again sends traffic the long
 way. A trace would compare, per packet, the first hop arm 0 and arm 1 chose and
-whether each delivered.
+whether each delivered, on both meshes.
 
 ## 4. What A would also have needed
 
