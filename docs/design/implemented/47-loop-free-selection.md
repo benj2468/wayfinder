@@ -378,7 +378,7 @@ Traced on the sweep's fields with every node's table recorded each 100 ms:
 
 1. When a re-flood of the originator's newest seqno leaves, the node records
    the TQ it carried (`OriginatorRecord::advertised_tq`, by
-   `BatmanEngine::note_reflooded`). Until a newer seqno arrives, it moves off
+   `BatmanEngine::note_reflooded`). Until it re-floods a newer seqno, it moves off
    its next hop only to a path that carries the same seqno and whose neighbour
    offered *more* than that TQ. An offer built on our copy of this seqno is
    always lower, so such a neighbour is not repeating our own route back to
