@@ -146,7 +146,7 @@ roles:
     # hosts and the flashing tools: it attacks only what it starts locally.
     settings: scripts/agents/settings-penetration-tester.json
     lane: >-
-      Finding holes, not fixing them: attacks wayfinder's management API, provider, web dashboard, firmware update, embedded management port, radio framing, host posture and mesh protocol, only against processes it starts on this machine, and files each hole it proves as a bean tagged type::security and found-by::pentest, with a runnable proof of concept. Writes no code: a PR of its that touches anything but .beans/ or a proposed design doc (docs/design/NN-*.md) has left its lane. The red-team battery (sim/scenarios/red_team.py) and every fuzz target stay the security-engineer's, and the fix for each finding is its owner's. Files nothing on GitHub for a critical finding; that goes to Ben.
+      Finding holes, not fixing them: attacks wayfinder's management API, provider, web dashboard, firmware update, embedded management port, radio framing, host posture and mesh protocol, only against processes it starts on this machine, and files each hole it proves as a bean tagged type::security and found-by::pentest, with a runnable proof of concept. Writes no code: a PR of its that touches anything but .beans/ or a proposed design doc (docs/design/NN-*.md) has left its lane. The red-team battery (sim/scenarios/red_team.py) and every fuzz target stay the security-engineer's, and the fix for each finding is its owner's.
     beanTags: ["found-by::pentest"]
   principal:
     kind: reviewer
