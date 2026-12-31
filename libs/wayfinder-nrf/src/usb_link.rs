@@ -50,7 +50,20 @@
 //! only awaits a channel, which is cancel-safe. This mirrors `blue`'s
 //! `ReportQueue`, for the same reason.
 //!
+//! # Why the send side is one too
+//!
+//! `Sender::write_packet` waits until the host reads the endpoint, with no
+//! deadline, and a host that is connected but not reading (its interface is
+//! down, or it is asleep and still powers the port) may never do so. The driver
+//! awaits `send` outside its `select`, so that wait would stop the whole node:
+//! the radio, the OGM timer and the management port (wf-elsx). A deadline
+//! around it would cut an NTB in half, for the same reason as above. So a task
+//! owns the writes, and `send` only leaves a frame in [`TX_QUEUE`].
+//!
 //! [`LinkFrame`]: wayfinder::interfaces::frame::LinkFrame
+
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering;
 
 use embassy_executor::SpawnError;
 use embassy_executor::Spawner;
@@ -124,9 +137,16 @@ const NTB_LANDING_LEN: usize = MAX_LINK_FRAME_LEN;
 /// is worth on this part.
 const RX_QUEUE_DEPTH: usize = 4;
 
-/// One received mesh frame, already filtered and retagged, on its way from the
-/// USB receive task to [`UsbNcmLink::recv`].
-struct RxFrame {
+/// Depth of the queue between [`UsbNcmLink::send`] and the USB send task.
+///
+/// A host that reads empties it far faster than the board's radio can fill it,
+/// so this only has to cover the driver sending several frames in one go. Each
+/// slot costs the same RAM as one of [`RX_QUEUE_DEPTH`]'s.
+const TX_QUEUE_DEPTH: usize = 4;
+
+/// One mesh frame on its way between a USB task and [`UsbNcmLink`]: already
+/// filtered and retagged when received, already in wire form when sent.
+struct QueuedFrame {
     data: [u8; MAX_MESH_FRAME_LEN],
     len: usize,
 }
@@ -140,13 +160,21 @@ struct RxFrame {
 /// masks every interrupt, which was untenable while the SoftDevice reserved
 /// the radio's; with the SoftDevice gone, a per-frame `cpsid i` is
 /// unremarkable.
-static RX_QUEUE: Channel<CriticalSectionRawMutex, RxFrame, RX_QUEUE_DEPTH> = Channel::new();
+static RX_QUEUE: Channel<CriticalSectionRawMutex, QueuedFrame, RX_QUEUE_DEPTH> = Channel::new();
+
+/// Frames waiting for the USB send task. See the module docs for why `send` may
+/// not wait for the host itself.
+static TX_QUEUE: Channel<CriticalSectionRawMutex, QueuedFrame, TX_QUEUE_DEPTH> = Channel::new();
+
+/// Whether the last frame handed to the USB stack found the interface enabled
+/// by a host. Written by the send task, read by `send`.
+static HOST_ATTACHED: AtomicBool = AtomicBool::new(false);
 
 /// Everything that can go wrong bringing the USB device up.
 #[derive(Debug)]
 pub enum UsbInitError {
-    /// The CDC-NCM receive task could not be spawned, so the mesh link would
-    /// have no producer. See [`usb_ncm_rx_task`].
+    /// A CDC-NCM task could not be spawned, so the mesh link would carry
+    /// nothing one way. See [`usb_ncm_rx_task`] and [`usb_ncm_tx_task`].
     Spawn(SpawnError),
 }
 
@@ -200,7 +228,7 @@ async fn usb_ncm_rx_task(mut rx: Receiver<'static, UsbDriver>) -> ! {
         // `recv` is already a `LinkFrame` the router can demux.
         retag_ethertype(&mut buf[..n], DEFAULT_BATMAN_ETHER_TYPE);
 
-        let mut frame = RxFrame {
+        let mut frame = QueuedFrame {
             data: [0; MAX_MESH_FRAME_LEN],
             len: n,
         };
@@ -218,6 +246,27 @@ async fn usb_ncm_rx_task(mut rx: Receiver<'static, UsbDriver>) -> ! {
         // repeat, so shedding a frame is the cheap failure.
         if RX_QUEUE.try_send(frame).is_err() {
             trace!("drop: usb rx queue full");
+        }
+    }
+}
+
+/// Write queued frames to the host for the node's lifetime.
+///
+/// Its own task so that only it waits for a host that does not read, and so
+/// that no write is ever cancelled part-way through an NTB. See the module docs.
+#[embassy_executor::task]
+async fn usb_ncm_tx_task(mut tx: Sender<'static, UsbDriver>) -> ! {
+    loop {
+        let frame = TX_QUEUE.receive().await;
+        let result = tx.write_packet(&frame.data[..frame.len]).await;
+        // With no host the write fails at once, so the queue keeps draining and
+        // the next frame is what notices one arriving.
+        HOST_ATTACHED.store(
+            !matches!(result, Err(EndpointError::Disabled)),
+            Ordering::Relaxed,
+        );
+        if let Err(e) = result {
+            trace!(?e, len = frame.len, "drop: usb write failed");
         }
     }
 }
@@ -248,21 +297,14 @@ fn host_nic_mac(node: Mac) -> [u8; 6] {
 /// enumerates; this is one function on it, alongside the CDC-ACM management
 /// port.
 pub struct UsbNcmLink {
-    tx: Sender<'static, UsbDriver>,
-    /// Scratch buffer for the Ethernet bytes of the frame being sent.
-    ///
-    /// Cancellation-safe without a task, unlike the receive side: the driver
-    /// awaits `dispatch` *after* its `select` resolves, so a `send` is never
-    /// raced and never dropped mid-transfer.
-    tx_buf: [u8; MAX_MESH_FRAME_LEN],
     /// Holds the frame most recently taken off [`RX_QUEUE`], for `recv` to
     /// borrow out as a [`LinkFrame`].
     rx_frame: [u8; MAX_MESH_FRAME_LEN],
 }
 
 impl UsbNcmLink {
-    /// Add a CDC-NCM function to `builder`, spawn its receive task, and return
-    /// it as a mesh link.
+    /// Add a CDC-NCM function to `builder`, spawn its two tasks, and return it
+    /// as a mesh link.
     ///
     /// `node_mac` is this node's mesh identifier; the host-side interface takes
     /// a derived address (see [`host_nic_mac`]).
@@ -281,10 +323,9 @@ impl UsbNcmLink {
         );
         let (tx, rx) = class.split();
         spawner.spawn(usb_ncm_rx_task(rx)?);
+        spawner.spawn(usb_ncm_tx_task(tx)?);
 
         Ok(Self {
-            tx,
-            tx_buf: [0; MAX_MESH_FRAME_LEN],
             rx_frame: [0; MAX_MESH_FRAME_LEN],
         })
     }
@@ -296,21 +337,36 @@ impl LinkT for UsbNcmLink {
         wayfinder::link::LinkSpeed::Fast
     }
 
+    /// Queue the frame for the USB send task; never waits for the host.
+    ///
+    /// So `Ok` means queued, not read. With no host the answer is
+    /// [`LinkError::NotPresent`], which keeps the frame out of the transmit-rate
+    /// estimator and raises no alarm, as for an unwired radio slot. A host that
+    /// is there and not reading fills the queue, and then every frame is
+    /// [`LinkError::MediumBusy`], which the driver counts, with an alarm once it
+    /// lasts.
     async fn send(&mut self, origin: Mac, data: &LinkFrameData<'_>) -> Result<usize, LinkError> {
-        let Some(n) = frame_into_buf(origin, MESH_ETHERTYPE, data, &mut self.tx_buf) else {
+        let mut frame = QueuedFrame {
+            data: [0; MAX_MESH_FRAME_LEN],
+            len: 0,
+        };
+        let Some(len) = frame_into_buf(origin, MESH_ETHERTYPE, data, &mut frame.data) else {
             trace!(
                 payload_len = data.payload.len(),
                 "drop: usb frame exceeds wire buffer"
             );
             return Ok(0);
         };
-        match self.tx.write_packet(&self.tx_buf[..n]).await {
-            Ok(()) => Ok(n),
-            // No host has the interface enabled. `NotPresent` keeps it out of
-            // the transmit-rate estimator and below `warn!`, the same treatment
-            // an unwired radio slot gets.
-            Err(EndpointError::Disabled) => Err(LinkError::NotPresent),
-            Err(EndpointError::BufferOverflow) => Err(LinkError::BufferFull),
+        frame.len = len;
+        // Queued even with no host known: the send task's next write is how one
+        // that has just arrived is found.
+        TX_QUEUE
+            .try_send(frame)
+            .map_err(|_| LinkError::MediumBusy)?;
+        if HOST_ATTACHED.load(Ordering::Relaxed) {
+            Ok(len)
+        } else {
+            Err(LinkError::NotPresent)
         }
     }
 
