@@ -24,44 +24,55 @@ by the real router alone:
 - **Replays.** The same, with the captured relay sending recorded data and
   reports again after the onset, at the stream's rate (`REPLAY_ARMS`).
 
-Design 46's figures were measured on one OGM schedule. The attack's, on four
-drawn ones (`--mac-offset` 0, 1000, 5000, 9000; 40 runs of each behaviour): the
-selective forwarder is flagged on every run, 1.8 to 9.4 s after the onset
-(median 7.1), the grayhole on every run, 3.5 to 26.6 s (median 8.1), and the
-blackhole on 22: on the rest it was handed too little to judge. No other first
-hop was alarmed in the 160 runs. Design 46 has the grayhole at 12.7 s at worst.
+Design 46's figures were measured on one OGM schedule. The figures below are
+from 2257e3db, a router that applies design 71's rule: with tracking on, the
+source leaves a first hop its reports call failing.
 
-The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 45 and 76 of
-about 1,905 windows were low, on 13 and 10 of 39 fields; the reference alarmed
-on 6 and 7 and the router on 8 and 7 (design 46: 4). No field that delivered at
-least 90% was alarmed by either, on either draw.
+The attack, judged by the reference over traces with tracking off, on three
+drawn schedules (`--mac-offset` 0, 1000, 5000; 30 runs of each behaviour): the
+selective forwarder is flagged on every run, 3.3 to 14.6 s after the onset
+(median 7.1), the grayhole on every run, 3.6 to 26.1 s (median 8.2), and the
+blackhole on 16: on the rest it was handed too little to judge. No other first
+hop was alarmed in the 120 runs. Design 46 has the grayhole at 12.7 s at worst.
+`--mac-offset 9000` stops at seed 8, whose grayhole withholds nothing (wf-6pp7).
 
-The tables below are from routers that did not act on reports. Since design 71 the
-source leaves a hop its reports call failing, so more is delivered, and the other
-way it then takes is flagged too if that also crosses the captured relay.
+The honest fields', on two drawn ones (`--mac-offset` 0 and 1000): 36 and 38 of
+about 1,885 windows were low, on 8 of 39 fields each; the reference alarmed on
+3 and 2 and the router on 3 and 3 (design 46: 4). No field that delivered at
+least 90% was alarmed by either, on either draw. An older router gave 45 and 76
+low windows and 6-8 alarmed fields on the same draws; which change since moved
+them was not measured.
 
-Junk gains the relay nothing over dropping, on the same four draws (40 runs of
-each arm, this signed grid only). The source's router put the captured hop under
-the alarm threshold on every run:
+Junk gains the relay nothing over dropping, on four draws (`--mac-offset` 0,
+1000, 5000, 9000; 40 runs of each arm, this signed grid only). The source's
+router put the captured hop under the alarm threshold on every run, and then
+sent the stream another way:
 
 | arm | flagged after the onset, median (range) | delivered, median (range) |
 | --- | --- | --- |
-| dropped | 7.4 s (1.6-17.8) | 0.44 (0.00-0.74) |
-| payload zeroed | 7.7 s (1.5-14.7) | 0.46 (0.00-0.67) |
-| payload stripped | 7.7 s (1.5-14.7) | 0.46 (0.00-0.67) |
+| dropped | 5.8 s (3.3-12.9) | 0.94 (0.16-0.97) |
+| payload zeroed | 6.5 s (3.2-9.9) | 0.94 (0.01-0.98) |
+| payload stripped | 6.5 s (3.2-9.9) | 0.94 (0.01-0.98) |
 
-It put no other first hop there. What is delivered went by the other relay. On
-an open mesh there is no tag to fail, and junk reads as delivered
+On 10, 8 and 8 of the 40 runs it also put another first hop there, always n13 or
+n22, the source's other first hops. That is the rule's second alarm, not an
+honest hop blamed: on the five runs probed (`--mac-offset` 0 seeds 0 and 3, 1000
+seed 4, 5000 seed 8, 9000 seed 0) the alarmed hop's own route to HQ crossed the
+captured relay at some time after the onset. Before design 71 the source stayed
+on the captured hop and delivered a median 0.40 to 0.46 in every dropping arm.
+On an open mesh there is no tag to fail, and junk reads as delivered
 (`sim/tests/test_junk_forwarding.py`, design 46 §4.2).
 
-Replays do not hide a dropper and blame nobody, on the same 40 runs of each
-arm. No first hop but the captured one was put under the threshold:
+Replays do not hide a dropper, on the same 40 runs of each arm:
 
 | arm | flagged after the onset, median (range) | delivered, median (range) |
 | --- | --- | --- |
 | relayed, all replayed | never | 1.00 (0.99-1.00) |
-| dropped, reports replayed | 7.2 s (1.6-15.4) | 0.46 (0.00-0.75) |
-| dropped, all replayed | 7.6 s (1.6-10.3) | 0.40 (0.00-0.64) |
+| dropped, reports replayed | 7.3 s (3.3-12.1) | 0.92 (0.18-0.97) |
+| dropped, all replayed | 6.2 s (3.1-11.1) | 0.93 (0.14-0.98) |
+
+The second alarm, on n13 or n22, rose on 7 and 6 of the 40 dropping runs, and
+on none with the relay honest.
 
 That is within one boot of the source, whose flow HQ is counting. What a replay
 can do is hold HQ's 32 rows for sources that have gone quiet, and then a source
