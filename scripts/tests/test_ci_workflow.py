@@ -248,3 +248,14 @@ def test_renaming_code_to_markdown_builds_everything(tmp_path):
         text=True,
     ).stdout
     assert changes_code(*changed.splitlines()) != ""
+
+
+def test_a_skippable_step_asks_before_entering_the_dev_shell():
+    """`nix develop` costs a skipped run minutes of setup (fetching the shell,
+    and its hook compiling `wayfinder-py`), so `ci-cached.sh` must run first,
+    with the shell inside the command it guards (wf-km4h)."""
+    steps = re.findall(r"^.*ci-cached\.sh \S+ .*$", WORKFLOW, re.MULTILINE)
+    assert steps, "moved: update this test"
+    for step in steps:
+        before = step.split("ci-cached.sh", 1)[0]
+        assert "nix develop" not in before, step.strip()
