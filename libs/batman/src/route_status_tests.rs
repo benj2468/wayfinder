@@ -43,8 +43,7 @@ fn mark(n: u8) -> u8 {
 /// in its `RouteVia` record.
 fn offer(seqno: u32, tq: u8, ttl: u8, status: u8) -> Vec<u8> {
     let mut tail = [0u8; 32];
-    let len = stamp_route_via(&[], &mut tail, mac(200)).unwrap();
-    tail[1] = status;
+    let len = stamp_route_via(&[], &mut tail, mac(200), status).unwrap();
     let ogm = BatmanOgmPacket {
         packet_type: BatmanPacketType::Ogm.as_u8(),
         version: BATMAN_VERSION,
@@ -59,12 +58,17 @@ fn offer(seqno: u32, tq: u8, ttl: u8, status: u8) -> Vec<u8> {
     [ogm.as_bytes(), &tail[..len]].concat()
 }
 
-/// An engine for node `n` that requires proof, with every node the tests use
-/// proven.
+/// An engine for node `n` that requires proof, with every neighbour the tests
+/// use proven but itself. It holds eight proofs, so the list is kept to eight.
 fn node(n: u8, now: Duration) -> BatmanEngine<8> {
     let mut e = BatmanEngine::new(mac(n));
     e.set_require_proof(true);
-    for j in [2, 3, 5, 30, 40, 50, 100, 110, 120, 201, 202] {
+    let peers: &[u8] = match n {
+        100 => &[2, 5, 40, 50, 120, 201],
+        50 => &[2, 30, 40, 100, 202],
+        _ => &[2, 3, 5, 30, 40, 50, 100, 110],
+    };
+    for &j in peers.iter().filter(|&&j| j != n) {
         e.note_proven(now, mac(j), 0);
     }
     e
@@ -283,8 +287,8 @@ fn loop_2_a_node_never_marks_below_its_hop() {
 }
 
 /// 3. An old relay removes the mark. 100 sends its mark; 30, an old relay,
-///    follows it and says nothing; 40 follows 30 and must say nothing too. 100
-///    hears 40 and must not take it.
+///    follows it and says nothing; 40 follows 30, refuses it, and must say
+///    nothing too (rule 1). 100 hears 40 and must not take it.
 #[test]
 fn loop_3_an_old_relay_hides_a_mark_from_the_node_that_sent_it() {
     let mut a = refusing_2(100, NOW);
@@ -292,7 +296,11 @@ fn loop_3_an_old_relay_hides_a_mark_from_the_node_that_sent_it() {
     assert_eq!(status_of(&from_a), mark(100));
     // What an old relay sends on following it: the TQ and TTL, status 1.
     let from_old = offer(11, 0, 47, UNSAID);
+    // 40 has refused 30 as well, so it would mark the route with its own,
+    // lower, bits, which 100 would follow: 100 → 40 → 30 → 100.
     let mut b = node(40, NOW);
+    hear(&mut b, NOW, 30, &offer(10, 0, 47, UNSAID));
+    b.note_refused(NOW, mac(30), true);
     let from_b = hear(&mut b, LATER, 30, &from_old).unwrap();
     assert_eq!(status_of(&from_b), UNSAID);
     hear(&mut a, LATER, 40, &from_b);
