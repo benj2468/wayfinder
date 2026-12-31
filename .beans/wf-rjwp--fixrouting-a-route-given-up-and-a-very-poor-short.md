@@ -37,3 +37,9 @@ All three are GAP in `sim/scenarios/red_team.py`: `attack_wormhole_beside_a_medi
 - A bit in the advert's `flags`. Plain, but unsigned, as the TQ is. It closes the first case and not the forged one. For the case of the relays, the mark must also say *who* gave up, or which next hop was refused, so that a node can tell its own refusal coming back from another's. Not tested.
 - A low TTL on such an offer, say 16, which needs no new field. Real paths up to 34 hops then stay above it. The cost: nodes more than 16 hops behind a refused link lose the route. Also unsigned. Not tested.
 - Either one, covered by a tag from the neighbour that sends it, which is what the forged case needs.
+
+## Design (2026-12-30)
+
+Design 73 (`docs/design/73-mark-a-route-given-up.md`) proposes the mark, in the status byte (the header's `version`) of the `RouteVia` record, formerly `PrevSender`, so it costs no bytes. Step 1 is this bean: the 16-hop case goes from 0.5% to 95% delivered in a trial. The forged case needs step 2 as well, wf-3vay. The case where both radios hear relays improves (69% to 79% over 12 hops) and stays open in wf-121. A path gains only when every relay on it runs the new firmware (§3.5). The review found four loops in the first rules, and the author a fifth; §10 lists them as the first tests.
+
+Build it after #643, which rewrites the same functions.
