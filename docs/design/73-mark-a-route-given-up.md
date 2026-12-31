@@ -1,7 +1,7 @@
 # 73: Say on the wire that a route was given up
 
-**Status:** Proposed. Merging this accepts the recommendations in §9. Nothing
-here is built; every number comes from a throwaway router (§10).
+**Status:** Accepted (#660), with every recommendation in §9. Step 1 is built
+(`wf-rjwp`), with the two narrowings in §10.1. Step 2 is not (`wf-3vay`).
 
 **Scope:** the advert a relay passes on and next-hop selection
 (`libs/batman`: `wire.rs`, `engine.rs`), then, as a second step, one small
@@ -482,6 +482,28 @@ the same `rank`, and the two have not been tried together.
   `_forge_a_route_given_up` write the mark**, or it turns `HELD` for the wrong
   reason. `attack_wormhole_joins_the_honest_way_twice` improves and stays `GAP`,
   so `wf-121` stays open for it.
+
+### 10.1 Step 1 as built
+
+Two rules of §3.3 are narrower than written. Without either, design 66's grid
+(`a_mesh_longer_than_the_tq_scale_does_not_loop`: 4 by 10, links losing three
+frames in ten, then clean) keeps a two-node loop, with nothing refused anywhere:
+
+- **`rank` reads the status only where a path to that destination is refused.**
+  Elsewhere a short path at TQ 0 is read by the guess whatever its status, as
+  before. Otherwise one in good order goes before a shorter one that says nothing
+  (rule 6 writes 1 on every path that brought an older number), and that undoes
+  design 66's "the shorter of two paths at 0 wins". The bug is only about a
+  refused neighbour, so it is still fixed.
+- **`withhold`: only a marked copy waits behind an unmarked route at TQ 0.** A
+  copy given up by the guess waits, as before, only behind a route with TQ above
+  0. Holding guessed copies behind every route in good order at TQ 0 delayed
+  numbers across the grid.
+
+The rename covers the Rust crates. The dissector and the comment in
+`wayfinder.proto` still say `PrevSender`. The dissector does not show the status
+yet either. Both are filed as a bean. So is the red-team half of §10, which is the
+sim's.
 
 **Step 2** is one PR in the security-engineer's lane, `wf-3vay`.
 

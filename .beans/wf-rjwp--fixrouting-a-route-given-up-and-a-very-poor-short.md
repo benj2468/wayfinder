@@ -1,13 +1,13 @@
 ---
 # wf-rjwp
 title: 'fix(routing): a route given up and a very poor short one both read tq 0'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - agent::routing
 created_at: 2026-12-26T23:25:29Z
-updated_at: 2026-12-31T14:06:43Z
+updated_at: 2026-12-31T15:05:53Z
 ---
 
 Part of what design 36 §11.2 leaves open.
@@ -42,3 +42,23 @@ All three are GAP in `sim/scenarios/red_team.py`: `attack_wormhole_beside_a_medi
 Design 73 (`docs/design/73-mark-a-route-given-up.md`) proposes the mark, in the status byte (the header's `version`) of the `RouteVia` record, formerly `PrevSender`, so it costs no bytes. Step 1 is this bean: the 16-hop case goes from 0.5% to 95% delivered in a trial. The forged case needs step 2 as well, wf-3vay. The case where both radios hear relays improves (69% to 79% over 12 hops) and stays open in wf-121. A path gains only when every relay on it runs the new firmware (§3.5). The review found four loops in the first rules, and the author a fifth; §10 lists them as the first tests.
 
 Build it after #643, which rewrites the same functions.
+
+## Summary of Changes
+
+Design 73 step 1, in `agent/routing/route-given-up-mark`. The `PrevSender`
+record is renamed `RouteVia`. Its header's `version` is now the route status:
+1 unsaid, 2 in good order, `0x80` plus seven bits of the node that gave the
+route up (`libs/batman/src/wire.rs:373`, `route_status`; `stamp_route_via`
+takes the status). A relay writes it by §3.2's rules (`status_to_send`,
+`libs/batman/src/engine.rs:526`). A receiver ranks by it where a path is
+refused (`given_up`, `may_follow`, :509 and :519) and compares offers with the
+status it sent after a re-flood (`select_path`, `advertised_status` at :3056).
+Every node runs it: `CentralRouter` calls `handle_rx` at
+`libs/wayfinder/src/lib.rs:2371`, and `refresh_reflood` and `note_reflooded`
+at :1092 and :1097 as a held re-flood leaves.
+
+Proven by `libs/batman/src/route_status_tests.rs`: the 16-hop status-2 path
+beats a refused next hop, and §10's five loops do not close. Left for others:
+the red-team check (wf-j9br, ml), and the dissector and proto comment (wf-v17i).
+The forged case needs step 2 (wf-3vay). The case where both radios hear relays
+stays open in wf-121.
