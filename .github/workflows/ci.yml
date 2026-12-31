@@ -129,7 +129,9 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff --name-only "$base" HEAD)
+          # --no-renames: a rename prints only its new name, so `x.rs` renamed
+          # to `x.md` would otherwise look like a Markdown-only change.
+          changed=$(git diff --name-only --no-renames "$base" HEAD)
           printf 'changed since %s:\n%s\n' "$base" "$changed"
           # The paths that are neither the backlog nor Markdown. A Markdown
           # file under `www/` is code: the site renders it, and test-python
