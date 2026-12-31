@@ -4173,6 +4173,54 @@ mod tests {
         );
     }
 
+    /// A CSR cannot swap the X25519 key of a node that holds a live
+    /// certificate (wf-kb4a).
+    ///
+    /// `SubmitCsr` is answered at the enrollment tier, so its caller proves
+    /// nothing about the Ed25519 key it names, and every OGM and certificate
+    /// carries that key in the clear. The live-holder arm used to compare only
+    /// the Ed25519 key and sign whatever X25519 key came with it, at once and
+    /// past the approval gate: a stranger walked out with a certificate binding
+    /// the victim's identity and address to the stranger's key-agreement key,
+    /// and the victim's row in the issued log was overwritten with it.
+    ///
+    /// Run under both policies, because the approval gate is the one the hole
+    /// skipped and `auto_approve` is the one it shares an arm with.
+    #[test]
+    fn a_csr_cannot_swap_a_live_holders_x25519_key() {
+        for auto_approve in [true, false] {
+            let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, auto_approve);
+            ca.set_now_unix(100);
+            let (ed, x) = node_keys(2);
+            let mac = node_mac(2);
+            if !auto_approve {
+                assert!(matches!(
+                    ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                    CsrOutcome::Pending
+                ));
+                ca.approve_csr(&mac, None).unwrap();
+            }
+            issued_cert(&mut ca, &mac, &ed, &x, "");
+
+            // The victim's public Ed25519 key and address, the attacker's X25519 key.
+            let (_, attacker_x) = node_keys(9);
+            let outcome = ca.submit_csr(&mac, &ed, &attacker_x, "").unwrap();
+            assert!(
+                matches!(outcome, CsrOutcome::Rejected(_)),
+                "auto_approve={auto_approve}: a live holder's X25519 key was swapped: {outcome:?}"
+            );
+            assert!(
+                ca.list_pending().is_empty(),
+                "auto_approve={auto_approve}: a refused swap must not be parked"
+            );
+
+            // The holder is untouched: its own request still renews on the spot.
+            let cert =
+                MembershipCert::from_bytes(&issued_cert(&mut ca, &mac, &ed, &x, "")).unwrap();
+            assert_eq!(cert.x_pubkey, x, "auto_approve={auto_approve}");
+        }
+    }
+
     /// A CSR must name the address its own identity key derives.
     ///
     /// `node_mac` arrives from the client, so before the binding this was the
