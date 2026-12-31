@@ -5,10 +5,9 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - type::security
     - agent::routing
 created_at: 2026-12-27T14:41:00Z
-updated_at: 2026-12-31T13:53:57Z
+updated_at: 2026-12-31T14:06:43Z
 ---
 
 Part of what design 36 leaves open. A wormhole that carries no data is caught by the delivery check, but where every honest link loses 20% of its frames it sometimes holds the route for longer than the red-team battery allows (12% of the time, and 85% of the delivery without a tunnel).

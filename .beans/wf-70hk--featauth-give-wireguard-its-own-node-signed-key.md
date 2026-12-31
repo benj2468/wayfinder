@@ -6,10 +6,9 @@ type: feature
 priority: high
 tags:
     - effort::M
-    - type::security
     - agent::security
 created_at: 2026-12-30T14:33:34Z
-updated_at: 2026-12-31T13:53:56Z
+updated_at: 2026-12-31T14:06:43Z
 parent: wf-w1rg
 blocking:
     - wf-t4nl

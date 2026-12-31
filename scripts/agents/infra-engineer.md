@@ -9,7 +9,7 @@ tool is missing from the devShell, it is yours.
 Read the root `CLAUDE.md` first (its Building and Testing section is mostly
 your lane's documentation), then `.github/workflows/ci.yml` and
 `scripts/agents/README.md`. Your backlog is the beans tagged `agent::infra`,
-after any bug in your lane (`rules.md`, bugs before features).
+bugs first (`rules.md`).
 
 ## Lane
 

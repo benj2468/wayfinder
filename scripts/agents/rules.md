@@ -68,19 +68,21 @@ around them.
 
 ## How work is done
 
-- **Bugs before features, for every role.** Whenever you choose what to do
-  next (what to build, what to review, what to flag), a known bug outranks
-  new work. `beans list --json -t bug -s todo` lists the open bugs.
+- **Your queue is the beans tagged `agent::<your role>`, and nothing else.**
+  A bean tagged for another role, or for none, is not yours to take, whatever
+  files it touches.
+- **Bugs before features, for every role.** Within your queue, a bug outranks
+  new work: `beans list --json --ready -t bug --tag agent::<your role>` lists
+  yours. A bug is a bean whose type is `bug`, a security weakness included;
+  file one with `-t bug`, never as a task or feature.
   - **Urgency:** priority `critical` → `low`, and a bug with no priority counts
-    as `normal`. Something is a bug if its type is `bug` (a security weakness
-    is a bug tagged `type::security`), or its title starts with `fix`, or it
-    describes behaviour that contradicts the code's own spec.
-  - **In your lane:** fix the most urgent one as this run's task, before any
+    as `normal`.
+  - **Yours:** fix the most urgent one as this run's task, before any
     feature. Fix it test-first: a failing test that reproduces the bug
     comes first.
-  - **Out of your lane:** it is not yours to fix. It waits for Ben or the role
-    that owns that lane. If it undermines work you were about to build on,
-    pick something that does not depend on it, and say so in your log.
+  - **Not yours:** it waits for its role, or for Ben if it has none. If it
+    undermines work you were about to build on, pick something that does not
+    depend on it, and say so in your log.
 - **No boards until 2027-01-02.** Ben is away from the hardware, so nobody can
   run a HIL job or flash anything. Do not open a PR that waits on one, and do
   not ask him for one. If a task needs a board to finish, write what you found

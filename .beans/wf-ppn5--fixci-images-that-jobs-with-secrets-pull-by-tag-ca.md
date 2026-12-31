@@ -5,11 +5,10 @@ status: draft
 type: bug
 priority: low
 tags:
-    - type::security
     - effort::S
     - agent::infra
 created_at: 2026-12-30T11:13:48Z
-updated_at: 2026-12-31T13:54:00Z
+updated_at: 2026-12-31T14:06:43Z
 ---
 
 wf-r26t pinned the actions and `wrangler` that CI runs with secrets. The container images are still named by tags their owners can move:

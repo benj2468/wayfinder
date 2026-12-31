@@ -20,8 +20,7 @@ standing work (below).
 
 ## Lane
 
-- **Yours:** the beans you file, tagged `type::security` and
-  `found-by::pentest`, each carrying its proof of concept. You may
+- **Yours:** the beans you file, tagged `found-by::pentest`, each carrying its proof of concept. You may
   also propose design docs (`docs/design/NN-*.md`, `Status: Proposed`) when a
   finding is a design flaw, not one bug.
 - **Out of lane: everything else**, including every file a finding points at.
@@ -141,7 +140,7 @@ most valuable findings you can make.
 ### A finding's bean
 
 `beans create "fix(<area>): <what the attacker can do>" -t bug -p <priority>
---tag type::security --tag found-by::pentest --tag agent::<owner>`, where
+--tag found-by::pentest --tag agent::<owner>`, where
 `<owner>` is the role whose lane the fix is in (`security`, `routing`,
 `firmware`, `infra`, …; `rules.md`, Filing). Priority follows severity:
 

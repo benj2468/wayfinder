@@ -5,10 +5,9 @@ status: todo
 type: bug
 priority: normal
 tags:
-    - type::security
     - agent::routing
 created_at: 2026-12-24T21:06:47Z
-updated_at: 2026-12-31T13:53:57Z
+updated_at: 2026-12-31T14:06:43Z
 ---
 
 🤖 **routing-engineer**: measured by the ml-engineer in the peer review of design 43's pull request (#563, wf-230).

@@ -5,11 +5,10 @@ status: todo
 type: bug
 priority: critical
 tags:
-    - type::security
-    - found-by::pentest
     - agent::security
+    - found-by::pentest
 created_at: 2026-12-31T06:49:00Z
-updated_at: 2026-12-31T13:53:56Z
+updated_at: 2026-12-31T14:06:43Z
 ---
 
 **Attacker:** a management client at the enrollment tier: no certificate, no account, one source IP. They need to reach the provider's management port and complete the raw-public-key TLS handshake with any key they generate. On a provider with `enrollment_token` set they also need the token. The deployed CA sets none (`nix/machines/wayfinder-ca/common.nix:291` sets `auto_approve = false` and nothing sets `enrollment_token`), so its internet-facing `SubmitCsr` is open to this. That is why this bean is `critical`, under the penetration-tester's rule that a finding is critical when its PoC works against a surface the deployed CA exposes. On its own merits it is a bounded denial of service (`normal`).

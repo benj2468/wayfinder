@@ -6,9 +6,8 @@ type: feature
 priority: normal
 tags:
     - agent::security
-    - type::security
 created_at: 2026-12-28T03:35:56Z
-updated_at: 2026-12-31T13:54:00Z
+updated_at: 2026-12-31T14:06:43Z
 ---
 
 SecTAG, AEAD, replay window, the exchange messages and their state machine, with design 27 §11's tests and fuzz targets. The AEAD itself already exists as `wayfinder_auth::aead` (#221), and nothing calls it.

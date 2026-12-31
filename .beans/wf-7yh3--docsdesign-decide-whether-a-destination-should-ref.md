@@ -5,10 +5,9 @@ status: draft
 type: task
 priority: normal
 tags:
-    - type::security
     - agent::routing
 created_at: 2026-12-28T05:07:21Z
-updated_at: 2026-12-31T13:54:00Z
+updated_at: 2026-12-31T14:06:43Z
 parent: wf-7m5g
 ---
 
