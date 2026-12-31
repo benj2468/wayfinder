@@ -163,7 +163,7 @@ invocation from its own directory:
   in by path from the Xtensa boards. The C6 owns it because it is the one ESP
   on an upstream target, so `just ci` lints it too.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `ieee802154`,
-  `lora-link`, `blue`, `rylr998`) —
+  `lora-link`, `espnow-link`, `blue`, `rylr998`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
   not part of any `nextest` invocation.
 
@@ -461,6 +461,11 @@ The workspace splits into the `no_std` routing core, radio drivers, host-side
   chip-free half of a `LinkT` that awaits only channels to the board's radio
   task, so its cancel-safety is a host test rather than a claim. **Not interoperable with
   `rylr998`**, deliberately.
+- **libs/espnow-link** — the chip-free half of the ESP32s' ESP-NOW link
+  (design 38): the on-air format, the unicast peer table and the `LinkT`, over
+  an `EspNowRadio` trait `libs/wayfinder-esp` implements on `esp-radio`. One
+  ESP-NOW **v2** frame carries one mesh frame, so nothing fragments. Unicast
+  needs the station's radio address to be the node's mesh `Mac`.
 - **libs/wayfinder-link-utils** — shared small-MTU fragmentation/reassembly
   for `LinkT` drivers whose medium caps payload well below
   `MAX_LINK_FRAME_LEN` (used by `rylr998`, `blue`, `ieee802154`, `lora-link`),
@@ -670,7 +675,8 @@ the root workspace" above)
 - **bins/wayfinder-stm32f411** — NUCLEO-F411RE, a LoRa-only relay on a
   non-Nordic Cortex-M: the proof the driver is HAL-portable.
 - **libs/wayfinder-esp** — Espressif board support every ESP board shares: the
-  durable identity, the `MeshLink` enum, the `embassy-time` clock and the
+  durable identity, ESP-NOW bring-up (`espnow.rs`), the `MeshLink` enum, the
+  `embassy-time` clock and the
   management serve loop (generic over the byte stream, since the boards differ
   there). One feature per chip (`esp32`, `esp32s3`, `esp32c3`, `esp32c6`), each only
   forwarded to the Espressif crates — **no chip `cfg` in its own code**, which
@@ -678,14 +684,14 @@ the root workspace" above)
   difference into the board binary rather than `cfg` it in here.
 - **bins/wayfinder-esp32** → the original ESP32 (Xtensa LX6, Espressif's rustc
   fork). Serves the management API over UART0, which must carry no console of
-  ours. No mesh medium yet. `partitions.csv` is its `memory.x`.
+  ours. Its mesh link is ESP-NOW. `partitions.csv` is its `memory.x`.
 - **bins/wayfinder-esp32s3** → the ESP32-S3 (Xtensa LX7, still the fork): the
-  ESP32's node with its management API on the on-die USB-Serial-JTAG. No mesh
-  medium yet.
+  ESP32's node with its management API on the on-die USB-Serial-JTAG. The
+  same ESP-NOW link.
 - **bins/wayfinder-esp32c6** → the ESP32-C6: the S3's node on a RISC-V core and
   an upstream target, so CI treats it like a Cortex-M board. Its workspace owns
-  `libs/wayfinder-esp`. Do not copy it to a C3: that part has no atomic CAS. No
-  mesh medium yet.
+  `libs/wayfinder-esp`. Do not copy it to a C3: that part has no atomic CAS.
+  The same ESP-NOW link.
 - **bins/wayfinder-wl55jc** → NUCLEO-WL55JC1 (STM32WL55JC), a LoRa relay on the
   on-die sub-GHz radio with `libs/lora-link`'s wire format. No FPU (so
   `thumbv7em-none-eabi`), 64 KB of SRAM, and no management port or log ring.

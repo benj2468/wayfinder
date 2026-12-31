@@ -1690,6 +1690,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "espnow-link"
+version = "0.1.0"
+dependencies = [
+ "embassy-futures",
+ "heapless",
+ "interfaces",
+ "tracing",
+ "wayfinder",
+ "wayfinder-link-utils",
+]
+
+[[package]]
 name = "etherparse"
 version = "0.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

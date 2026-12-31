@@ -1,16 +1,15 @@
 ---
 # wf-65
 title: 'feat(esp32): an ESP-NOW mesh link'
-status: draft
+status: in-progress
 type: feature
 priority: normal
 tags:
     - 'area::driver'
     - 'area::embedded'
     - 'effort::M'
-    - needs-design
 created_at: 2026-09-28T04:44:26Z
-updated_at: 2026-09-28T04:44:26Z
+updated_at: 2026-12-21T23:15:00Z
 ---
 
 > Imported from GitLab wf-63, opened 2026-09-13.
@@ -54,6 +53,18 @@ per-peer fan-out. No pairing, no association, no IP.
 
 Two ESP32s converge on each other's OGMs and pass a unicast, and the link
 reports quality through the existing `LinkMetrics` path.
+
+## Progress, 2026-12-21
+
+Ben accepted design 38 with unicast. The link is built for the ESP32, S3 and
+C6 (`libs/espnow-link`, `libs/wayfinder-esp/src/espnow.rs`) and compiles and
+passes its host tests. **It has not run on a board.** What is left is design
+38 §10's five board steps, starting with two ESPs in range, and with them this
+bean's "done when".
+
+Ben has no boards to hand, so those steps wait until some are available. The
+commands are in the pull request's description. No command can send the unicast over 250
+bytes that §10 first asked for: see wf-k7pz.
 
 ---
 

@@ -741,6 +741,23 @@ def test_riscv_unmeasured_sub_is_an_error():
     assert len(errors) == 1 and "f" in errors[0]
 
 
+def test_riscv_unmeasured_sub_counts_only_under_a_root():
+    """Espressif's Wi-Fi blob has two functions with a variable-length array.
+    They run on the driver's own task, so they say nothing about this stack;
+    the same `sub` anywhere under a task poll still fails."""
+    text = "\n".join(
+        [
+            riscv("poll", "auipc\tra, 0x1", "jalr\t0x456(ra) <callee>"),
+            riscv("callee", "auipc\tra, 0x1", "jalr\t0x456(ra) <vla_ours>"),
+            riscv("vla_ours", "sub\tsp, sp, a5"),
+            riscv("vla_blob", "sub\tsp, sp, a5"),
+        ]
+    )
+    errors = stack_budget.riscv_listing_errors(text, roots=["poll"])
+    assert len(errors) == 1 and "vla_ours" in errors[0]
+    assert len(stack_budget.riscv_listing_errors(text)) == 2
+
+
 def test_riscv_measured_listing_has_no_errors():
     text = "\n".join(
         [

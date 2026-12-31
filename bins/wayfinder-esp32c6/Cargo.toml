@@ -95,7 +95,7 @@ esp-println = { version = "0.17.0", default-features = false, features = [
 ] }
 # The embassy time driver and executor for this chip — what every other board's
 # `Driver::run` loop also runs on.
-esp-rtos = { version = "0.4.0", features = ["esp32c6", "embassy", "esp-alloc"] }
+esp-rtos = { version = "0.4.0", features = ["esp32c6", "embassy", "esp-alloc", "esp-radio"] }
 # Pinned to the major `esp-rtos` depends on: `#[esp_rtos::main]` hands the body
 # a `Spawner` from *its* copy, and a second major is a `mismatched types` error
 # on the macro. No `arch-*` feature; `esp-rtos` provides the executor.
