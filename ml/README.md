@@ -1132,8 +1132,9 @@ honest relay blamed:
 The groups hold 32–52 meshes each. The steady rows are the table at 6e0c9223
 above. The other conditions are in the command's output. The table this
 replaces was measured at 2257e3db on a `wayfinder_py` that was not confirmed
-fresh, and differs by up to 22 points (honest relays blamed under `counts`
-at 5 s on, default fields, selective: 22%, now 0%).
+fresh. Its largest difference from this one is 27 points, in honest relays
+blamed under `counts`, false next hop, at 15 s on, default fields, selective:
+35%, now 8%.
 
 The floor of 20 withheld removes more insiders the more they pause, so the rows
 above are not the same meshes. Of 100 insiders it leaves out 7 steady, 9 at
