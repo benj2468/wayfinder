@@ -460,11 +460,16 @@ impl<
         let no_loop = not_looped || others.iter().any(|p| self.refused(p.neighbor_ident));
         let on_time = !self.path_late(now_ms, path, others, seed_ms);
         let fit = alive && no_loop && on_time;
-        // The status decides only against a refused neighbour, which is what
-        // it is for. Without one, every short path at TQ 0 ranks alike, by TTL,
-        // as before: one in good order would otherwise go before a shorter one
-        // that says nothing, and two nodes can each take the other's (design 66).
-        let given_up = if others.iter().any(|p| self.refused(p.neighbor_ident)) {
+        // The status decides only against a refused neighbour or a mark, which
+        // is what it is for. Without either, every short path at TQ 0 ranks
+        // alike, by TTL, as before: one in good order would otherwise go before a
+        // shorter one that says nothing, and two nodes can each take the other's
+        // (design 66). A mark counts too: a node beside the one that refused
+        // must not read the honest path by the guess and follow the mark back.
+        let given_up = if others
+            .iter()
+            .any(|p| self.refused(p.neighbor_ident) || route_marked(p.route_status))
+        {
             self.given_up(path)
         } else {
             route_marked(path.route_status)
