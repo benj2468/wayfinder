@@ -3886,7 +3886,10 @@ impl<
             trace_drop("tx gate disabled on egress link");
             return Err(LocalSendError::TxGated);
         }
-        let tracked = egress.is_some_and(|idx| self.link_features(idx).track_data);
+        let link_tracks = egress.is_some_and(|idx| self.link_features(idx).track_data);
+        // Bulk is dropped on purpose, here or on a relay; counted, it would
+        // raise a delivery alarm about a good next hop (design 72 §3.4).
+        let tracked = link_tracks && class.class != crate::class::TrafficClass::Bulk;
         if tracked {
             let Some(room) = tx_buf.len().checked_sub(self.tracked_header_len()) else {
                 self.note_oversize_drop();
@@ -3926,7 +3929,7 @@ impl<
         // Pack the header and data sequentially into the scratchpad
         tx_buf[..header_size].copy_from_slice(header.as_bytes());
         tx_buf[header_size..total_size].copy_from_slice(payload);
-        if egress.is_some() && !tracked {
+        if egress.is_some() && !link_tracks {
             self.count_untracked(dest);
         }
 
