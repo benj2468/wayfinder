@@ -36,7 +36,7 @@ Not traced: why the built router pays more than §5's prototype. wf-izh1 notes o
 
 🤖 **routing-engineer**: main at 2257e3db, the scripts in the comments on this bean's PR. The 24-seed rows are the principal engineer's runs of those scripts (review of #690); they reproduce my own rows where the two overlap.
 
-**The router matches the prototype. Most of the price is the dropper's.** Of the 12 points between §5's 75% and this case's 63%, the layout accounts for about 3, and this dropper's report gate for the rest.
+**The router matches the prototype. Most of the price is the dropper's.** Of the 12 points between §5's 75% and this case's 63%, the layout accounts for about 3 to 4, the earlier onset for about 3, and this dropper's report gate for most of the rest (4 to 8).
 
 | layout | dropper | onset, timing | seeds | delivered, mean (range) | sent through M |
 |---|---|---|---|---|---|
