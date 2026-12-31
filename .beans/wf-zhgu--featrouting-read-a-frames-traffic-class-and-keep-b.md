@@ -1,13 +1,13 @@
 ---
 # wf-zhgu
 title: 'feat(routing): read a frame''s traffic class and keep bulk off slow links'
-status: todo
+status: completed
 type: feature
 priority: normal
 tags:
     - area::routing
 created_at: 2026-12-27T20:08:19Z
-updated_at: 2026-12-27T21:00:00Z
+updated_at: 2026-12-31T06:41:25Z
 parent: wf-wa92
 ---
 
@@ -20,3 +20,11 @@ Routing frames, ARP, IPv6 neighbour discovery, `CertReq` and `CertReply` pass wh
 The first tests also go through all 64 DSCP values and all 8 VLAN priorities. A VLAN priority of 0 falls back to the DSCP.
 
 Boards get this step only. Cross-compile, `just stack-budget`, quote flash and RAM for the WL55. `just bench-alloc` and `just bench-against main`, since every sent frame is classified.
+
+## Summary of Changes
+
+Built over three PRs: #674 (`TrafficClass`, `TrafficClass::of`), #682 (`tx_priority_min`, the gate, untracked bulk) and the last one, which adds the drop count of each class on each interface:
+
+- `CentralRouter::record_gated` (`libs/wayfinder/src/lib.rs`) counts a frame the link's lowest class held back, and `CentralRouter::interface_class_drops` reads it as `load::ClassDrops { bulk, normal }`.
+- Called on every target through `plan_dispatch` (`libs/wayfinder-driver-core/src/lib.rs`, both `Egress::Auto` arms), which the tokio, embedded and tick shells all dispatch through, and from `CentralRouter::handle_local` for a frame that names its interface.
+- Not yet read over the management API: that is `wf-lizb`.
