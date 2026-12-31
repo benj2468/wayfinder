@@ -417,7 +417,7 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
    while a rollout mixes firmware, and remove all three (the guess, rule 1 and the
    status 1 column) in the first change after every node the team runs has step 1
    (§3.5). This decision accepts only *when*; *what* status 1 is read as after
-   that is settled in that change, with its own loop counts. Wayfinder is in beta, so older firmware is not supported beyond that.
+   that is settled in that change, with its own loop counts. `wf-8hfz` tracks it. Wayfinder is in beta, so older firmware is not supported beyond that.
 6. **A path through an old relay gains nothing** (§3.5). *Recommended:* accept it.
    The other way round adds loops to a mesh that is half updated.
 7. **The WL55 takes both steps.** *Recommended:* yes. Step 1 fits only
