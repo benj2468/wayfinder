@@ -375,12 +375,14 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// neighbour-key slots.
 /// Plus 136 for the last eight packets relayed (wf-laeb): 16 B each, the ring's
 /// place, and the count of loops met.
+/// Plus 16 for the frames each link held below its lowest class (design 72
+/// §3.6): two `u32`s per interface slot (2 on this profile).
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 16_968,
-        "a board-sized router is {size} B, up from 16,968 B; if that growth is \
+        size <= 16_984,
+        "a board-sized router is {size} B, up from 16,984 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

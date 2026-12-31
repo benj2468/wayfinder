@@ -708,6 +708,8 @@ pub struct CentralRouter<
     tx_rates: [RateEstimator; INTERFACES],
     /// What each interface failed to send, indexed like `tx_rates`.
     tx_drops: [crate::load::TxDrops; INTERFACES],
+    /// Per interface, the frames held below its lowest class (design 72 §3.6).
+    class_drops: [crate::load::ClassDrops; INTERFACES],
     /// Frames a full outgoing buffer refused — see
     /// [`staging_drops`](CentralRouter::staging_drops).
     staging_drops: u32,
@@ -928,6 +930,7 @@ impl<
             rx_rates: [RateEstimator::default(); INTERFACES],
             tx_rates: [RateEstimator::default(); INTERFACES],
             tx_drops: [crate::load::TxDrops::default(); INTERFACES],
+            class_drops: [crate::load::ClassDrops::default(); INTERFACES],
             staging_drops: 0,
             staging_share: crate::load::LossShare::default(),
             iface_count: 0,
@@ -1227,6 +1230,32 @@ impl<
     ) -> bool {
         (class.always_passes || class.class >= self.tx_priority_min(idx))
             && self.features_may_tx(idx, packet_type)
+    }
+
+    /// [`link_may_tx`](Self::link_may_tx), counting a frame the features
+    /// would send but its class holds back, for
+    /// [`interface_class_drops`](Self::interface_class_drops). What a sender
+    /// asks before it sends; a check that sends nothing asks `link_may_tx`.
+    pub fn gate_tx(
+        &mut self,
+        idx: usize,
+        packet_type: Option<BatmanPacketType>,
+        class: crate::class::Classified,
+    ) -> bool {
+        if !self.features_may_tx(idx, packet_type) {
+            return false;
+        }
+        let passes = class.always_passes || class.class >= self.tx_priority_min(idx);
+        if !passes && let Some(drops) = self.class_drops.get_mut(idx) {
+            drops.note(class.class);
+        }
+        passes
+    }
+
+    /// The frames interface `idx` held below its lowest class since startup
+    /// (design 72 §3.6). `None` for `idx >= `[`num_interfaces`](Self::num_interfaces).
+    pub fn interface_class_drops(&self, idx: usize) -> Option<crate::load::ClassDrops> {
+        (idx < self.iface_count).then(|| self.class_drops[idx])
     }
 
     /// The lowest class of user data interface `idx` sends: its
@@ -3883,8 +3912,7 @@ impl<
         };
         // The shell does not gate a frame that names its interface.
         let class = crate::class::TrafficClass::of_user_frame(payload);
-        if egress.is_some_and(|idx| !self.link_may_tx(idx, Some(BatmanPacketType::Unicast), class))
-        {
+        if egress.is_some_and(|idx| !self.gate_tx(idx, Some(BatmanPacketType::Unicast), class)) {
             trace_drop("tx gate disabled on egress link");
             return Err(LocalSendError::TxGated);
         }
@@ -8465,7 +8493,11 @@ mod link_features_tests {
         assert!(r.gate_tx(0, unicast, c(Urgent, false)));
         assert!(r.gate_tx(0, Some(BatmanPacketType::Bcast), c(Normal, true)));
         assert!(!r.gate_tx(1, unicast, c(Normal, false)), "tx_data off");
-        assert!(!r.gate_tx(MAX_INTERFACES, unicast, c(Bulk, false)));
+        // Past the interfaces the router tracks: as `link_may_tx`, and no panic.
+        assert_eq!(
+            r.gate_tx(MAX_INTERFACES, unicast, c(Bulk, false)),
+            r.link_may_tx(MAX_INTERFACES, unicast, c(Bulk, false))
+        );
 
         assert_eq!(
             r.interface_class_drops(0),

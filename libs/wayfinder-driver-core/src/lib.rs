@@ -1794,7 +1794,7 @@ pub fn plan_dispatch<'a, R: RouterOps>(
                     // Per-link transmit gate: skip a link that does not send
                     // this traffic class (an OGM re-flood onto a `tx_ogm`-off
                     // link, or any broadcast onto a listen-only link).
-                    if !router.link_may_tx(idx, pkt_type, class) {
+                    if !router.gate_tx(idx, pkt_type, class) {
                         trace!(iface_idx = idx, "drop: tx gate disabled on this link");
                         continue;
                     }
@@ -1813,7 +1813,7 @@ pub fn plan_dispatch<'a, R: RouterOps>(
             Some(EgressInterface::Interface(idx)) if idx < num_interfaces => {
                 // Per-link transmit gate: a unicast/mcast toward a route out a
                 // `tx_data`-off link is dropped rather than forwarded.
-                if router.link_may_tx(idx, pkt_type, class) {
+                if router.gate_tx(idx, pkt_type, class) {
                     targets.insert(idx);
                 } else {
                     trace!(iface_idx = idx, "drop: tx gate disabled on egress link");

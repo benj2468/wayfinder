@@ -376,6 +376,15 @@ pub trait RouterOps {
         class: crate::class::Classified,
     ) -> bool;
 
+    /// [`link_may_tx`](Self::link_may_tx), counting a frame its class holds
+    /// back on that link (design 72 §3.6). What a sender asks before it sends.
+    fn gate_tx(
+        &mut self,
+        idx: usize,
+        packet_type: Option<BatmanPacketType>,
+        class: crate::class::Classified,
+    ) -> bool;
+
     /// The class of an outgoing mesh packet, from its type byte on (design 72
     /// §3.1).
     fn classify(&self, packet: &[u8]) -> crate::class::Classified;
@@ -794,6 +803,15 @@ impl<
         class: crate::class::Classified,
     ) -> bool {
         Self::link_may_tx(self, idx, packet_type, class)
+    }
+
+    fn gate_tx(
+        &mut self,
+        idx: usize,
+        packet_type: Option<BatmanPacketType>,
+        class: crate::class::Classified,
+    ) -> bool {
+        Self::gate_tx(self, idx, packet_type, class)
     }
 
     fn classify(&self, packet: &[u8]) -> crate::class::Classified {
