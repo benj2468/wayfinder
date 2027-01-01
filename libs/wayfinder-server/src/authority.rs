@@ -17,8 +17,10 @@ use wayfinder::config::MAX_SESSION_TTL_SECS;
 use wayfinder::config::ProviderConfig;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder_auth::Authority;
+use wayfinder_auth::COMPUTED_IPV4_BITS;
 use wayfinder_auth::MembershipCert;
 use wayfinder_auth::RevocationRecord;
+use wayfinder_auth::computed_ipv4_host;
 use wayfinder_protos::service::CsrOutcome;
 use wayfinder_protos::service::EnrollData;
 use wayfinder_protos::service::EnrollmentAdmission;
@@ -149,6 +151,9 @@ pub struct CertAuthority {
     /// since a failed persist rolls the mutation back, never observed as
     /// committed without actually being durable).
     log: CaLog,
+    /// The identity key of the node this authority runs on, which is a member
+    /// without being in the issued log, so its computed IPv4 address is taken.
+    own_ed_pubkey: Option<[u8; 32]>,
 }
 
 /// Largest number of *pending* certificate-signing requests the authority will
@@ -466,6 +471,7 @@ impl CertAuthority {
             // sets one is exercising the fail-closed state on purpose.
             clock: Clock::Fixed(0),
             log: CaLog::empty(),
+            own_ed_pubkey: None,
         }
     }
 
@@ -637,6 +643,38 @@ impl CertAuthority {
     /// `from_config` gives it [`Clock::System`], which needs no refreshing.
     pub fn set_now_unix(&mut self, now_unix: u64) {
         self.set_clock(Clock::Fixed(now_unix));
+    }
+
+    /// Name the identity key of the node this authority runs on, so that no
+    /// other node is enrolled with its computed IPv4 address.
+    pub fn set_own_identity(&mut self, ed_pubkey: [u8; 32]) {
+        self.own_ed_pubkey = Some(ed_pubkey);
+    }
+
+    /// Whether another node's key already computes the IPv4 address `ed` would
+    /// (design 70 §3.6). The range is each node's setting, so only the bits
+    /// from the key are compared. The range's first and last addresses count
+    /// as taken. Revoked and lapsed holders, and people's sessions, do not
+    /// hold an address.
+    fn ipv4_bits_taken(&self, mac: Mac, ed: &[u8; 32]) -> bool {
+        if !ed.is_empty() {
+            return false;
+        }
+        let host = computed_ipv4_host(ed);
+        let now = self.now_unix();
+        let holds = |other: &[u8]| {
+            <&[u8; 32]>::try_from(other).is_ok_and(|o| o != ed && computed_ipv4_host(o) == host)
+        };
+        host == 0
+            || host == (1 << COMPUTED_IPV4_BITS) - 1
+            || self.own_ed_pubkey.is_some_and(|own| holds(&own))
+            || self.log.issued().iter().any(|c| {
+                c.node_mac != mac.0
+                    && !c.user
+                    && !c.revoked
+                    && now <= c.not_after
+                    && holds(&c.ed_pubkey)
+            })
     }
 
     /// Choose where this authority reads time from.
@@ -1986,6 +2024,10 @@ fn node_mac_of(bytes: &[u8]) -> Result<Mac, String> {
     Mac::try_from(bytes).map_err(|_| "node_mac must be 6 bytes".to_string())
 }
 
+/// Why a node whose computed IPv4 address another member has is not enrolled.
+const IPV4_TAKEN: &str = "this key's computed IPv4 address is taken by another member; give this \
+                          node a new identity key and enroll it again";
+
 /// Refuse a subject address that is not the one `ed_pubkey` derives.
 ///
 /// The issuance-side half of the key↔address binding `TrustAnchor::verify_cert`
@@ -2391,6 +2433,14 @@ impl MeshAuthority for CertAuthority {
         // through* the block below, and so is read again past it.
         let revoked_holder = matches!(holder, Some((_, true, _, _)));
 
+        // A node that holds a certificate keeps its address; any other is
+        // admitted only if nobody has it. A rejection that leaves the held
+        // store alone, as above.
+        if (holder.is_none() || revoked_holder) && self.ipv4_bits_taken(mac, &ed) {
+            tracing::debug!(node_mac = ?mac, "refused: computed IPv4 address taken");
+            return Ok(CsrOutcome::Rejected(IPV4_TAKEN.to_string()));
+        }
+
         if let Some((same_key, revoked, held_ttl_secs, same_x)) = holder {
             if !same_key {
                 // Someone else's address. The wording does not distinguish a
@@ -2662,6 +2712,11 @@ impl MeshAuthority for CertAuthority {
         if self.is_live_session(mac) {
             return Err(SESSION_KEY_NOT_ENROLLABLE.to_string());
         }
+        // Another request with the same bits may have been approved since this
+        // one was parked.
+        if self.ipv4_bits_taken(mac, &ed) {
+            return Err(IPV4_TAKEN.to_string());
+        }
         // Sign now (stamping the current clock) and stash the bytes; the node
         // collects them on its next poll.  Restart the entry's TTL clock so the
         // node gets a full pending-TTL window to collect from the approval.
@@ -2923,6 +2978,80 @@ mod tests {
         let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, true);
         ca.set_now_unix(100);
         ca
+    }
+
+    /// Two identities with different keys and the same computed IPv4 address:
+    /// about 2,500 keys, by the birthday bound on 22 bits.
+    fn colliding_keys() -> &'static (Keypair, Keypair) {
+        static PAIR: std::sync::OnceLock<(Keypair, Keypair)> = std::sync::OnceLock::new();
+        PAIR.get_or_init(|| {
+            let seed = |n: u32| {
+                let mut s = [0x5a; 32];
+                s[..4].copy_from_slice(&n.to_be_bytes());
+                Keypair::from_seed(&s)
+            };
+            let mut seen = std::collections::HashMap::new();
+            (0..)
+                .find_map(|n| {
+                    let host = wayfinder_auth::computed_ipv4_host(&seed(n).ed_pubkey());
+                    seen.insert(host, n).map(|first| (seed(first), seed(n)))
+                })
+                .unwrap()
+        })
+    }
+
+    fn enrol(ca: &mut CertAuthority, kp: &Keypair) -> CsrOutcome {
+        ca.submit_csr(
+            &kp.derived_mac().0,
+            &kp.ed_pubkey(),
+            &kp.x_pubkey(),
+            &kp.key_binding_sig(),
+            "",
+        )
+        .unwrap()
+    }
+
+    fn taken(outcome: &CsrOutcome) -> bool {
+        matches!(outcome, CsrOutcome::Rejected(why) if why.contains("IPv4"))
+    }
+
+    #[test]
+    fn a_node_whose_ipv4_bits_are_taken_is_not_enrolled() {
+        let (first, second) = colliding_keys();
+        let mut ca = open_ca();
+        assert!(matches!(enrol(&mut ca, first), CsrOutcome::Issued(_)));
+        assert!(taken(&enrol(&mut ca, second)));
+        // The holder still re-enrols, and renews.
+        assert!(matches!(enrol(&mut ca, first), CsrOutcome::Issued(_)));
+    }
+
+    #[test]
+    fn ipv4_bits_are_free_once_the_holder_has_lapsed_or_been_revoked() {
+        let (first, second) = colliding_keys();
+        let mut ca = open_ca();
+        enrol(&mut ca, first);
+        ca.set_now_unix(100 + 1001);
+        assert!(matches!(enrol(&mut ca, second), CsrOutcome::Issued(_)));
+
+        let mut ca = open_ca();
+        enrol(&mut ca, first);
+        ca.revoke(&first.derived_mac().0).unwrap();
+        assert!(matches!(enrol(&mut ca, second), CsrOutcome::Issued(_)));
+    }
+
+    #[test]
+    fn approval_refuses_the_second_of_two_parked_requests_with_the_same_ipv4_bits() {
+        let (first, second) = colliding_keys();
+        let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, false);
+        ca.set_now_unix(100);
+        assert!(matches!(enrol(&mut ca, first), CsrOutcome::Pending));
+        assert!(matches!(enrol(&mut ca, second), CsrOutcome::Pending));
+        ca.approve_csr(&first.derived_mac().0, None).unwrap();
+        let why = ca.approve_csr(&second.derived_mac().0, None).unwrap_err();
+        assert!(why.contains("IPv4"), "{why}");
+        // Nor is a new request from it parked.
+        ca.deny_csr(&second.derived_mac().0).unwrap();
+        assert!(taken(&enrol(&mut ca, second)));
     }
 
     /// Submit a CSR and require it to have issued, returning the cert bytes.

@@ -701,6 +701,14 @@ async fn main() -> anyhow::Result<()> {
             let dev = builder
                 .build_async()
                 .context("failed to create TAP device")?;
+            let range = encryption.and_then(|e| e.ipv4_range);
+            if let (Some(range), Some(seed)) = (range, node_identity_seed) {
+                let address =
+                    wayfinder_encrypt::computed_ipv4(range, &Keypair::from_seed(&seed).ed_pubkey());
+                dev.add_address_v4(address, wayfinder_encrypt::IPV4_PREFIX_LEN)
+                    .context("failed to add the computed IPv4 address to the TAP")?;
+                tracing::info!(%address, "this node's computed IPv4 address");
+            }
             match encryption {
                 None => Box::new(TapDevice(dev)),
                 Some(encryption) => {
@@ -708,11 +716,12 @@ async fn main() -> anyhow::Result<()> {
                         EncryptionMode::Strict => wayfinder_encrypt::Mode::Strict,
                         EncryptionMode::Check => wayfinder_encrypt::Mode::Check,
                     };
-                    let shared = encrypt::Shared::new(wayfinder_encrypt::Encryptor::new(
-                        Mac(mac_addr),
-                        mode,
-                        answer_refill,
-                    ));
+                    let mut engine =
+                        wayfinder_encrypt::Encryptor::new(Mac(mac_addr), mode, answer_refill);
+                    if let Some(range) = encryption.ipv4_range {
+                        engine = engine.ipv4_range(range);
+                    }
+                    let shared = encrypt::Shared::new(engine);
                     sealing = Some(shared.clone());
                     Box::new(encrypt::Encrypted {
                         inner: TapDevice(dev),
@@ -1318,6 +1327,10 @@ async fn main() -> anyhow::Result<()> {
         // router. Two components disagreeing about whether time is trustworthy
         // is how a node signs a certificate it will then refuse to verify.
         ca.set_clock(wayfinder_server::Clock::System(clock_trust));
+        // This node is a member with no row in the issued log.
+        if let Some(seed) = node_identity_seed {
+            ca.set_own_identity(Keypair::from_seed(&seed).ed_pubkey());
+        }
         // The posture is worth an operator's attention at startup, and it is
         // read back off the authority rather than off the config: a persisted
         // runtime override wins over the YAML, so the config alone can say the
@@ -1543,6 +1556,22 @@ fn check_encryption(
     if !has_certificate {
         bail!("encryption needs a membership certificate: configure `auth`, or enroll this node");
     }
+    if let Some(range) = encryption.ipv4_range {
+        // Anything but the first address of a /10 is likely a mistake about
+        // how much of the address space this takes.
+        if wayfinder_encrypt::computed_range_start(range) != range {
+            bail!("encryption.ipv4_range {range} is not the first address of a /10");
+        }
+        if let Some(LocalDistributionMechanism::Tap(tap)) = egress
+            && let Some(ip) = tap.ip_address
+            && wayfinder_encrypt::computed_range_start(ip) == range
+        {
+            bail!(
+                "the TAP's ip_address {ip} is inside encryption.ipv4_range, where members \
+                 accept only computed addresses"
+            );
+        }
+    }
     match egress {
         Some(LocalDistributionMechanism::Tap(_)) => {}
         Some(LocalDistributionMechanism::RawL2Egress(_)) => {
@@ -1586,12 +1615,24 @@ mod tests {
         let strict = EncryptionConfig::default();
         let check = EncryptionConfig {
             mode: EncryptionMode::Check,
+            ..Default::default()
         };
         assert!(check_encryption(strict, true, Some(&tap)).is_ok());
         assert!(check_encryption(strict, false, Some(&tap)).is_err());
         assert!(check_encryption(check, false, Some(&tap)).is_err());
         assert!(check_encryption(strict, true, Some(&raw)).is_err());
         assert!(check_encryption(check, true, Some(&raw)).is_ok());
+        let range = |r: &str| EncryptionConfig {
+            ipv4_range: Some(r.parse().unwrap()),
+            ..strict
+        };
+        assert!(check_encryption(range("10.64.0.0"), true, Some(&tap)).is_ok());
+        assert!(check_encryption(range("10.64.0.1"), true, Some(&tap)).is_err());
+        let inside: LocalDistributionMechanism =
+            serde_yaml::from_str("type: Tap\ndevice_name: wayfinder0\nip_address: 10.65.0.1")
+                .unwrap();
+        assert!(check_encryption(range("10.64.0.0"), true, Some(&inside)).is_err());
+        assert!(check_encryption(strict, true, Some(&inside)).is_ok());
         assert_eq!(sealed_mtu(1400).unwrap(), 1366);
         assert!(sealed_mtu(1300).is_err());
     }

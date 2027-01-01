@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use interfaces::frame::Mac;
 
+use crate::addr::in_ipv4_range;
 use crate::addr::is_computed;
 
 /// A claim ends after this long with no traffic from the address.
@@ -136,6 +137,26 @@ pub(crate) fn asserted(src: Mac, ethertype: u16, payload: &[u8]) -> Option<Vec<A
     Some(out)
 }
 
+/// A member's computed addresses: IPv6, and IPv4 where a range is set.
+pub(crate) type Computed = (Ipv6Addr, Option<Ipv4Addr>);
+
+/// The host's ARP request: the address asked for, and who asked.
+pub(crate) fn arp_request(ethertype: u16, p: &[u8]) -> Option<(Ipv4Addr, Ipv4Addr)> {
+    (ethertype == ARP && p.len() >= 28 && p[4..8] == [6, 4, 0, 1])
+        .then(|| Some((v4(&p[24..28])?, v4(&p[14..18])?)))?
+}
+
+/// The ARP reply telling `asker`, at `to`, that `target` is at `mac`.
+pub(crate) fn arp_reply(target: Ipv4Addr, asker: Ipv4Addr, mac: Mac, to: Mac) -> Vec<u8> {
+    // Ethernet, IPv4, their address lengths, and the reply opcode.
+    let mut p = vec![0, 1, 8, 0, 6, 4, 0, 2];
+    p.extend(mac.0);
+    p.extend(target.octets());
+    p.extend(to.0);
+    p.extend(asker.octets());
+    p
+}
+
 /// Whether one node can own `ip`.
 fn claimable(ip: IpAddr) -> bool {
     !(ip.is_unspecified() || ip.is_multicast() || ip == IpAddr::V4(Ipv4Addr::BROADCAST))
@@ -182,9 +203,20 @@ pub(crate) fn advertisement(target: Ipv6Addr, asker: Ipv6Addr, mac: Mac) -> Vec<
 pub(crate) struct Claims {
     /// Each address's owner, and when traffic from it was last seen.
     held: HashMap<IpAddr, (Mac, Duration)>,
+    /// The start of the computed IPv4 range, if one is set.
+    pub(crate) range: Option<Ipv4Addr>,
 }
 
 impl Claims {
+    /// Whether `ip` is in a computed range, where only the key that computes an
+    /// address may use it and there is nothing to claim.
+    pub(crate) fn reserved(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V6(ip) => is_computed(ip),
+            IpAddr::V4(ip) => self.range.is_some_and(|r| in_ipv4_range(r, ip)),
+        }
+    }
+
     fn owner(&self, now: Duration, ip: IpAddr) -> Option<Mac> {
         let (mac, seen) = self.held.get(&ip)?;
         (now.saturating_sub(*seen) < IDLE).then_some(*mac)
@@ -200,21 +232,23 @@ impl Claims {
     }
 
     /// Judge a frame from the mesh by `src`, which is a member if `computed`
-    /// is its computed address. `false` refuses it; otherwise its claims are
+    /// is its computed addresses. `false` refuses it; otherwise its claims are
     /// recorded.
     pub(crate) fn admit(
         &mut self,
         now: Duration,
         src: Mac,
-        computed: Option<Ipv6Addr>,
+        computed: Option<Computed>,
         frame: &[Asserted],
     ) -> bool {
         let mut new = 0;
         for a in frame {
-            if let IpAddr::V6(ip) = a.ip
-                && is_computed(ip)
-            {
-                if computed != Some(ip) {
+            if self.reserved(a.ip) {
+                let owned = computed.is_some_and(|(v6, v4)| match a.ip {
+                    IpAddr::V6(ip) => ip == v6,
+                    IpAddr::V4(ip) => v4 == Some(ip),
+                });
+                if !owned {
                     return false;
                 }
                 continue;
@@ -246,7 +280,7 @@ impl Claims {
     }
 
     fn record(&mut self, now: Duration, mac: Mac, a: &Asserted, member: bool) {
-        if matches!(a.ip, IpAddr::V6(ip) if is_computed(ip)) || !claimable(a.ip) {
+        if self.reserved(a.ip) || !claimable(a.ip) {
             return;
         }
         if (a.claims && member) || self.owner(now, a.ip) == Some(mac) {

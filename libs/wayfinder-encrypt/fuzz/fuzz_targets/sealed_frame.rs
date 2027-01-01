@@ -27,7 +27,8 @@ fn node(authority: &Authority, own: u8, peer: u8) -> Encryptor {
         cert(authority, own).mac,
         Mode::Check,
         Duration::from_secs(1),
-    );
+    )
+    .ipv4_range(std::net::Ipv4Addr::new(10, 64, 0, 0));
     e.sync(&MeshView {
         own: Some(OwnIdentity {
             seed: [own; 32],

@@ -216,6 +216,9 @@ the trial a member that claimed the address first received and read the traffic.
    in `fd21:a70d:469e::/48`, from a hash of its identity key. `wayfinder-tap` answers the host's
    lookups for it itself, so nothing goes on the air and no other member can answer. An IPv4 one follows
    (wf-v4qa): 22 bits of the hash, with the authority refusing to enrol a node whose address is taken.
+   It is off until `encryption.ipv4_range` names a /10, the same on every node, because any default
+   could already be in use (Tailscale's `100.64.0.0/10`, a LAN's `10/8`). In that range only a
+   member's own computed address is accepted from it.
 
 So **existing addresses are safe from relays that listen, and computed ones also from members that lie.**
 An operator who wants the second uses the computed address, as Tailscale's users use `100.x` ones.
@@ -434,6 +437,7 @@ The key now stays inside our process. Revision 1 gave it to the kernel, where `w
 
 ```yaml
 encryption: {}          # absent = off
+  # ipv4_range: 10.64.0.0   # /10 of computed IPv4 addresses (§3.6); absent = none
   # mode: strict        # or check, while upgrading
 ```
 

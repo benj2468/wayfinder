@@ -606,6 +606,12 @@ pub struct AuthConfig {
 pub struct EncryptionConfig {
     /// What happens to user data that cannot be encrypted.
     pub mode: EncryptionMode,
+    /// First address of a /10 in which this node, and every member, gets an
+    /// IPv4 address computed from its identity key, such as `10.64.0.0`.
+    /// Absent, the default, gives none: any range could already be in use.
+    /// Set the same range on every node, and give nothing else an address in
+    /// it.
+    pub ipv4_range: Option<Ipv4Addr>,
 }
 
 /// What happens to user data that cannot be encrypted (design 70 §7).
@@ -1029,6 +1035,12 @@ local_egress:
         assert_eq!(mode("encryption: {mode: check}"), EncryptionMode::Check);
         assert!(parse("encryption: {mdoe: check}").is_err());
         assert!(parse("encryption: {mode: off}").is_err());
+        let range = |y: &str| parse(y).unwrap().unwrap().ipv4_range;
+        assert_eq!(range("encryption: {}"), None);
+        assert_eq!(
+            range("encryption: {ipv4_range: 10.64.0.0}"),
+            Some(Ipv4Addr::new(10, 64, 0, 0))
+        );
     }
 
     /// A raw-L2 egress config round-trips through YAML, and `mac_state_path`

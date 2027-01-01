@@ -2,6 +2,7 @@
 //! node its destination MAC names, which is all a relay does to it.
 
 use std::collections::VecDeque;
+use std::net::Ipv4Addr;
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 
@@ -676,6 +677,91 @@ fn computed_addresses_share_one_private_prefix() {
     let a = address(A);
     assert_eq!(a.segments()[..3], [0xfd21, 0xa70d, 0x469e]);
     assert_ne!(a, address(B));
+}
+
+const RANGE: Ipv4Addr = Ipv4Addr::new(10, 64, 0, 0);
+
+fn address4(seed: u8) -> [u8; 4] {
+    computed_ipv4(RANGE, &cert(seed).ed_pubkey).octets()
+}
+
+/// A [`Net`] whose nodes all give members computed IPv4 addresses.
+fn net4(mode: Mode, seeds: &[u8]) -> Net {
+    let mut net = Net::new(mode, seeds);
+    net.nodes = std::mem::take(&mut net.nodes)
+        .into_iter()
+        .map(|n| n.ipv4_range(RANGE))
+        .collect();
+    net
+}
+
+#[test]
+fn a_computed_ipv4_address_is_the_range_and_22_bits_of_the_key() {
+    let a = address4(A);
+    assert_eq!((a[0], a[1] & 0xc0), (10, 64));
+    assert_ne!(a, address4(B));
+    let host = u32::from_be_bytes(a) & 0x003f_ffff;
+    assert_eq!(host, wayfinder_auth::computed_ipv4_host(&cert(A).ed_pubkey));
+}
+
+/// The host's ARP request for a computed address is answered here, and never
+/// goes on the air.
+#[test]
+fn a_computed_ipv4_address_is_answered_locally() {
+    let mut net = net4(Mode::Strict, &[A, B]);
+    let ask = |target| eth(BROADCAST, mac(A), ARP, &arp(mac(A), address4(A), target));
+    net.send(A, &ask(address4(B)));
+    let answer = net.got(A).remove(0);
+    assert!(net.wire.is_empty());
+    let mut reply = vec![0, 1, 8, 0, 6, 4, 0, 2];
+    reply.extend(mac(B).0);
+    reply.extend(address4(B));
+    reply.extend(mac(A).0);
+    reply.extend(address4(A));
+    assert_eq!(answer, eth(mac(A), mac(B), ARP, &reply));
+
+    // Nobody's: swallowed, not sent.
+    net.send(A, &ask(address4(C)));
+    assert!(net.got(A).is_empty() && net.wire.is_empty());
+
+    // A probe for a duplicate of it is not answered.
+    let probe = arp(mac(A), [0; 4], address4(B));
+    net.send(A, &eth(BROADCAST, mac(A), ARP, &probe));
+    assert!(net.got(A).is_empty() && net.wire.is_empty());
+}
+
+#[test]
+fn a_computed_ipv4_address_cannot_be_taken() {
+    let mut net = net4(Mode::Strict, &[A, B, C]);
+    // C speaks first, from B's address.
+    let packet = ipv4(address4(B), address4(A));
+    net.send(C, &eth(mac(A), mac(C), IPV4, &packet));
+    let claim = arp(mac(C), address4(B), address4(A));
+    // Put on the air directly: a liar does not run its own checks.
+    net.inject(A, &eth(BROADCAST, mac(C), ARP, &claim));
+    assert!(net.got(A).is_empty());
+    assert_eq!(net.stats(A).address_refused, 2);
+    // Nor any address of the range that is not its own.
+    let stray = ipv4([10, 64, 0, 1], address4(A));
+    net.send(C, &eth(mac(A), mac(C), IPV4, &stray));
+    assert!(net.got(A).is_empty());
+    // B's own is accepted.
+    net.send(B, &eth(mac(A), mac(B), IPV4, &packet));
+    assert_eq!(net.got(A).len(), 1);
+    // And the host cannot be steered into sending it elsewhere.
+    let n = net.wire.len();
+    let out = ipv4(address4(A), address4(B));
+    net.send(A, &eth(mac(C), mac(A), IPV4, &out));
+    assert_eq!(net.wire.len(), n);
+}
+
+/// With no range set, the addresses in it are ordinary ones.
+#[test]
+fn without_a_range_ipv4_goes_by_first_claim() {
+    let mut net = Net::new(Mode::Strict, &[A, B]);
+    let packet = ipv4(address4(B), address4(A));
+    net.send(A, &eth(mac(B), mac(A), IPV4, &packet));
+    assert_eq!(net.got(B).len(), 1);
 }
 
 /// Whatever arrives, cut short anywhere, nothing panics.
