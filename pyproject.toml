@@ -22,7 +22,7 @@ requires-python = ">=3.10"
 dependencies = ["wayfinder-py", "wayfinder-sim", "wayfinder-ml"]
 
 [dependency-groups]
-dev = ["pytest", "ruff", "basedpyright", "ty", "uv"]
+dev = ["pytest", "pytest-xdist", "ruff", "basedpyright", "ty", "uv"]
 # Charting for the scenarios under sim/scenarios/ (see sim/README.sim.md) —
 # kept out of the default `dev` group because matplotlib is a heavy dependency
 # and nothing else in the repo draws. The simulator itself is always installed;
