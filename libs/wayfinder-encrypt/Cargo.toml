@@ -23,3 +23,9 @@ bytes = "1"
 # Not used directly. `gotatun-noise` draws random numbers through it, and
 # before 0.10.2 it faults on an x86 CPU without SSE4.1.
 chacha20 = "0.10.2"
+
+[dev-dependencies]
+# Routers between two engines, for what the in-crate harness cannot show: a
+# sealed payload crossing a relay and arriving where the driver delivers it.
+wayfinder.workspace = true
+wayfinder-test = { path = "../wayfinder-test" }
