@@ -1,8 +1,8 @@
 # 75 — A certificate request signed by the key it names
 
-**Status:** Accepted (merged in #703, with §6's decision A: a CA refuses an
-unsigned request). The fix for wf-urxh. Building: §7 step 1 (signing) is in
-progress; step 2 (the CA's check) follows.
+**Status:** Implemented. Accepted in #703 with §6's decision A (a CA refuses
+an unsigned request). §7 step 1 (signing) shipped in #717, step 2 (the CA's
+check) in the PR that moved this doc here. The fix for wf-urxh.
 
 **Scope:** `wayfinder-auth` (one signing and one verifying function),
 `wayfinder-protos` (one field on `SubmitCsrRequest`, one on `GetSecurityStatusResponse`),

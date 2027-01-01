@@ -55,21 +55,17 @@ use wayfinder_protos::wayfinder::v1alpha::WayfinderRequest;
 use wayfinder_protos::wayfinder::v1alpha::WayfinderResponse;
 use wayfinder_server::MeshAuthority;
 
-/// The mock node's own Ed25519 identity key, as reported by
-/// `GetSecurityStatus`.
-///
-/// A distinguishable constant rather than zeroes: what a client enrolling this
-/// node sends in its CSR is precisely these bytes, so a test can assert the
-/// request named the *node's* keys and not something invented along the way.
-const MOCK_ED_PUBKEY: [u8; 32] = [0x11; 32];
+/// The seed of the mock node's own identity, whose keys and key binding
+/// (design 75) `GetSecurityStatus` reports. A real seed rather than made-up
+/// key bytes, because a provider checks the binding a client enrolling this
+/// node carries, so a fake one would be refused. A test fixture, never a real
+/// key.
+const MOCK_NODE_SEED: [u8; 32] = [0x11; 32];
 
-/// The mock node's own X25519 key; see [`MOCK_ED_PUBKEY`].
-const MOCK_X_PUBKEY: [u8; 32] = [0x22; 32];
-
-/// The mock node's key binding (design 75); see [`MOCK_ED_PUBKEY`]. Not a real
-/// signature, since the keys above come from no seed: what a test checks is
-/// that an enrolling client carries these bytes, not that they verify.
-const MOCK_KEY_BINDING_SIG: [u8; 64] = [0x33; 64];
+/// The mock node's own identity; see [`MOCK_NODE_SEED`].
+fn mock_identity() -> wayfinder_auth::Keypair {
+    wayfinder_auth::Keypair::from_seed(&MOCK_NODE_SEED)
+}
 
 /// The mesh root seed of [`Mock::authority`]. A test fixture, never a real key.
 const MESH_ROOT_SEED: [u8; 32] = [0x33; 32];
@@ -152,7 +148,7 @@ impl Default for Mock {
                 // The address this node's own key derives — the same value
                 // `node_id` reports, because a node has one address and it is a
                 // function of its key (design 09 §5).
-                node_mac: wayfinder_auth::derive_mac(&MOCK_ED_PUBKEY).0.to_vec(),
+                node_mac: mock_identity().derived_mac().0.to_vec(),
                 cert_not_after: 1_800_000_000,
                 // A healthy node: its certificate has most of its life left, so
                 // the Security tab's default flavor renders the expiry plainly
@@ -169,9 +165,9 @@ impl Default for Mock {
                 require_auth: true,
                 lazy_cert_distribution: false,
                 enrollment: None,
-                own_ed_pubkey: MOCK_ED_PUBKEY.to_vec(),
-                own_x_pubkey: MOCK_X_PUBKEY.to_vec(),
-                own_key_binding_sig: MOCK_KEY_BINDING_SIG.to_vec(),
+                own_ed_pubkey: mock_identity().ed_pubkey().to_vec(),
+                own_x_pubkey: mock_identity().x_pubkey().to_vec(),
+                own_key_binding_sig: mock_identity().key_binding_sig().to_vec(),
                 self_revoked: false,
                 self_revocation_not_after: 0,
                 // Enrolled online, so the node knows where it renews — the
@@ -219,9 +215,9 @@ impl Mock {
                 // An un-enrolled node still has an identity of its own — that
                 // is exactly what it asks a provider to certify — so this is
                 // populated even though every other identity field is empty.
-                own_ed_pubkey: MOCK_ED_PUBKEY.to_vec(),
-                own_x_pubkey: MOCK_X_PUBKEY.to_vec(),
-                own_key_binding_sig: MOCK_KEY_BINDING_SIG.to_vec(),
+                own_ed_pubkey: mock_identity().ed_pubkey().to_vec(),
+                own_x_pubkey: mock_identity().x_pubkey().to_vec(),
+                own_key_binding_sig: mock_identity().key_binding_sig().to_vec(),
                 self_revoked: false,
                 self_revocation_not_after: 0,
                 // Never enrolled, so nowhere to renew: the credential and the
@@ -478,7 +474,7 @@ impl Mock {
 }
 
 impl RouterReads for Mock {
-    /// The address [`MOCK_ED_PUBKEY`] derives, not an invented constant.
+    /// The address [`MOCK_NODE_SEED`]'s identity derives, not an invented constant.
     ///
     /// A real node routes under the address its identity key derives (design 09
     /// §5), so a mock that reported anything else would be modelling a node from
@@ -486,7 +482,7 @@ impl RouterReads for Mock {
     /// reasons no live node shares. `enroll::request` refuses such a node
     /// outright, which is how this was found.
     fn node_id(&self) -> Vec<u8> {
-        wayfinder_auth::derive_mac(&MOCK_ED_PUBKEY).0.to_vec()
+        mock_identity().derived_mac().0.to_vec()
     }
 
     fn num_originators(&self) -> u32 {

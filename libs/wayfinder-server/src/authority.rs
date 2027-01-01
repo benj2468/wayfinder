@@ -2007,6 +2007,18 @@ fn node_mac_of(bytes: &[u8]) -> Result<Mac, String> {
 /// source rather than making it free. Logging both at `warn!` also made the two
 /// indistinguishable in the record: "somebody probed the enrollment endpoint"
 /// and "an operator's approval hit a corrupt row" read identically.
+/// Why [`CertAuthority`]'s `submit_csr` rejects a request whose key binding
+/// is missing or does not verify (design 75 §4.4). Says what to do, because a
+/// renewing node on an old build logs it at `warn!` on every retry, and that
+/// line is how its operator learns of it (§6).
+const UNSIGNED_CSR: &str = "the request is not signed by the key it names; upgrade the node";
+
+/// Whether `sig` is `ed`'s key binding over `x` (design 75). A stored or
+/// submitted value of any length but 64 is simply not one.
+fn key_binding_verifies(ed: &[u8; 32], x: &[u8; 32], sig: &[u8]) -> bool {
+    <[u8; 64]>::try_from(sig).is_ok_and(|sig| wayfinder_auth::verify_key_binding(ed, x, &sig))
+}
+
 fn check_mac_derives_from(
     mac: Mac,
     ed_pubkey: &[u8; 32],
@@ -2318,6 +2330,22 @@ impl MeshAuthority for CertAuthority {
         if let Err(why) = check_mac_derives_from(mac, &ed, false) {
             return Ok(CsrOutcome::Rejected(why));
         }
+        // The caller must hold the Ed25519 key it names (design 75, wf-urxh):
+        // its signature over the pair is the only thing here a stranger who
+        // read the public key off an OGM cannot produce. Without it, the
+        // victim's key with the attacker's X25519 key was signed at once under
+        // `auto_approve`, and squatted the held slot under approval. A
+        // malformed length is an `Err`, as a malformed key is; a missing or
+        // wrong signature is a rejection that leaves the held store alone,
+        // for the reason the comment above gives. `trace!`, because any
+        // anonymous caller reaches it; the keys are not logged.
+        if !key_binding_sig.is_empty() && key_binding_sig.len() != 64 {
+            return Err("key_binding_sig must be exactly 64 bytes".to_string());
+        }
+        if !key_binding_verifies(&ed, &x, key_binding_sig) {
+            tracing::trace!(node_mac = ?mac, "drop: CSR not signed by the key it names");
+            return Ok(CsrOutcome::Rejected(UNSIGNED_CSR.to_string()));
+        }
         if self.is_live_session(mac) {
             return Ok(CsrOutcome::Rejected(SESSION_KEY_NOT_ENROLLABLE.to_string()));
         }
@@ -2586,10 +2614,23 @@ impl MeshAuthority for CertAuthority {
             .iter()
             .position(|h| h.node_mac == mac.0 && matches!(h.status, CsrStatus::Pending))
             .ok_or_else(|| alloc::format!("no pending CSR for {:02x?}", mac.0))?;
-        let (ed, x) = (
-            self.log.held()[idx].ed_pubkey,
-            self.log.held()[idx].x_pubkey,
-        );
+        let row = &self.log.held()[idx];
+        let (ed, x) = (row.ed_pubkey, row.x_pubkey);
+        // The key binding, again at approval (design 75 §6): a row parked
+        // before `submit_csr` checked it may be a squat, and one restored from
+        // a snapshot is only as good as the file. An operator-facing `Err`.
+        if !row
+            .key_binding_sig
+            .as_deref()
+            .is_some_and(|sig| key_binding_verifies(&ed, &x, sig))
+        {
+            return Err(alloc::format!(
+                "the pending CSR for {:02x?} is not signed by the key it names (it was \
+                 parked by an older build, or the stored row is corrupt); deny it and \
+                 have the node submit again",
+                mac.0
+            ));
+        }
         // Re-check the binding at approval, not only at submission. The held
         // store is durable and predates this rule, so a row parked by an
         // earlier build — or restored from a snapshot written by one — would

@@ -467,6 +467,18 @@ fn approve(
         );
     }
 
+    // The key binding (design 75 §4.4): the same check a provider's
+    // `SubmitCsr` runs, since this is the offline door into the same act.
+    let signed = <[u8; 64]>::try_from(req.key_binding_sig.as_slice())
+        .is_ok_and(|sig| wayfinder_auth::verify_key_binding(&ed_pubkey, &x_pubkey, &sig));
+    if !signed {
+        bail!(
+            "this request is not signed by the key it names, so nothing shows its \
+             X25519 key is the node's; have the node (upgraded, if it is older than \
+             design 75) write the request again with `csr request`"
+        );
+    }
+
     let authority = Authority::from_seed(&read_seed(ca_seed)?, mesh_id);
     let cert = issue_with_flags(
         &authority, mac, ed_pubkey, x_pubkey, not_before, not_after, admin, viewer,
