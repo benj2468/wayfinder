@@ -34,6 +34,7 @@ def test_each_flow_of_a_field_is_measured_once_and_the_arms_share_the_flows():
     for f in honest.flows + dropper.flows:
         assert f.cls in CLASSES
         assert 0.0 <= f.via_captured <= 1.0
+        assert 0.0 <= f.back_via_captured <= 1.0
         assert 0.0 <= f.after <= 1.0
 
 

@@ -1,13 +1,13 @@
 ---
 # wf-wjq8
 title: 'feat(ml): delivery features, and insiders that try to fool delivery reports'
-status: todo
+status: completed
 type: feature
 priority: normal
 tags:
     - agent::ml
 created_at: 2026-12-22T20:09:26Z
-updated_at: 2026-12-31T13:53:58Z
+updated_at: 2027-01-01T21:47:06Z
 parent: wf-7m5g
 blocked_by:
     - wf-mcj9
@@ -40,3 +40,17 @@ Frame and report replay is done too: `Simulation.replay` sends a recorded frame 
   at most 3% of the time), which does not change its verdict. Still to do: a
   larger field, where the data's way and the way back share hops and other
   flows cross the dropper.
+
+## Summary of Changes
+
+The last part, a larger field, is `sim/scenarios/report_path_fields.py`
+(pinned by `sim/tests/test_report_path_fields.py`): `delivery_rank_shadow.py`'s
+random fields with one and four `ReportDropper`s against an honest control,
+each flow classed at the onset by where the captured relays sit on its two
+ways. Over seeds 0-19 on three OGM-schedule draws, the honest first hop of a
+flow whose reports alone cross a dropper is blamed in 16 of 50 and 25 of 72
+such flows (tick, paired against the control) and 6 of 57 and 9 of 58
+(arrival), against every run on `report_path_blame.py`'s four radios, because
+the way back crosses the dropper only 50-71% of the time. The data sent
+through captured relays and delivery stay within 0.05 and 0.03 of the control,
+so no red-team case is proposed.

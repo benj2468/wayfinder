@@ -764,6 +764,10 @@ carry, so that honest next hops look bad and it looks good.
 on the data's, over lossy links: the honest hop is blamed in every run, and at 5-10% loss
 the dropper draws 2-7% of the data through itself, against 1-2% that loss alone
 sends that way.
+`sim/scenarios/report_path_fields.py` asks the same of the random fields, where
+the ways share hops: the honest first hop is blamed in a third of such flows
+under tick timing and one in eight under arrival timing, because their reports
+cross the dropper only part of the time, and no measurable data moves.
 
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps
