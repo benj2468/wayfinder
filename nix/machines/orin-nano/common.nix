@@ -75,7 +75,8 @@ in
 
   # The bridge takes its smallest port's MTU, the TAP's under encryption:
   # `TapConfig::DEFAULT_MTU` (1411) less `wayfinder_encrypt::OVERHEAD` (34).
-  # Tell the machines on the port, since a bridge cannot.
+  # Tell the machines on the port, since a bridge cannot. A test in
+  # `bins/wayfinder-tap` fails if the two constants stop giving this number.
   services.dnsmasq.settings.dhcp-option = [ "option:mtu,1377" ];
 
   services.openssh = {

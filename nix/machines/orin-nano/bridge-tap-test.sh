@@ -128,11 +128,12 @@ probe() { python3 -I /run/probe.py "$@"; }
 mesh() { ip netns exec peer python3 -I /run/probe.py "$@"; }
 cable() { ip netns exec cable python3 -I /run/probe.py "$@"; }
 
+# Started without the helpers below, so that the trap reaches python itself.
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
-for port in 22 53 7700 8080; do probe listen tcp "$port" & done
-for port in 53 67 9999; do probe listen udp "$port" & done
-probe listen icmp6 0 &
-mesh sniff mesh &
+for port in 22 53 7700 8080; do python3 -I /run/probe.py listen tcp "$port" & done
+for port in 53 67 9999; do python3 -I /run/probe.py listen udp "$port" & done
+python3 -I /run/probe.py listen icmp6 0 &
+ip netns exec peer python3 -I /run/probe.py sniff mesh &
 sleep 1
 
 # What arrived after `"$@"` ran.

@@ -1577,6 +1577,16 @@ mod tests {
 
     /// Encryption refuses to start with no certificate, and `strict` where
     /// nothing could be sealed end to end.
+    /// `nix/machines/orin-nano/common.nix` sends this MTU to the machines on
+    /// the Orin's port by DHCP, and Nix cannot read these constants.
+    #[test]
+    fn orin_dhcp_mtu_is_the_encrypted_tap_mtu() {
+        assert_eq!(
+            wayfinder::config::TapConfig::DEFAULT_MTU - wayfinder_encrypt::OVERHEAD,
+            1377
+        );
+    }
+
     #[test]
     fn encryption_refuses_what_it_cannot_protect() {
         let raw: LocalDistributionMechanism =

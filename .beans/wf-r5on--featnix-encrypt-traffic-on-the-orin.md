@@ -32,8 +32,13 @@ Done:
 
 - `nix/machines/orin-nano` uses a TAP egress (`wayfinder0`). `bridge-tap.sh` puts it in `br0` with the Ethernet port after each start of the node, gives `br0` the node's mesh MAC so the Orin's own unicast is sealed end to end, and moves the computed address to `br0`.
 - The installed system (`system.nix`) has `encryption: {mode: check}` and an `auth` block. The live installer has neither.
-- The bridge drops mesh traffic to the dashboard and dnsmasq, which `RawL2Egress` never exposed to the mesh. SSH and the management API (both authenticated) are now reachable from the mesh.
-- `bridge-tap-test.sh` checks the script in a network namespace (`unshare -rnm`). It is not wired into CI.
+- The bridge drops mesh traffic to SSH, the dashboard and dnsmasq, tagged frames, and router
+  advertisements and redirects, none of which RawL2Egress let through to the host. The management
+  API (7700, authenticated) is now reachable from the mesh. The cable keeps SSH.
+- The bridge drops a frame that arrives on any other port with the node's MAC or a computed source
+  address, so a machine on the cable cannot send sealed traffic as the Orin.
+- `bridge-tap-test.sh` checks these rules in a network namespace (`unshare -rnm`), and CI's
+  `lint-nix` job runs it.
 - `nix eval` and `nix build --dry-run` of both Orin configurations pass.
 
 Before deploying: the installed node does not start until `node.cert`, `anchor` and `identity.seed` are in `/var/lib/wayfinder`, since encryption refuses a node with no certificate. The Orin has no `runtime_state_path`, so an enrollment over the management API would not have survived a restart either.
