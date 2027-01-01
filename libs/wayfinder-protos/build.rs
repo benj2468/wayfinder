@@ -30,6 +30,17 @@ fn main() {
     // The same, for the firmware manifest: two byte strings and a build id
     // that only `BeginFirmwareUpdate` carries.
     config.boxed(".wayfinder.v1alpha.BeginFirmwareUpdateRequest.manifest");
+    // The same, for a certificate request: four byte strings and a token, which
+    // its key binding (design 75) pushed past the threshold by itself.
+    config.boxed(".wayfinder.v1alpha.WayfinderRequest.request.submit_csr");
+
+    // A request file written before design 75 has no key binding. It parses
+    // as an empty one, so the CA's check is what refuses it, with a message
+    // that says why, rather than the CLI calling the file "not valid JSON".
+    config.field_attribute(
+        ".wayfinder.v1alpha.SubmitCsrRequest.key_binding_sig",
+        "#[cfg_attr(feature = \"serde\", serde(default))]",
+    );
 
     config
         .include_file("_includes.rs")

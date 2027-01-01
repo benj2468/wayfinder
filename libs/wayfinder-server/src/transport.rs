@@ -2613,9 +2613,7 @@ mod tests {
 
         // Still open: the refusal is of one request, not of the connection.
         client
-            .send(encode_request(Request::SubmitCsr(
-                SubmitCsrRequest::default(),
-            )))
+            .send(encode_request(Request::SubmitCsr(Box::default())))
             .await
             .unwrap();
         let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
@@ -2661,9 +2659,7 @@ mod tests {
         // all, not what comes back).
         for n in 0..SUBMIT_CSR_BURST as u32 {
             client
-                .send(encode_request(Request::SubmitCsr(
-                    SubmitCsrRequest::default(),
-                )))
+                .send(encode_request(Request::SubmitCsr(Box::default())))
                 .await
                 .unwrap();
             let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
@@ -2675,9 +2671,7 @@ mod tests {
 
         // One more, immediately after exhausting the burst: refused.
         client
-            .send(encode_request(Request::SubmitCsr(
-                SubmitCsrRequest::default(),
-            )))
+            .send(encode_request(Request::SubmitCsr(Box::default())))
             .await
             .unwrap();
         let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
@@ -2775,9 +2769,7 @@ mod tests {
         // A separate bucket from enrollment: spending every login token must
         // not throttle the `SubmitCsr` of a node that is genuinely enrolling.
         client
-            .send(encode_request(Request::SubmitCsr(
-                SubmitCsrRequest::default(),
-            )))
+            .send(encode_request(Request::SubmitCsr(Box::default())))
             .await
             .unwrap();
         let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
@@ -2868,7 +2860,7 @@ mod tests {
         // genuinely signing in, must not be throttled by somebody else's
         // registration attempts from behind the same address.
         for request in [
-            encode_request(Request::SubmitCsr(SubmitCsrRequest::default())),
+            encode_request(Request::SubmitCsr(Box::default())),
             encode_request(Request::AuthenticateUser(
                 wayfinder_protos::wayfinder::v1alpha::AuthenticateUserRequest {
                     ed_pubkey: vec![2u8; 32],
@@ -3026,9 +3018,7 @@ mod tests {
             let mut last = None;
             for _ in 0..count {
                 client
-                    .send(encode_request(Request::SubmitCsr(
-                        SubmitCsrRequest::default(),
-                    )))
+                    .send(encode_request(Request::SubmitCsr(Box::default())))
                     .await
                     .unwrap();
                 last =
@@ -3097,9 +3087,7 @@ mod tests {
 
         for n in 0..(SUBMIT_CSR_BURST as u32 + 5) {
             client
-                .send(encode_request(Request::SubmitCsr(
-                    SubmitCsrRequest::default(),
-                )))
+                .send(encode_request(Request::SubmitCsr(Box::default())))
                 .await
                 .unwrap();
             let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
@@ -4915,12 +4903,15 @@ mod tests {
         assert!(matches!(ack.response, Some(Response::Empty(_))));
 
         client
-            .send(encode_request(Request::SubmitCsr(SubmitCsrRequest {
-                node_mac: own.0.to_vec(),
-                ed_pubkey: vec![7u8; 32],
-                x_pubkey: vec![8u8; 32],
-                enrollment_token: String::new(),
-            })))
+            .send(encode_request(Request::SubmitCsr(Box::new(
+                SubmitCsrRequest {
+                    node_mac: own.0.to_vec(),
+                    ed_pubkey: vec![7u8; 32],
+                    x_pubkey: vec![8u8; 32],
+                    enrollment_token: String::new(),
+                    key_binding_sig: Vec::new(),
+                },
+            ))))
             .await
             .unwrap();
         let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
@@ -4938,12 +4929,15 @@ mod tests {
         // authority answers every forwarded request with `Empty`; what is under
         // test is that the request reached the authority facet at all.)
         client
-            .send(encode_request(Request::SubmitCsr(SubmitCsrRequest {
-                node_mac: Mac([2, 0, 0, 0, 0, 2]).0.to_vec(),
-                ed_pubkey: vec![7u8; 32],
-                x_pubkey: vec![8u8; 32],
-                enrollment_token: String::new(),
-            })))
+            .send(encode_request(Request::SubmitCsr(Box::new(
+                SubmitCsrRequest {
+                    node_mac: Mac([2, 0, 0, 0, 0, 2]).0.to_vec(),
+                    ed_pubkey: vec![7u8; 32],
+                    x_pubkey: vec![8u8; 32],
+                    enrollment_token: String::new(),
+                    key_binding_sig: Vec::new(),
+                },
+            ))))
             .await
             .unwrap();
         let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
@@ -4991,12 +4985,15 @@ mod tests {
         let _ack = client.next().await.unwrap().unwrap();
 
         client
-            .send(encode_request(Request::SubmitCsr(SubmitCsrRequest {
-                node_mac: own.0.to_vec(),
-                ed_pubkey: vec![7u8; 32],
-                x_pubkey: vec![8u8; 32],
-                enrollment_token: String::new(),
-            })))
+            .send(encode_request(Request::SubmitCsr(Box::new(
+                SubmitCsrRequest {
+                    node_mac: own.0.to_vec(),
+                    ed_pubkey: vec![7u8; 32],
+                    x_pubkey: vec![8u8; 32],
+                    enrollment_token: String::new(),
+                    key_binding_sig: Vec::new(),
+                },
+            ))))
             .await
             .unwrap();
         let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
@@ -5154,12 +5151,15 @@ mod tests {
         let _ack = client.next().await.unwrap().unwrap();
 
         client
-            .send(encode_request(Request::SubmitCsr(SubmitCsrRequest {
-                node_mac: own.0.to_vec(),
-                ed_pubkey: vec![7u8; 32],
-                x_pubkey: vec![8u8; 32],
-                enrollment_token: String::new(),
-            })))
+            .send(encode_request(Request::SubmitCsr(Box::new(
+                SubmitCsrRequest {
+                    node_mac: own.0.to_vec(),
+                    ed_pubkey: vec![7u8; 32],
+                    x_pubkey: vec![8u8; 32],
+                    enrollment_token: String::new(),
+                    key_binding_sig: Vec::new(),
+                },
+            ))))
             .await
             .unwrap();
         let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();

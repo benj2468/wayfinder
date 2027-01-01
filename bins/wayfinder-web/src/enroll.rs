@@ -126,11 +126,18 @@ mod ssr {
             .run(async |client| {
                 let security = client.security_status().await?;
                 let info = client.node_info().await?;
-                Ok((security.own_ed_pubkey, security.own_x_pubkey, info.node_id))
+                Ok((
+                    security.own_ed_pubkey,
+                    security.own_x_pubkey,
+                    security.own_key_binding_sig,
+                    info.node_id,
+                ))
             })
             .await
             .context("asking the node for its identity")?;
-        let (ed_pubkey, x_pubkey, reported_mac) = identity;
+        // The key binding is the node's own (design 75): this page holds no
+        // seed to sign with, so it carries the node's statement to the CA.
+        let (ed_pubkey, x_pubkey, key_binding_sig, reported_mac) = identity;
         if ed_pubkey.is_empty() || x_pubkey.is_empty() {
             bail!(
                 "this node reports no identity of its own, so there is nothing to \
@@ -182,7 +189,13 @@ mod ssr {
             .with_context(|| format!("connecting to the provider at {}", provider.address))?;
 
         let response = provider_client
-            .submit_csr(&node_mac, &ed_pubkey, &x_pubkey, &provider.token)
+            .submit_csr(
+                &node_mac,
+                &ed_pubkey,
+                &x_pubkey,
+                &key_binding_sig,
+                &provider.token,
+            )
             .await
             .context("submitting the certificate request")?;
 

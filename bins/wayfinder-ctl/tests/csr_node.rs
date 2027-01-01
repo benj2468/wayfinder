@@ -91,6 +91,10 @@ struct NodeMock {
     /// Whether the node reports having an identity at all. A node with no
     /// identity reports empty public keys, and there is nothing to certify.
     has_identity: bool,
+    /// Whether the node reports its key binding (design 75 §4.2) beside its
+    /// keys. A node on a build from before design 75 reports keys and no
+    /// binding.
+    reports_key_binding: bool,
     /// Whether this node reports itself as a provider (an `enrollment`
     /// policy present in `GetSecurityStatusResponse`) rather than a plain
     /// member — the wrong-endpoint case `csr request` must refuse.
@@ -226,6 +230,11 @@ impl RouterReads for NodeMock {
         } else {
             (Vec::new(), Vec::new())
         };
+        let key_binding_sig = if self.has_identity && self.reports_key_binding {
+            self.keypair.key_binding_sig().to_vec()
+        } else {
+            Vec::new()
+        };
         SecurityStatusData {
             auth_enabled: false,
             mesh_id: 0,
@@ -245,6 +254,7 @@ impl RouterReads for NodeMock {
             }),
             own_ed_pubkey: ed,
             own_x_pubkey: x,
+            own_key_binding_sig: key_binding_sig,
             self_revoked: false,
             self_revocation_not_after: 0,
             renewal_provider: None,
@@ -360,6 +370,14 @@ impl AuthorityDataProvider for NodeMock {
 /// client on the self-key path — the bootstrap posture these two commands exist
 /// to serve.
 async fn spawn_node(has_identity: bool) -> (Endpoint, Arc<Mutex<Vec<SetAuthCall>>>) {
+    spawn_node_reporting(has_identity, true).await
+}
+
+/// [`spawn_node`], choosing whether the node reports its key binding.
+async fn spawn_node_reporting(
+    has_identity: bool,
+    reports_key_binding: bool,
+) -> (Endpoint, Arc<Mutex<Vec<SetAuthCall>>>) {
     let seed = [9u8; 32];
     let node_key = Keypair::from_seed(&seed).ed_pubkey();
     let calls: Arc<Mutex<Vec<SetAuthCall>>> = Arc::new(Mutex::new(Vec::new()));
@@ -403,6 +421,7 @@ async fn spawn_node(has_identity: bool) -> (Endpoint, Arc<Mutex<Vec<SetAuthCall>
         let mut provider = NodeMock {
             keypair: Keypair::from_seed(&seed),
             has_identity,
+            reports_key_binding,
             is_provider: false,
             set_auth_calls: provider_calls,
         };
@@ -493,6 +512,7 @@ async fn spawn_provider_node() -> Endpoint {
         let mut provider = NodeMock {
             keypair: Keypair::from_seed(&seed),
             has_identity: true,
+            reports_key_binding: true,
             is_provider: true,
             set_auth_calls: Arc::new(Mutex::new(Vec::new())),
         };
@@ -581,6 +601,45 @@ async fn csr_request_names_the_identity_the_node_reports() {
          the operator guessed — a certificate naming any other MAC is one the \
          node refuses to install"
     );
+    let sig: [u8; 64] = req
+        .key_binding_sig
+        .as_slice()
+        .try_into()
+        .expect("the request carries the node's 64-byte key binding");
+    assert!(
+        wayfinder_auth::verify_key_binding(&node.ed_pubkey(), &node.x_pubkey(), &sig),
+        "the file carries the node's own statement that these keys go together, \
+         which is what a CA checks (design 75 §4.4)"
+    );
+}
+
+/// A node on a build from before design 75 reports its keys but no key
+/// binding, and the operator holds no seed to make one. A request without it
+/// is one an upgraded CA refuses, so `csr request` refuses it first and says
+/// the node needs upgrading, rather than writing a file that fails two
+/// commands later.
+#[tokio::test]
+async fn csr_request_refuses_a_node_that_reports_no_key_binding() {
+    let (endpoint, _calls) = spawn_node_reporting(true, false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let out_request = dir.path().join("request.json");
+
+    let err = run_query(
+        Command::Csr(CsrCommand::Request {
+            out_request: out_request.clone(),
+            token: String::new(),
+        }),
+        &endpoint,
+        OutputFormat::Human,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+        err.to_string().contains("upgrade"),
+        "expected an error telling the operator to upgrade the node, got: {err}"
+    );
+    assert!(!out_request.exists());
 }
 
 /// The enrollment token is the operator's to supply: it is a shared secret the
@@ -986,6 +1045,7 @@ fn issue_for_node(
         ed_pubkey: node.ed_pubkey().to_vec(),
         x_pubkey: node.x_pubkey().to_vec(),
         enrollment_token: String::new(),
+        key_binding_sig: node.key_binding_sig().to_vec(),
     };
     std::fs::write(&request, serde_json::to_vec(&req).unwrap()).unwrap();
     cert::run(CertCommand::Approve {
@@ -1001,4 +1061,20 @@ fn issue_for_node(
     .unwrap();
 
     (cert, anchor)
+}
+
+/// A request file written by a `wayfinderctl` from before design 75 has no
+/// `key_binding_sig` key. It must still parse, as an empty binding, so that
+/// the CA's check (design 75 §4.4, step 2) is what refuses it, with a message
+/// that says to upgrade the node, rather than `csr submit` and `cert approve`
+/// calling the file "not valid JSON".
+#[test]
+fn a_request_file_from_before_the_key_binding_still_parses() {
+    let req: SubmitCsrRequest = serde_json::from_str(
+        r#"{"node_mac":[2,0,0,0,0,1],"ed_pubkey":[],"x_pubkey":[],"enrollment_token":""}"#,
+    )
+    .expect("a pre-design-75 request file parses");
+
+    assert!(req.key_binding_sig.is_empty());
+    assert_eq!(req.node_mac, vec![2, 0, 0, 0, 0, 1]);
 }

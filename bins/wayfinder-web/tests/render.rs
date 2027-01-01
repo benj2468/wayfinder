@@ -210,6 +210,7 @@ fn seeded_snapshot() -> NodeSnapshot {
         enrollment: None,
         own_ed_pubkey: vec![0x11; 32],
         own_x_pubkey: vec![0x22; 32],
+        own_key_binding_sig: vec![0x33; 64],
     });
     snap.metrics = Some(NodeMetrics {
         uptime_secs: 7384,

@@ -1,7 +1,8 @@
 # 75 — A certificate request signed by the key it names
 
-**Status:** Proposed. The fix for wf-urxh. Two implementation PRs, in the
-order of §7, once this merges.
+**Status:** Accepted (merged in #703, with §6's decision A: a CA refuses an
+unsigned request). The fix for wf-urxh. Building: §7 step 1 (signing) is in
+progress; step 2 (the CA's check) follows.
 
 **Scope:** `wayfinder-auth` (one signing and one verifying function),
 `wayfinder-protos` (one field on `SubmitCsrRequest`, one on `GetSecurityStatusResponse`),
@@ -312,9 +313,11 @@ wait for Ben.
    - Both proto fields, and `SecurityStatusData`.
    - The adapter reports the signature, with a test that it verifies and is
      empty with no seed.
-   - Every caller in §4.3 fills it in. Tests: the `csr request` file carries a
-     signature that verifies, and the web mock and `enroll.rs` pass it
-     through.
+   - Every caller in §4.3 fills it in. Test: the `csr request` file carries a
+     signature that verifies. (`enroll.rs` sends it too, but no provider reads
+     it yet, so its test is in step 2.)
+   - A request file from before this step still parses, as an empty binding,
+     so step 2's check is what refuses it.
    - Harmless to ship alone, since no CA reads the field yet.
 2. **The CA checks.** Failing tests first, in `authority.rs`:
    - `auto_approve` with `victim-ed + attacker-x` and a signature by the
@@ -326,6 +329,9 @@ wait for Ben.
    - `approve_csr` refuses a pre-upgrade held row, and a row whose stored
      signature does not verify.
    - `cert approve` refuses an unsigned or mis-signed file.
+   - `AuthorityDataProvider::submit_csr` carries the binding, and the web
+     mock records it: the dashboard's enrollment (`enroll.rs`) sends the
+     node's own `own_key_binding_sig`.
 
    Then the check itself, set wf-urxh `completed`, and move this doc to
    `implemented/`.

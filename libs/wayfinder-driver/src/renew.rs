@@ -47,6 +47,7 @@
 
 use std::time::Duration;
 
+use wayfinder::wayfinder_auth::Keypair;
 use wayfinder_client::Client;
 use wayfinder_client::Identity;
 use wayfinder_client::NodeAddr;
@@ -279,6 +280,7 @@ pub(crate) async fn request_renewal(
             &mac,
             &ed_pubkey,
             &x_pubkey,
+            &Keypair::from_seed(&seed).key_binding_sig(),
             provider.enrollment_token.expose(),
         )
         .await?;

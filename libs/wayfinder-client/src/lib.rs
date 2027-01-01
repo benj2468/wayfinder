@@ -1244,20 +1244,27 @@ impl Client {
 
     /// Provider mode: submit a certificate-signing request for `node_mac` bound
     /// to the given public keys, returning the issued cert and the trust anchor.
+    ///
+    /// `key_binding_sig` is the Ed25519 key holder's statement that the X25519
+    /// key is its own (design 75): `Keypair::key_binding_sig` when the caller
+    /// holds the seed, or the node's `own_key_binding_sig` when enrolling it
+    /// on its behalf.
     pub async fn submit_csr(
         &mut self,
         node_mac: &[u8],
         ed_pubkey: &[u8],
         x_pubkey: &[u8],
+        key_binding_sig: &[u8],
         enrollment_token: &str,
     ) -> anyhow::Result<SubmitCsrResponse> {
         match self
-            .request(RequestKind::SubmitCsr(SubmitCsrRequest {
+            .request(RequestKind::SubmitCsr(Box::new(SubmitCsrRequest {
                 node_mac: node_mac.to_vec(),
                 ed_pubkey: ed_pubkey.to_vec(),
                 x_pubkey: x_pubkey.to_vec(),
                 enrollment_token: enrollment_token.to_string(),
-            }))
+                key_binding_sig: key_binding_sig.to_vec(),
+            })))
             .await?
         {
             ResponseKind::SubmitCsr(resp) => Ok(resp),

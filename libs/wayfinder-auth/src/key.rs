@@ -17,6 +17,23 @@ use crate::AuthError;
 /// both come from the same seed.
 const X25519_DERIVE_LABEL: &[u8] = b"wayfinder-x25519-v1";
 
+/// Domain prefix of a key binding (design 75 §4.1). No other message a node key
+/// signs starts with it, so no other signature can be read as a binding.
+const KEY_BINDING_LABEL: &[u8] = b"wayfinder-key-binding-v1";
+
+/// Length of the message a key binding signs: the label, then both keys.
+const KEY_BINDING_MSG_LEN: usize = KEY_BINDING_LABEL.len() + 64;
+
+/// `label || ed || x`, on the stack.
+fn key_binding_msg(ed_pubkey: &[u8; 32], x_pubkey: &[u8; 32]) -> [u8; KEY_BINDING_MSG_LEN] {
+    let mut msg = [0u8; KEY_BINDING_MSG_LEN];
+    let (label, keys) = msg.split_at_mut(KEY_BINDING_LABEL.len());
+    label.copy_from_slice(KEY_BINDING_LABEL);
+    keys[..32].copy_from_slice(ed_pubkey);
+    keys[32..].copy_from_slice(x_pubkey);
+    msg
+}
+
 /// A node's long-term key material.
 ///
 /// Holds the Ed25519 signing key (its cryptographic identity, bound to a MAC by
@@ -110,6 +127,17 @@ impl Keypair {
         self.signing.sign(msg).to_bytes()
     }
 
+    /// This key's statement that [`Keypair::x_pubkey`] is its key-agreement key
+    /// (design 75 §4.1): an Ed25519 signature over
+    /// `"wayfinder-key-binding-v1" || ed_pubkey || x_pubkey`. A certificate
+    /// request carries it, so a CA certifies an X25519 key next to an Ed25519
+    /// key only when that key's holder vouched for the pair. Check it with
+    /// [`verify_key_binding`]. Not a secret, and it needs no freshness: a seed
+    /// derives exactly one X25519 key, so the statement never changes.
+    pub fn key_binding_sig(&self) -> [u8; 64] {
+        self.sign(&key_binding_msg(&self.ed_pubkey(), &self.x_pubkey()))
+    }
+
     /// Derive the symmetric pairwise key shared with the neighbor whose X25519
     /// public key is `peer_x_pubkey` (read from that neighbor's verified cert).
     /// Both ends compute the same key from their own secret and the other's
@@ -160,6 +188,13 @@ pub fn verify_signature(ed_pubkey: &[u8; 32], msg: &[u8], signature: &[u8; 64]) 
     };
     vk.verify_strict(msg, &Signature::from_bytes(signature))
         .is_ok()
+}
+
+/// Whether `sig` is `ed_pubkey`'s [`Keypair::key_binding_sig`] over `x_pubkey`:
+/// the holder of the Ed25519 key vouches that `x_pubkey` is its key-agreement
+/// key. `false` for a malformed key or any signature that does not verify.
+pub fn verify_key_binding(ed_pubkey: &[u8; 32], x_pubkey: &[u8; 32], sig: &[u8; 64]) -> bool {
+    verify_signature(ed_pubkey, &key_binding_msg(ed_pubkey, x_pubkey), sig)
 }
 
 /// Refuse an X25519 public key on a low-order point, for the places a key
@@ -358,5 +393,76 @@ mod tests {
                 "low-order point {point}"
             );
         }
+    }
+
+    /// Design 75 §4.1's pinned vector: seed `[7; 32]`, label
+    /// `wayfinder-key-binding-v1`, then `ed_pubkey`, then `x_pubkey`. A change
+    /// to the label or the byte order changes these bytes, and every CA that
+    /// checks the binding refuses every node signed the old way.
+    #[test]
+    fn key_binding_sig_matches_its_pinned_vector() {
+        let kp = Keypair::from_seed(&[7u8; 32]);
+        let expected = "c7713b728bedac10a76d3a452fab4762e4aad43587d73e241313f219268ea5a1\
+                        b6acb4a003aceea44089dc3639593ffbcad5ec285ed6c75237f4b75e1e9a420b";
+        let got: String = kp
+            .key_binding_sig()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(got, expected);
+    }
+
+    /// A key's binding verifies for its own pair, and for nothing else: not
+    /// under another Ed25519 key, not over another X25519 key, and not with
+    /// one bit of the signature flipped.
+    #[test]
+    fn key_binding_verifies_only_its_own_pair() {
+        let victim = Keypair::from_seed(&[1u8; 32]);
+        let attacker = Keypair::from_seed(&[2u8; 32]);
+        let sig = victim.key_binding_sig();
+        assert!(verify_key_binding(
+            &victim.ed_pubkey(),
+            &victim.x_pubkey(),
+            &sig
+        ));
+        // The attacker's X25519 key next to the victim's Ed25519 key: the
+        // squat design 75 closes.
+        assert!(!verify_key_binding(
+            &victim.ed_pubkey(),
+            &attacker.x_pubkey(),
+            &sig
+        ));
+        assert!(!verify_key_binding(
+            &victim.ed_pubkey(),
+            &attacker.x_pubkey(),
+            &attacker.key_binding_sig()
+        ));
+        assert!(!verify_key_binding(
+            &attacker.ed_pubkey(),
+            &victim.x_pubkey(),
+            &sig
+        ));
+        let mut flipped = sig;
+        flipped[10] ^= 0x01;
+        assert!(!verify_key_binding(
+            &victim.ed_pubkey(),
+            &victim.x_pubkey(),
+            &flipped
+        ));
+    }
+
+    /// The binding is not a bare signature over the two keys: a signature the
+    /// node made over `ed || x` for some other purpose does not verify as one.
+    #[test]
+    fn key_binding_is_domain_separated() {
+        let kp = Keypair::from_seed(&[3u8; 32]);
+        let mut bare = [0u8; 64];
+        bare[..32].copy_from_slice(&kp.ed_pubkey());
+        bare[32..].copy_from_slice(&kp.x_pubkey());
+        assert!(!verify_key_binding(
+            &kp.ed_pubkey(),
+            &kp.x_pubkey(),
+            &kp.sign(&bare)
+        ));
     }
 }

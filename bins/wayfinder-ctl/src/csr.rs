@@ -181,6 +181,7 @@ pub async fn run(cmd: CsrCommand, client: &mut Client) -> anyhow::Result<String>
                     &req.node_mac,
                     &req.ed_pubkey,
                     &req.x_pubkey,
+                    &req.key_binding_sig,
                     &req.enrollment_token,
                 )
                 .await
@@ -375,10 +376,30 @@ async fn csr_for_connected_node(
         );
     }
 
+    // The node's own statement that its X25519 key goes with its Ed25519 key
+    // (design 75). The operator holds no seed to make one, and a CA refuses a
+    // request without it, so a node that reports none (an older build) or one
+    // that does not verify is refused here rather than two commands later.
+    let x: [u8; 32] = status
+        .own_x_pubkey
+        .clone()
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("the node reported a malformed x25519 key"))?;
+    let bound = <[u8; 64]>::try_from(status.own_key_binding_sig.as_slice())
+        .is_ok_and(|sig| wayfinder_auth::verify_key_binding(&ed, &x, &sig));
+    if !bound {
+        bail!(
+            "the node reports no valid key binding, so a provider would refuse its \
+             request: it is running a build from before certificate requests were \
+             signed; upgrade the node first, then re-run this command."
+        );
+    }
+
     Ok(SubmitCsrRequest {
         node_mac: node_mac.0.to_vec(),
         ed_pubkey: status.own_ed_pubkey,
         x_pubkey: status.own_x_pubkey,
         enrollment_token: token,
+        key_binding_sig: status.own_key_binding_sig,
     })
 }
