@@ -313,6 +313,26 @@ impl PyDriver {
         Ok(())
     }
 
+    /// Encrypt user data hop by hop from now on (design 70 §3.3), as a node
+    /// with `encryption:` set does. `seed` is 32 bytes of this boot's entropy;
+    /// `check` still accepts plain data from a neighbour that has never sent a
+    /// sealed frame.
+    ///
+    /// Raises `ValueError` unless `seed` is exactly 32 bytes.
+    #[pyo3(signature = (seed, check=false))]
+    fn enable_encryption(&mut self, seed: &[u8], check: bool) -> PyResult<()> {
+        let seed: [u8; 32] = seed
+            .try_into()
+            .map_err(|_| PyValueError::new_err("the encryption seed must be 32 bytes"))?;
+        let mode = if check {
+            wayfinder::linksec::Mode::Check
+        } else {
+            wayfinder::linksec::Mode::Strict
+        };
+        self.inner.router_mut().enable_encryption(seed, mode);
+        Ok(())
+    }
+
     /// Whether this node holds a nonce session (see
     /// [`seed_session`](Self::seed_session)).
     #[getter]

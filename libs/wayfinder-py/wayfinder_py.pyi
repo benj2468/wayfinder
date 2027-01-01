@@ -362,6 +362,12 @@ class PyDriver:
         (design 51). Without it, challenge nonces repeat across a reboot. A
         second call is ignored; raises `ValueError` unless exactly 32 bytes."""
 
+    def enable_encryption(self, seed: bytes, check: bool = False) -> None:
+        """Encrypt user data hop by hop (design 70 §3.3). `seed` is 32 bytes of
+        this boot's entropy; `check` still accepts plain data from a neighbour
+        that has never sent a sealed frame. Raises `ValueError` unless exactly
+        32 bytes."""
+
     @property
     def nonce_session_seeded(self) -> bool: ...
     def set_epoch_unix(self, epoch_unix: int) -> None:
