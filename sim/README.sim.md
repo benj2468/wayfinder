@@ -766,8 +766,13 @@ the dropper draws 2-7% of the data through itself, against 1-2% that loss alone
 sends that way.
 `sim/scenarios/report_path_fields.py` asks the same of the random fields, where
 the ways share hops: the honest first hop is blamed in a third of such flows
-under tick timing and one in eight under arrival timing, because their reports
-cross the dropper only part of the time, and no measurable data moves.
+under tick timing and one in eight under arrival timing. Two hypotheses fit why
+the rest are not, and are not separated: their reports cross the dropper only
+half the time, and their data moves onto a captured relay, which then passes
+their reports (the class is the onset's, and holds in only a fifth to a third
+of later reads for them). The blamed flows send 0.05 to 0.07 more of their data
+through a captured relay than the same flows without the dropper in three
+cells and 0.07 less in the fourth, too few flows to call, and lose no delivery.
 
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps

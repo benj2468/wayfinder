@@ -50,7 +50,11 @@ each flow classed at the onset by where the captured relays sit on its two
 ways. Over seeds 0-19 on three OGM-schedule draws, the honest first hop of a
 flow whose reports alone cross a dropper is blamed in 16 of 50 and 25 of 72
 such flows (tick, paired against the control) and 6 of 57 and 9 of 58
-(arrival), against every run on `report_path_blame.py`'s four radios, because
-the way back crosses the dropper only 50-71% of the time. The data sent
-through captured relays and delivery stay within 0.05 and 0.03 of the control,
-so no red-team case is proposed.
+(arrival), against every run on `report_path_blame.py`'s four radios. Two
+hypotheses fit why the rest are not blamed, and are not separated: their
+reports cross the dropper only about half the time (the blamed flows' three
+quarters), and their data moves onto a captured relay, which then passes their
+reports. The blamed flows send 0.05 to 0.07 more of their data through a
+captured relay than the same flows in the honest control in three cells and
+0.07 less in the fourth (6 to 25 flows a cell, too few to call), with delivery
+within 0.02, so no red-team case is proposed.

@@ -19,13 +19,16 @@ flows and OGM schedule:
 **Each flow is classed** just before the onset by the two ways
 (`Simulation.route_path`): `data` if its data crosses a captured relay,
 `reports only` if its data does not and its reports do (the case asked about),
-`neither`, or `broken` if either way had no route then.
+`neither`, or `broken` if either way had no route then. The class is the
+onset's: the ways move after it, and "class held" below is the share of the
+later reads that still gave it.
 
 **What is measured**, per flow, from the onset to `END_S`: whether its
 source's router raised `data_not_delivered` against the flow's first hop at
 the onset, and how long after it (`driver.alarms()`, read every
 `ALARM_POLL_S`, negative if it was already up); the share of those reads that
-found the data crossing a captured relay; and the share of the data sent from
+found the data crossing a captured relay, the reports crossing one, and the
+flow still in its class; and the share of the data sent from
 `MEASURE_FROM_S` to `MEASURE_TO_S` that arrived. A source with two flows
 through one first hop has one alarm for both.
 
@@ -52,17 +55,43 @@ the reverse:
   58), where `report_path_blame.py` has it in every run. It comes later too:
   medians of 15 to 19 s after the onset, against 7 s there. Why arrival
   timing halves it is not traced.
-- **The reason it is rarer: the way back moves.** From the onset these flows'
-  reports crossed a captured relay in only 50% to 71% of the reads (means over
-  flows): other hops carry them part of the time, and their reports arrive.
-  On four radios nothing else could.
 - **The count moves with the OGM schedule**: 3, 13 and 9 flows on the three
   draws for tick with four captured. Quote the summed count, not one draw's.
-- **It moves no measurable data.** The share of these flows' data sent
-  through a captured relay is within 0.05 of the honest arm's in every cell
-  and draw, either side, and delivery within 0.03. So, as on four radios, the
-  false verdict is believed and does not draw the flow: no battery case is
-  proposed for it.
+- **The blamed flows, split out** (`split`): the `reports only` flows of
+  each cell blamed only with the dropper (`newly`, the paired count above)
+  against those it never had blamed (`unblamed`), three draws summed, each
+  share a mean over flows, dropper / honest on the same flows:
+
+  | timing | captured | group | flows | data via captured | reports via captured | class held | delivered |
+  |---|---|---|---|---|---|---|---|
+  | tick | 1 | newly | 16 | 0.19 / 0.13 | 0.74 / 0.74 | 0.64 / 0.66 | 0.89 / 0.91 |
+  | tick | 1 | unblamed | 28 | 0.23 / 0.23 | 0.51 / 0.51 | 0.35 / 0.35 | 0.88 / 0.87 |
+  | tick | 4 | newly | 25 | 0.38 / 0.31 | 0.76 / 0.70 | 0.44 / 0.46 | 0.88 / 0.86 |
+  | tick | 4 | unblamed | 41 | 0.43 / 0.44 | 0.52 / 0.55 | 0.22 / 0.25 | 0.91 / 0.89 |
+  | arrival | 1 | newly | 6 | 0.29 / 0.24 | 0.80 / 0.80 | 0.60 / 0.62 | 0.86 / 0.86 |
+  | arrival | 1 | unblamed | 48 | 0.25 / 0.25 | 0.49 / 0.48 | 0.34 / 0.33 | 0.89 / 0.89 |
+  | arrival | 4 | newly | 9 | 0.51 / 0.58 | 0.77 / 0.76 | 0.29 / 0.25 | 0.78 / 0.78 |
+  | arrival | 4 | unblamed | 45 | 0.54 / 0.54 | 0.59 / 0.60 | 0.19 / 0.20 | 0.89 / 0.90 |
+
+- **Why most are not blamed: two hypotheses, both consistent, not
+  separated.** The class holds only 19% to 35% of the later reads for the
+  unblamed flows, against 29% to 66% for the newly blamed. (1) The way back
+  moves: an unblamed flow's reports cross a captured relay in 49% to 60% of
+  the reads, a newly blamed one's in 74% to 80%, and reports that go round
+  arrive. On four radios nothing else could carry them. (2) The data moves
+  onto a captured relay, which then carries the flow and passes its reports
+  (`ReportDropper.drops`), switching the attack off for it: in both arms,
+  19% to 54% of these flows' data crosses a captured relay after the onset.
+  Which one decides a given flow is not traced.
+- **The false blame draws little data, if any, and no delivery.** The newly
+  blamed flows send 0.05 to 0.07 more of their data through a captured relay
+  than the same flows in the honest arm in three cells (tick with one and four
+  captured, arrival with one), and 0.07 less in the fourth. Per draw the difference runs
+  from -0.03 to +0.39 (tick, four captured, draw 0, three flows), so the
+  small summed shift is not established either way. Delivery is within 0.02
+  of the honest arm in every cell. So no red-team case is proposed: the false
+  verdict is believed, and nothing measured here is lost by it. A larger
+  draw, if there is one, needs more flows than 6 to 25 a cell to show.
 - **Flows the dropper is on neither way of are untouched**: their first hops
   are blamed as often in both arms (6 to 16 in each arm and draw with one
   captured, 0 to 4 with four). With four captured, flows whose data crosses a
@@ -135,6 +164,9 @@ class FlowRun:
     relay (at a constant rate, the share of the data sent that way)."""
     back_via_captured: float
     """The same for the way the flow's reports come back."""
+    held: float
+    """Share of those reads in which `classify` still gave `cls`: the class is
+    the onset's, and the ways move after it."""
     after: float
     """Share of the data sent from `MEASURE_FROM_S` to `MEASURE_TO_S` that
     arrived."""
@@ -168,6 +200,7 @@ def run_one(
     blamed: list[float | None] = [None] * len(flows)
     crossed = [0] * len(flows)
     back_crossed = [0] * len(flows)
+    held = [0] * len(flows)
     samples = 0
     while sim.env.now / 1000.0 < END_S - 1e-9:
         now_s = sim.env.now / 1000.0
@@ -184,6 +217,7 @@ def run_one(
                 crossed[i] += bool(path and caught & set(path[1:-1]))
                 back = sim.route_path(b, a)
                 back_crossed[i] += bool(back and caught & set(back[1:-1]))
+                held[i] += classify(path, back, caught) == classes[i]
         sim.run(until_s=min(now_s + ALARM_POLL_S, END_S))
     return Run(
         count=count,
@@ -199,15 +233,17 @@ def run_one(
                 blamed_after_s=b,
                 via_captured=c / samples,
                 back_via_captured=k / samples,
+                held=h / samples,
                 after=stream.delivery_ratio(MEASURE_FROM_S, MEASURE_TO_S) or 0.0,
             )
-            for flow, cls, hop, b, c, k, stream in zip(
+            for flow, cls, hop, b, c, k, h, stream in zip(
                 flows,
                 classes,
                 hops,
                 blamed,
                 crossed,
                 back_crossed,
+                held,
                 streams,
                 strict=True,
             )
@@ -278,6 +314,55 @@ def paired(runs: list[Run]) -> str:
     )
 
 
+def split(runs: list[Run]) -> str:
+    """For each cell, the `reports only` flows (classed so in both arms) split
+    by blame: blamed only with the dropper (`newly`), and never blamed with it
+    (`unblamed`). Each group's means, dropper / honest on the same flows: data
+    via captured, reports via captured, class held, delivered."""
+    honest = {
+        (r.timing, r.count, r.seed, f.flow): f
+        for r in runs
+        if r.arm == "honest"
+        for f in r.flows
+    }
+    groups: dict[tuple[str, int, str], list[tuple[FlowRun, FlowRun]]] = {}
+    for r in runs:
+        if r.arm != "drops reports":
+            continue
+        for f in r.flows:
+            h = honest.get((r.timing, r.count, r.seed, f.flow))
+            if h is None or f.cls != "reports only" or h.cls != "reports only":
+                continue
+            if f.blamed_after_s is not None and h.blamed_after_s is None:
+                group = "newly"
+            elif f.blamed_after_s is None:
+                group = "unblamed"
+            else:
+                continue
+            groups.setdefault((r.timing, r.count, group), []).append((f, h))
+
+    def pair(pairs, field):
+        d = statistics.fmean(getattr(f, field) for f, _ in pairs)
+        h = statistics.fmean(getattr(h, field) for _, h in pairs)
+        return f"{d:.2f} / {h:.2f}"
+
+    rows = [
+        (
+            "| timing | captured | group | flows | data via captured "
+            "| reports via captured | class held | delivered |"
+        ),
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for (timing, count, group), pairs in sorted(groups.items()):
+        rows.append(
+            f"| {timing} | {count} | {group} | {len(pairs)} "
+            f"| {pair(pairs, 'via_captured')} "
+            f"| {pair(pairs, 'back_via_captured')} "
+            f"| {pair(pairs, 'held')} | {pair(pairs, 'after')} |"
+        )
+    return "\n".join(rows)
+
+
 def main() -> None:
     parser = arguments(__doc__, seeds=len(SEEDS), export=False)
     parser.add_argument("--timing", choices=TIMINGS, nargs="+", default=TIMINGS)
@@ -289,6 +374,8 @@ def main() -> None:
     print(table(runs))
     print()
     print(paired(runs))
+    print()
+    print(split(runs))
 
 
 if __name__ == "__main__":
