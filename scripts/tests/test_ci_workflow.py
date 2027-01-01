@@ -383,3 +383,18 @@ def test_a_skippable_step_asks_before_entering_the_dev_shell():
     for step in steps:
         before = step.split("ci-cached.sh", 1)[0]
         assert "nix develop" not in before, step.strip()
+
+
+def test_the_sandbox_step_does_not_enter_the_shell_that_builds_wayfinder_py():
+    """The default shell's hook runs `uv sync`, which compiles `wayfinder-py`
+    (about two minutes of a three-minute job), and `just sandbox-wasm` reads
+    nothing it installs (wf-d0og)."""
+    command = re.search(r"ci-cached\.sh sandbox .*? -- (.*)", WORKFLOW)[1]
+    shell = re.fullmatch(r"nix develop \.#(\S+) --command just sandbox-wasm", command)
+    assert shell, command
+    flake = (ROOT / "flake.nix").read_text()
+    block = re.search(
+        rf"devShells\.{re.escape(shell[1])} = .*?\n          }};", flake, re.DOTALL
+    )
+    assert block, f"no devShells.{shell[1]} in flake.nix"
+    assert "shellHook" not in block[0] and "pytestEnv" not in block[0]
