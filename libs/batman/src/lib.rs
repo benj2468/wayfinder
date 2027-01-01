@@ -37,6 +37,8 @@ mod loop_tests;
 #[cfg(test)]
 mod path_slot_tests;
 #[cfg(test)]
+mod rings_tests;
+#[cfg(test)]
 mod route_status_tests;
 #[cfg(test)]
 mod silence_tests;

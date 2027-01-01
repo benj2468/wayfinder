@@ -382,3 +382,41 @@ fn loop_5_an_old_relay_hides_a_mark_from_another_node_that_sent_one() {
     hear(&mut a, LATER, 50, &from_b);
     assert_ne!(b.next_hop(LATER, mac(DEST)), Some(mac(30)));
 }
+
+/// Hand `e` the advert `body` from `via`, and hold the re-flood: the node has
+/// not yet passed the number on, so no bound of its own decides for it.
+fn hear_held(e: &mut BatmanEngine<8>, now: Duration, via: u8, body: &[u8]) {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(mac(0xff).as_bytes());
+    bytes.extend_from_slice(mac(via).as_bytes());
+    bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+    bytes.extend_from_slice(body);
+    let (frame, _) = LinkFrame::ref_from_prefix(&bytes).unwrap();
+    let mut buf = [0u8; 256];
+    let mut reply = LinkFrameDataMut::from(&mut buf[..]);
+    e.handle_rx(now, frame, None, &mut reply, &mut ());
+}
+
+/// With nothing refused or marked, a short route at TQ 0 in good order is not
+/// left for a shorter one of the same number that says nothing, which an old
+/// relay may have hidden a mark from (wf-tjx8). Read by the guess alone, both
+/// looked given up and the shorter won.
+#[test]
+fn a_route_in_good_order_is_not_left_for_a_shorter_one_of_its_number_that_says_nothing() {
+    let mut e = node(100, NOW);
+    hear_held(&mut e, NOW, 40, &offer(11, 0, 40, IN_ORDER));
+    hear_held(&mut e, NOW, 50, &offer(11, 0, 45, UNSAID));
+    assert_eq!(e.next_hop(NOW, mac(DEST)), Some(mac(40)));
+}
+
+/// Design 66 still holds where the shorter path that says nothing brought an
+/// older number: its silence may be rule 5's rather than an old relay's, and
+/// the shorter of two paths at 0 wins as before. Read by its status, the path
+/// in good order would win, and design 66's grid keeps a loop.
+#[test]
+fn a_shorter_path_of_an_older_number_that_says_nothing_still_wins_at_tq_0() {
+    let mut e = node(100, NOW);
+    hear_held(&mut e, NOW, 50, &offer(10, 0, 45, UNSAID));
+    hear_held(&mut e, NOW, 40, &offer(11, 0, 40, IN_ORDER));
+    assert_eq!(e.next_hop(NOW, mac(DEST)), Some(mac(50)));
+}
