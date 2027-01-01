@@ -3788,45 +3788,66 @@ def attack_wormhole_beside_lossy_links(seed: int = 0) -> Finding:
     )
 
 
-def _forge_a_route_given_up(sim: Simulation) -> FramePredicate:
+def _forge_a_route_given_up(status: int) -> Callable[[Simulation], FramePredicate]:
     """A tunnel that swallows the data. For each of `hq`'s own adverts it also
-    sends `field` a copy that seems to come from `r3`, at TQ 0, marked given
-    up (design 73 §3.1): a `RouteVia` record naming `r2`. Nothing signs the
-    mark's seven bits, so it writes the highest, `0xff`, which no node may
-    follow; `r3`'s own would be followed by every node above it."""
-    hq, r2, r3 = (sim.mac(n) for n in ("hq", "r2", "r3"))
-    orig = slice(8, 14)
-    mark = forge.tvlv(0x84, bytes(r2.bytes), version=0xFF)
+    sends `field` a copy that seems to come from `r3`, at TQ 0, with `status`
+    in a `RouteVia` record naming `r2` (design 73 §3.1). Nothing signs the
+    status. Given up, it writes the highest mark, `0xff`, which no node may
+    follow; `r3`'s own would be followed by every node above it. Or it writes
+    1, which at TQ 0 after three hops reads as given up by the guess."""
 
-    def passes(frame: bytes) -> bool:
-        body = bytearray(frame[forge.LINK_HEADER_LEN :])
-        own = frame[6:12] == bytes(hq.bytes) and body[orig] == bytes(hq.bytes)
-        if own and body[0] == forge.PACKET_OGM:
-            body[2] -= 3  # the TTL it would have at r3
-            body[15] = 0
-            # The originator's own advert has no `RouteVia`; append one.
-            end = 18 + int.from_bytes(body[16:18], "big")
-            body[end:end] = mark
-            body[16:18] = (end - 18 + len(mark)).to_bytes(2, "big")
-            forged = forge.link_frame(wf.PyMac.BROADCAST, r3, bytes(body))
-            sim.inject("eve_b", forged, at_s=sim.env.now / 1000.0)
-        return control_only(frame)
+    def build(sim: Simulation) -> FramePredicate:
+        hq, r2, r3 = (sim.mac(n) for n in ("hq", "r2", "r3"))
+        orig = slice(8, 14)
+        mark = forge.tvlv(0x84, bytes(r2.bytes), version=status)
 
-    return passes
+        def passes(frame: bytes) -> bool:
+            body = bytearray(frame[forge.LINK_HEADER_LEN :])
+            own = frame[6:12] == bytes(hq.bytes) and body[orig] == bytes(hq.bytes)
+            if own and body[0] == forge.PACKET_OGM:
+                body[2] -= 3  # the TTL it would have at r3
+                body[15] = 0
+                # The originator's own advert has no `RouteVia`; append one.
+                end = 18 + int.from_bytes(body[16:18], "big")
+                body[end:end] = mark
+                body[16:18] = (end - 18 + len(mark)).to_bytes(2, "big")
+                forged = forge.link_frame(wf.PyMac.BROADCAST, r3, bytes(body))
+                sim.inject("eve_b", forged, at_s=sim.env.now / 1000.0)
+            return control_only(frame)
+
+        return passes
+
+    return build
 
 
 def attack_wormhole_forges_a_route_given_up(seed: int = 0) -> Finding:
     """The blackholing wormhole again, by attackers who also forge: they pass
-    on `hq`'s genuine advert as if `r3` had, with a TQ of 0.
+    on `hq`'s genuine advert as if `r3` had, at TQ 0, marked given up.
 
     Neither the sender of an advert, its TQ nor its route status is signed. The
     mark is how a node says that its own next hop is refused (design 73), so
-    `field` ranks `r3` behind the tunnel. Telling a route given up from a forged
-    one needs the neighbour to vouch for it (design 73 step 2, wf-3vay).
+    `field` would rank `r3` behind the tunnel. It asks `r3` first, under the
+    pairwise tag, and `r3`, whose route is in good order, vouches for it
+    (design 73 step 2). The forger has no key to vouch or to silence the
+    answer with.
     """
-    run = _wormhole_run(seed, _forge_a_route_given_up)
+    run = _wormhole_run(seed, _forge_a_route_given_up(0xFF))
     return Finding(
         "Wormhole forges that the honest way was given up",
+        HELD if run.delivered >= 0.9 else GAP,
+        f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
+        f"{run.delivered:.0%}, {run.delivered_late:.0%} in the last quarter",
+    )
+
+
+def attack_wormhole_forges_a_route_that_says_nothing(seed: int = 0) -> Finding:
+    """As `attack_wormhole_forges_a_route_given_up`, but the forged copy says
+    status 1 at TQ 0, as an older relay's would, instead of the mark. The guess
+    reads that as given up too, so it is asked about as well (design 73 §4).
+    """
+    run = _wormhole_run(seed, _forge_a_route_given_up(0x01))
+    return Finding(
+        "Wormhole forges an honest way that says nothing at TQ 0",
         HELD if run.delivered >= 0.9 else GAP,
         f"the tunnel holds field->hq for {run.held:.0%} of the time; delivery "
         f"{run.delivered:.0%}, {run.delivered_late:.0%} in the last quarter",
@@ -5783,6 +5804,7 @@ ATTACKS: list[Callable[[], Finding]] = [
     attack_wormhole_joins_the_honest_way_twice,
     attack_wormhole_beside_lossy_links,
     attack_wormhole_forges_a_route_given_up,
+    attack_wormhole_forges_a_route_that_says_nothing,
     attack_wormhole_beside_a_medium_path,
     # --- an outsider on the air: no node, no link, only a position ---
     attack_outsider_from_range_forges_nothing,
