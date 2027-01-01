@@ -481,3 +481,41 @@ fn a_forged_answer_voids_one_carrying_a_certificate_we_do_not_hold() {
     }
     assert_eq!(b.hear(&a.broadcast(b"x"), 300_001).1.len(), 1);
 }
+
+/// An Ethernet card pads a frame to 60 bytes, so 46 of body.
+const ETHERNET_MIN_BODY: usize = 46;
+
+fn padded(mut f: Frame) -> Frame {
+    assert!(
+        f.body.len() < ETHERNET_MIN_BODY,
+        "not a frame that is padded"
+    );
+    f.body.resize(ETHERNET_MIN_BODY, 0);
+    f
+}
+
+#[test]
+fn a_request_by_fingerprint_padded_by_ethernet_is_answered() {
+    let (mut a, mut b) = pair();
+    exchange(&mut a, &mut b, 0);
+    a.sec.on_revocation([9; 8], 1);
+    let req = padded(request(&mut a, &mut b, 400_000));
+    let (got, answer) = a.hear(&req, 400_000);
+    assert_eq!(got, Ok(None));
+    assert_eq!(b.hear(&answer[0], 400_000).0, Ok(None));
+    assert!(b.hear(&a.broadcast(b"after"), 400_000).0.is_ok());
+}
+
+#[test]
+fn a_certificate_request_padded_by_ethernet_is_answered() {
+    let (mut a, mut b) = pair();
+    exchange(&mut a, &mut b, 0);
+    a.sec.on_revocation([9; 8], 1);
+    // `a` lost `b`'s certificate, so a fingerprint tells it nothing.
+    a.members.cache.clear();
+    let req = request(&mut a, &mut b, 400_000);
+    let (_, need) = a.hear(&req, 400_000);
+    let (got, retry) = b.hear(&padded(need[0].clone()), 400_000);
+    assert_eq!(got, Ok(None));
+    assert_eq!(retry.len(), 1, "asked again, with the certificate");
+}

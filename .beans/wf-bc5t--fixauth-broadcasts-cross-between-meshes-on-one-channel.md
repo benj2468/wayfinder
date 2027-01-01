@@ -1,7 +1,7 @@
 ---
 # wf-bc5t
 title: 'fix(auth): broadcasts cross between meshes that share a channel'
-status: draft
+status: completed
 type: bug
 priority: normal
 tags:
@@ -20,3 +20,7 @@ Options:
 2. Design 27's link encryption, which also checks broadcasts at each hop.
 
 Until then, separate meshes by channel, or by EtherType on raw Ethernet.
+
+## Summary of Changes
+
+Option 2 (wf-b7rd, design 70 §3.3): with `encryption:` set, broadcasts are sealed on each hop, and a node refuses another mesh's broadcast, and an outsider's, at the first hop. Encryption is off by default, and a node without it still delivers a foreign broadcast: until it is on, separate meshes by channel, or by EtherType on raw Ethernet.

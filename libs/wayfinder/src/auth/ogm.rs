@@ -651,6 +651,7 @@ impl<
             held_until: 0,
             cert_heard: 0,
             direct_until,
+            direct_ifaces: 0,
         };
         let _ = self.admit_neighbor(keys, relayed);
 
