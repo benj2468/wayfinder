@@ -47,3 +47,10 @@ path = "fuzz_targets/fit_relayed_ogm.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "route_query"
+path = "fuzz_targets/route_query.rs"
+test = false
+doc = false
+bench = false

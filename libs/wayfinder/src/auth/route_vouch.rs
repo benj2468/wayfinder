@@ -23,7 +23,7 @@ use crate::LinkFrameData;
 /// [`BatmanPacketType::RouteQuestion`] to the neighbour asked, or a
 /// [`BatmanPacketType::RouteVouch`] back to the asker, `to`). `None` when
 /// `tx_buf` is too small.
-pub(crate) fn build<'tx>(
+pub fn build<'tx>(
     kind: BatmanPacketType,
     to: Mac,
     question: &RouteQuestion,
@@ -48,7 +48,7 @@ pub(crate) fn build<'tx>(
 /// about, as a [`RouteQuestion`] naming `from`. `None` for a frame of another
 /// version, or one that is not exactly a query: a longer one is not a format
 /// this node knows, so it is refused rather than read in part.
-pub(crate) fn parse(from: Mac, payload: &[u8]) -> Option<RouteQuestion> {
+pub fn parse(from: Mac, payload: &[u8]) -> Option<RouteQuestion> {
     let packet = BatmanRouteQueryPacket::read_from_bytes(payload).ok()?;
     if packet.version != BATMAN_VERSION {
         return None;

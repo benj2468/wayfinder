@@ -91,6 +91,8 @@ local PKT_UNICAST_TRACKED = 0x0f
 local PKT_DELIVERY_REPORT = 0x10
 local PKT_UNICAST_TRACKED_OPEN = 0x11
 local PKT_DELIVERY_REPORT_OPEN = 0x12
+local PKT_ROUTE_QUESTION = 0x13
+local PKT_ROUTE_VOUCH = 0x14
 local PACKET_TYPES = {
 	[PKT_ORIGINATOR] = "Originator",
 	[0x02] = "Broadcast",
@@ -108,6 +110,8 @@ local PACKET_TYPES = {
 	[PKT_DELIVERY_REPORT] = "Delivery Report",
 	[PKT_UNICAST_TRACKED_OPEN] = "Tracked Unicast (open mesh)",
 	[PKT_DELIVERY_REPORT_OPEN] = "Delivery Report (open mesh)",
+	[PKT_ROUTE_QUESTION] = "Route Question",
+	[PKT_ROUTE_VOUCH] = "Route Vouch",
 }
 
 -- TVLV record type bytes carried in an Originator packet's tail (libs/batman/src/wire.rs).
@@ -242,6 +246,10 @@ f.delivery_payload = ProtoField.bytes("wayfinder.delivery.payload", "Payload")
 f.ogm_echo_version = ProtoField.uint8("wayfinder.ogm_echo.version", "Version", base.DEC)
 f.ogm_echo_orig = ProtoField.ether("wayfinder.ogm_echo.orig", "Originator Address")
 f.ogm_echo_seqno = ProtoField.uint32("wayfinder.ogm_echo.seqno", "Sequence Number", base.DEC)
+f.route_query_version = ProtoField.uint8("wayfinder.route_query.version", "Version", base.DEC)
+f.route_query_dest = ProtoField.ether("wayfinder.route_query.dest", "Destination")
+f.route_query_seqno = ProtoField.uint32("wayfinder.route_query.seqno", "Sequence Number", base.DEC)
+f.route_query_trailer = ProtoField.bytes("wayfinder.route_query.trailer", "Pairwise Trailer")
 
 -- The requester's self-authenticating Ed25519 signature following its cert in
 -- a BatmanPacketType::CertReq body (see OgmAuth::build_cert_request in
@@ -547,6 +555,20 @@ function wayfinder.dissector(tvb, pinfo, root)
 		tree:add(f.ogm_echo_version, tvb(1, 1))
 		tree:add(f.ogm_echo_orig, tvb(2, 6))
 		tree:add(f.ogm_echo_seqno, tvb(8, 4))
+		return len
+	end
+
+	-- Design 73 §4: a question about a route given up and its vouch share one
+	-- 12-byte layout (libs/batman/src/wire.rs, BatmanRouteQueryPacket), then
+	-- the pairwise trailer.
+	if (ptype == PKT_ROUTE_QUESTION or ptype == PKT_ROUTE_VOUCH) and len >= 12 then
+		tree:add(f.route_query_version, tvb(1, 1))
+		tree:add(f.route_query_dest, tvb(2, 6))
+		tree:add(f.route_query_seqno, tvb(8, 4))
+		if len > 12 then
+			tree:add(f.route_query_trailer, tvb(12, len - 12))
+		end
+		pinfo.cols.info = string.format("%s seq=%d", label, tvb(8, 4):uint())
 		return len
 	end
 
