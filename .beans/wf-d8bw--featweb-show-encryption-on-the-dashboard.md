@@ -23,6 +23,12 @@ traffic allowed; members not covered; state of each link), fed by
 type-check (`cargo clippy --release -p wayfinder-web --features mock-node
 --tests`, clean).
 
-Left: **run those tests.** They never linked or ran: the build box's disk was
-full. Run `cargo nextest run -p wayfinder-web --features mock-node --release`.
-The wasm (`hydrate`) build was not checked either.
+The off and strict render tests assert the exact `Field` markup, so neither
+is satisfied by another mode's wording. That markup has not been checked
+against real SSR output.
+
+Left: **run the tests.** `cargo nextest run -p wayfinder-web --features
+mock-node --release` runs out of disk on the build box while compiling
+dependencies (about 620 MB free), so no test has linked or run. The clippy
+run above, with `--tests`, is clean. The wasm (`hydrate`) build is also not
+checked, for the same reason.

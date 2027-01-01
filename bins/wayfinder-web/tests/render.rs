@@ -1994,18 +1994,33 @@ fn encrypting(mode: EncryptionMode, encrypted: bool, plain: u32) -> EncryptionSt
     }
 }
 
+/// The markup `Field` renders for `label` and exactly `value`, so that "On" is
+/// not satisfied by "On, but plain traffic is still allowed".
+fn field(label: &str, value: &str) -> String {
+    format!(
+        r#"<span class="wf-field-label">{label}</span><span class="wf-field-value">{value}</span>"#
+    )
+}
+
 #[test]
 fn security_says_encryption_is_off() {
     let html = render_encryption(EncryptionStatus::default());
-    assert!(html.contains("does not encrypt"), "{html}");
+    assert!(html.contains(&field("Encryption", "Off")), "{html}");
+    assert!(
+        html.contains("This node does not encrypt traffic."),
+        "{html}"
+    );
+    assert!(!html.contains(&field("Encryption", "On")), "{html}");
     assert!(!html.contains("Not covered"), "{html}");
 }
 
 #[test]
 fn security_says_everything_is_covered() {
     let html = render_encryption(encrypting(EncryptionMode::Strict, true, 0));
+    assert!(html.contains(&field("Encryption", "On")), "{html}");
+    assert!(!html.contains("plain traffic is still allowed"), "{html}");
     assert!(html.contains("Every member is covered"), "{html}");
-    assert!(html.contains("Covered"), "{html}");
+    assert!(html.contains(">Covered<"), "{html}");
     assert!(!html.contains("Not covered"), "{html}");
 }
 
