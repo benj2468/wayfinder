@@ -35,8 +35,6 @@ const FLAG_WANT: u8 = 0x02;
 
 /// The largest control body: a `KeyResp` with a certificate and `want`.
 const MAX_CONTROL: usize = 264;
-/// A `KeyResp` with neither: the answer to `want`.
-pub(crate) const PLAIN_RESP: usize = 100;
 
 /// The TCI of a data frame sent on interface `port`.
 pub(crate) fn data_tci(port: u8) -> u8 {

@@ -40,7 +40,10 @@ impl Membership for Anyone {
     fn admit(&mut self, _cert: &MembershipCert, _key: [u8; 32]) {}
 }
 
-/// Feed `data`, split into frames at each length byte, to one node. The first
+/// Longer than any message, so over-length bodies are tried too.
+const MAX_BODY: usize = 300;
+
+/// Feed `data`, split into frames at each big-endian length, to one node. The first
 /// frame that parses as a data frame leaves a request outstanding, so later
 /// ones can answer it. `control` forces the TCI's control bit.
 pub fn run(mut data: &[u8], control: bool) {
@@ -59,17 +62,18 @@ pub fn run(mut data: &[u8], control: bool) {
         },
     );
     let mut now = 0;
-    while let Some((&len, rest)) = data.split_first() {
-        let (frame, rest) = rest.split_at(usize::from(len).min(rest.len()));
+    while let Some((&len, rest)) = data.split_first_chunk::<2>() {
+        let len = usize::from(u16::from_be_bytes(len)).min(MAX_BODY);
+        let (frame, rest) = rest.split_at(len.min(rest.len()));
         data = rest;
         now += 10_000;
-        let mut body = [0u8; 255];
+        let mut body = [0u8; MAX_BODY];
         let body = &mut body[..frame.len()];
         body.copy_from_slice(frame);
         if let Some(tci) = body.first_mut() {
             *tci = if control { *tci | 0x10 } else { *tci & !0x10 };
         }
-        let mut scratch = [0u8; 255];
+        let mut scratch = [0u8; MAX_BODY];
         let _ = sec.receive(
             &mut members,
             0,

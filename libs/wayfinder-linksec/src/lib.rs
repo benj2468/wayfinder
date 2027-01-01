@@ -158,6 +158,10 @@ struct Interface {
     requests: u32,
     answers: u32,
     need_certs: u32,
+    /// Answers to certificates of MACs that are not neighbours: at most one.
+    /// shortcut: a rebooted node answers one neighbour per period until it has
+    /// their certificates; raise it if the simulator shows slow rejoins.
+    strangers: u32,
     refilled_ms: u64,
 }
 
@@ -183,9 +187,6 @@ struct Peer {
     wanted_ms: Option<u64>,
     /// The last request nonce answered with a key, answered only once.
     answered: Option<[u8; 16]>,
-    /// The answer to its last `want`, kept so a repeat is resent rather than
-    /// wrapped again.
-    third: Option<([u8; 16], [u8; wire::PLAIN_RESP])>,
     /// An exchange completed since boot, so certificates stay off the air.
     exchanged: bool,
     /// A sealed frame from it has opened.
@@ -334,6 +335,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             answers: 0,
             // A rebooted node knows nobody yet.
             need_certs: 1,
+            strangers: 1,
             refilled_ms: 0,
         });
         true
@@ -463,6 +465,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             if let Some(i) = self.interfaces[n].as_mut() {
                 i.sender = mint(&mut self.entropy);
                 (i.requests, i.answers, i.need_certs) = (cap, cap, cap.max(1));
+                i.strangers = 1;
                 i.refilled_ms = now_ms;
             }
         }
@@ -511,6 +514,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
         i.requests = i.requests.saturating_add(add).min(cap);
         i.answers = i.answers.saturating_add(add).min(cap);
         i.need_certs = i.need_certs.saturating_add(add).min(cap.max(1));
+        i.strangers = 1;
         i.refilled_ms += n * period;
     }
 
@@ -532,7 +536,6 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
                 pending: None,
                 wanted_ms: None,
                 answered: None,
-                third: None,
                 exchanged: false,
                 sealed: false,
             })
@@ -731,7 +734,9 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             return Err(Refusal::Untrusted);
         }
         let key = members.agree(&cert.x_pubkey).ok_or(Refusal::Untrusted)?;
-        members.admit(cert, key);
+        if members.neighbor(src).is_some() {
+            members.admit(cert, key);
+        }
         Ok(Some((fingerprint, key)))
     }
 
@@ -812,6 +817,10 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
                 return Err(Refusal::RateLimited);
             }
         }
+        let stranger = matches!(m.sender, wire::Sender::Cert(_)) && members.neighbor(src).is_none();
+        if stranger && self.interface(iface).is_some_and(|i| i.strangers == 0) {
+            return Err(Refusal::RateLimited);
+        }
         let Some((fingerprint, pairwise)) = self.identify(members, src, &m.sender)? else {
             let i = self.interfaces[usize::from(iface)]
                 .as_mut()
@@ -822,6 +831,25 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             send(src, out.bytes());
             return Ok(());
         };
+        if stranger {
+            // Member certificates are public, so this may be a replay: answer,
+            // but give it no slot, no budget and no request of ours.
+            if let Some(i) = self.interfaces[usize::from(iface)].as_mut() {
+                i.strangers = 0;
+            }
+            let out = self.respond(
+                members,
+                iface,
+                src,
+                &fingerprint,
+                &pairwise,
+                m.req_nonce,
+                true,
+                None,
+            )?;
+            send(src, out.bytes());
+            return Ok(());
+        }
         let peer = self.peer(iface, src, now_ms).ok_or(Refusal::TableFull)?;
         let i = self.interfaces[usize::from(iface)]
             .as_mut()
@@ -881,19 +909,6 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
         m: wire::KeyResp<'_>,
         send: &mut dyn FnMut(Mac, &[u8]),
     ) -> Result<(), Refusal> {
-        let cached = self
-            .peers
-            .iter()
-            .filter(|p| p.iface == iface && p.mac == src)
-            .find_map(|p| p.third.filter(|(nonce, _)| *nonce == m.req_nonce));
-        if let Some((_, third)) = cached {
-            let i = self.interfaces[usize::from(iface)]
-                .as_mut()
-                .ok_or(Refusal::BadTag)?;
-            i.answers = i.answers.checked_sub(1).ok_or(Refusal::RateLimited)?;
-            send(src, &third);
-            return Ok(());
-        }
         // Only the newest outstanding request installs, and only once.
         let (peer, pending) = self
             .peers
@@ -942,7 +957,6 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
                 false,
                 None,
             )?;
-            self.peers[peer].third = out.bytes().try_into().ok().map(|b| (m.req_nonce, b));
             send(src, out.bytes());
         }
         Ok(())
