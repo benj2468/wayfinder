@@ -24,7 +24,8 @@ merging accepts its §8. No code. Building it is wf-f9l1.
 
 It answers the bean: no separate announcement (a sealed frame claims, a broadcast hints), only a
 certificate with a new bridge flag may claim, first claim holds and ends after 10 minutes of silence,
-32 claims for each bridge node and 1,024 in all, and no new airtime.
+32 claims for each bridge node and 1,024 in all, and no new message. A machine's MACs are sealed
+inside the frame (14 bytes more than a node's own), and machines' addresses have a table of their own.
 
 Found on the way (read from the code, not run): such a machine's unicast does not arrive today even
 in plain. See design 78 §1.

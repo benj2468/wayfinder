@@ -21,14 +21,31 @@ not that MAC, so it relays, finds no route and drops (`handle_unicast`, `libs/ba
 With certificates, the sender cannot even tag the frame. Design 65 §2 says the same. This is read
 from the code, not run. Broadcasts do cross.
 
-So the fix is needed in both modes: **address the packet to the bridge node, and leave the machine's
-MAC in the frame inside.** The bridge node delivers it to its TAP and Linux does the rest.
+So the fix is needed in both modes: **address the packet to the bridge node, and carry the machine's
+MACs in the frame inside.** The bridge node delivers it to its TAP and Linux does the rest.
 
 ```
-BATMAN unicast  dest = node A    ( dst = M  src = B's host  0x88B6  WireGuard( type payload ) )
+BATMAN unicast  dest = node A    ( A  B  0x88B6  WireGuard( 0x88B6  M  H  type payload ) )
 ```
 
-Relays route to A as to any node. The only new thing is a table on the sender: machine to node.
+A and B are the two nodes, M is the machine and H is whoever sends on B's side: B's host, or a machine
+behind B. Relays route to A as to any node.
+
+**The machine's MACs are sealed.** Design 70 §3.2's outer `dst` and `src` cross every relay
+unprotected. That is safe there because each may hold only one value: the receiver and the session's
+peer. A machine's MAC has no such fixed value, so a relay could hand a frame to another machine, or
+make up a source and so a claim. So the outer MACs stay the two nodes' own, checked as today, and
+the machine's go inside.
+
+The sealed plaintext therefore has two forms, told apart by its first two bytes:
+
+| plaintext | used when |
+|---|---|
+| `type(2) payload` | both ends are the two nodes' own MACs, as in design 70 |
+| `0x88B6 dst(6) src(6) type(2) payload` | either end is a machine |
+
+A host frame never has type `0x88B6` inside the seal: `wayfinder-tap` drops such a frame whether it
+would leave sealed or plain. Design 70 §3.2 drops only the plain one.
 
 ## 2. Goals and non-goals
 
@@ -37,7 +54,7 @@ Relays route to A as to any node. The only new thing is a table on the sender: m
 - A machine behind a bridge node talks to any TAP node, and to machines behind another bridge.
 - Unicast is sealed between the two nodes.
 - A member cannot take a node's address, a machine in use, or a machine behind the node it lies to.
-- No new message and no new airtime.
+- No new message, and no airtime while idle.
 
 **Non-goals**
 
@@ -53,7 +70,7 @@ A bridge node sends no list of machines. Two things it already sends say where a
 
 | what arrives at node B | what B records | authenticated by |
 |---|---|---|
-| a sealed frame in the session with A, source M | a **claim**: M is behind A | the WireGuard session, and so A's signed key (design 70 §6) |
+| a sealed frame in the session with A, **sealed** source M | a **claim**: M is behind A | the WireGuard session, and so A's signed key (design 70 §6) |
 | a broadcast with originator A, source M | a **hint**: try A for M | hop by hop only |
 
 - **No separate signature.** Only A can seal in its session, and nobody else needs to believe B's
@@ -69,12 +86,16 @@ A bridge node sends no list of machines. Two things it already sends say where a
 **Each bridge node also keeps a local table:** source MACs read from its own TAP, aged after 300 s,
 as a switch does. A MAC that only ever arrived from the mesh is not in it.
 
-**The receive check of design 70 §3.2 becomes:**
+**The receive check.** Design 70 §3.2's check of the outer MACs does not change: `src` is the
+session's peer and `dst` is this node. For a frame of the second form, also:
 
-- `src` is the session's peer, or a machine this peer may claim (§3.2). An unheld machine is claimed
-  by this frame.
-- `dst` is this node, or a machine in its local table.
-- Anything else is dropped and counted.
+- the sealed `src` is the peer, or a machine this peer may claim (§3.2). An unheld machine is claimed
+  by this frame;
+- the sealed `dst` is this node, or a machine in its local table;
+- anything else is dropped and counted.
+
+No claim and no delivery to a machine ever rests on a byte outside the seal. A plain frame (`check`,
+§3.5) claims nothing.
 
 ### 3.2 Who may claim a MAC
 
@@ -98,8 +119,17 @@ from, or whose claim has ended. It then reads what that receiver sends the machi
 §3.6's first-claim risk, limited to flagged nodes. There is no computed address to fall back to: a
 machine behind a port has no identity key. One that needs more than this should run a node.
 
-**Addresses.** §3.6 allows 8 for each member. For a bridge it is 8 for each MAC, the node's own and
-each claimed one. An address claim names the member and the machine.
+**Addresses.** An address claim names the member and the machine. Members' own addresses keep
+design 70 §3.6's table: 8 for each member, 1,024 in all. **Machines' addresses have a table of their
+own:**
+
+- at most 8 for each machine, and **128 for each bridge node** over all its machines;
+- 4,096 in all, which is 128 for each of the 32 bridge nodes that fill the claim table. Under 140 kB
+  full (estimated).
+
+So no single member can fill either table, and machines never take a member's 8. An address is
+recorded for a machine only from a sealed frame, so a hint records none. It is freed with the
+machine's claim.
 
 ### 3.3 When a claim ends
 
@@ -133,20 +163,24 @@ the refusals, over the management API. No key is returned.
 
 ### 3.5 Strict and check
 
-- With a claim or a hint, the packet is addressed to the node in both modes.
+- With a claim or a hint, the packet is addressed to the node in both modes. The outer `dst` is the
+  node's MAC, so the router picks the route as for any node.
 - **`strict`:** with neither, unicast to an unknown MAC is handled as design 70 has it: dropped. It
   heals itself. Linux falls back to a broadcast ARP, and the reply is a claim.
 - **`check`:** a bridge node that does not answer the key swap gets plain frames, **still addressed
-  to it**. Only a hint can name it.
+  to it**: `dst = M` in a BATMAN unicast to A. Only a hint can name it. A relay can rewrite a plain
+  frame's MACs, as it can read all of it. That is what `check` allows.
 - **Encryption off:** out of scope. The same addressing would work from hints, but a hint would then
   be the only guard.
 
 ### 3.6 MTU
 
-The TAP's MTU is 1466 (design 70: 34 less). **A machine behind the port still believes 1500.** A
+A frame for a machine carries 14 more bytes than design 70's, so the TAP's MTU is **1452** (48 less
+than 1500) on every node that encrypts: any of them may talk to a machine. With wf-h7sq it is 1464.
+**A machine behind the port still believes 1500.** A
 bridge drops a frame too long for the port it leaves by, silently, with no ICMP. The operator must
 lower the machine's MTU (DHCP option 26) or have the bridge node clamp TCP's MSS. wf-r5on should
-clamp, which covers TCP only. UDP above 1466 still needs the lower MTU.
+clamp, which covers TCP only. UDP above the TAP's MTU still needs the lower MTU.
 
 ## 4. What it costs
 
@@ -154,12 +188,13 @@ Computed as design 70 §6 does: raw LoRa, SF7, 125 kHz, CR 4/5.
 
 | | bytes added | airtime |
 |---|---|---|
-| unicast to or from a machine | 34, the same as a node's own. The machine's MACs are the ones already carried | as design 70 §4 |
+| unicast to or from a machine | 48: a node's 34, and 14 for the sealed marker and MACs. 36 with wf-h7sq | 0.02 s more than a node's own on each hop |
 | announcing a machine | 0 | 0 |
 | first contact | design 70's key swap and handshake, once for each pair of **nodes**, however many machines | 0.24 s for each swap message on each hop |
 | idle | 0 | 0 |
 
-wf-h7sq, which stops repeating the MACs, must keep them when they are not the two nodes'.
+wf-h7sq stops repeating the outer MACs, which are always the two nodes' own, so it needs no exception
+for machines. The sealed ones stay: nothing else says which machine they are.
 
 A bridged LAN's broadcasts all cross the mesh. That is true today and this does not change it.
 
@@ -168,6 +203,7 @@ A bridged LAN's broadcasts all cross the mesh. That is true today and this does 
 | | with this |
 |---|---|
 | a relay reads a bridged machine's unicast | no |
+| a relay rewrites the MACs of a sealed frame | dropped by design 70's check. The machines' are sealed, so it cannot reach them or make a claim |
 | a relay forges a hint | the sender seals for a bridge node that drops it, or for a dishonest one (below) |
 | a member without the flag claims a machine | refused |
 | a bridge node claims a node's MAC, or a machine behind the receiver | refused |
@@ -183,10 +219,14 @@ no replay protection of its own. WireGuard's covers it.
 
 - a unicast to a bridged machine arrives, through a relay that cannot read it, both ways;
 - two machines behind two bridge nodes;
-- the BATMAN destination is the node; the inner MACs are the machines';
+- the BATMAN destination and the outer MACs are the nodes'; the sealed MACs are the machines';
+- a relay rewrites the outer MACs of a sealed frame: nothing is delivered and no claim is made;
+- a host frame of type `0x88B6` is dropped, sealed or plain;
 - each refusal of §3.2, one test each; a hint never displaces a claim;
 - each ending of §3.3; traffic to a machine does not keep its claim;
 - each table limit; a full claim table evicts nothing;
+- one bridge node at its claim and address limits cannot fill the address table: another member and
+  another bridge node still record theirs;
 - `check`: a plain frame to a bridge node that does not answer still arrives;
 - a member's certificate without the flag verifies on a build that does not know the flag;
 - NixOS test: a namespace behind a bridge pings a namespace across the mesh.
@@ -209,7 +249,7 @@ no replay protection of its own. WireGuard's covers it.
 
 ## 8. Decisions
 
-1. **Packets for a machine are addressed to its bridge node.**
+1. **Packets for a machine are addressed to its bridge node,** with the machine's MACs sealed inside.
 2. **No announcement message.** Sealed frames claim, broadcasts hint.
 3. **Only a certificate with the bridge flag may claim.** For Ben: the alternative is any member, with
    no change to the authority, and then every member can make §5's first claim.
