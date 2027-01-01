@@ -17,9 +17,13 @@ use crate::AuthError;
 /// both come from the same seed.
 const X25519_DERIVE_LABEL: &[u8] = b"wayfinder-x25519-v1";
 
+/// Label folded into the seed when deriving WireGuard's X25519 secret (design 70
+/// §6), so WireGuard never shares a key with the certificate or design 27.
+const WG_X25519_DERIVE_LABEL: &[u8] = b"wayfinder-wg-x25519-v1";
+
 /// Domain prefix of a key binding (design 75 §4.1). No other message a node key
 /// signs starts with it, so no other signature can be read as a binding.
-const KEY_BINDING_LABEL: &[u8] = b"wayfinder-key-binding-v1";
+pub const KEY_BINDING_LABEL: &[u8] = b"wayfinder-key-binding-v1";
 
 /// Length of the message a key binding signs: the label, then both keys.
 const KEY_BINDING_MSG_LEN: usize = KEY_BINDING_LABEL.len() + 64;
@@ -136,6 +140,23 @@ impl Keypair {
     /// derives exactly one X25519 key, so the statement never changes.
     pub fn key_binding_sig(&self) -> [u8; 64] {
         self.sign(&key_binding_msg(&self.ed_pubkey(), &self.x_pubkey()))
+    }
+
+    /// WireGuard's static X25519 private key (design 70 §6):
+    /// `BLAKE2s("wayfinder-wg-x25519-v1" ‖ seed)`, independent of the
+    /// certificate's X25519 key and of the Ed25519 key. Derived on each call,
+    /// so a board that never runs WireGuard holds no copy. Secret: never log it.
+    pub fn wg_secret(&self) -> [u8; 32] {
+        let mut h = Blake2s256::new();
+        h.update(WG_X25519_DERIVE_LABEL);
+        h.update(self.signing.to_bytes());
+        h.finalize().into()
+    }
+
+    /// The public half of [`Keypair::wg_secret`], which
+    /// [`Keypair::signed_wg_key`] signs.
+    pub fn wg_pubkey(&self) -> [u8; 32] {
+        PublicKey::from(&StaticSecret::from(self.wg_secret())).to_bytes()
     }
 
     /// Derive the symmetric pairwise key shared with the neighbor whose X25519

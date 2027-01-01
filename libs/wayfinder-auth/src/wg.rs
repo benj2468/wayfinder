@@ -1,4 +1,178 @@
 //! WireGuard's own key, signed by the node (design 70 §6).
+//!
+//! WireGuard does not reuse the certificate's X25519 key: each node derives a
+//! second one from its seed ([`Keypair::wg_secret`]) and vouches for it with its
+//! Ed25519 identity. A receiver checks that signature against the certificate it
+//! already verified for the sender, so a key is bound to one node, one MAC and
+//! one mesh, and revoking the certificate revokes the key.
+//!
+//! [`WgKeyMsg`] is the two-message swap (`KeyReq`/`KeyAns`) that carries a
+//! signed key end to end between two nodes. Parsing it verifies nothing; call
+//! [`SignedWgKey::verify`] before using the key.
+
+use crate::AuthError;
+use crate::Keypair;
+use crate::VerifiedCert;
+use crate::validate_x25519_pubkey;
+use crate::verify_signature;
+
+/// Domain prefix of the message a WireGuard key's signature covers. No other
+/// message the identity key signs starts with it (design 70 §6, tested in
+/// `wayfinder::auth`).
+pub const WG_KEY_SIG_DOMAIN: &[u8; 16] = b"wf-wg-key-sig-v1";
+
+/// `prefix ‖ mesh_id ‖ mac ‖ ed_pubkey ‖ wg_pubkey`.
+const SIGNED_MSG_LEN: usize = WG_KEY_SIG_DOMAIN.len() + 4 + 6 + 32 + 32;
+
+/// The signed message, fixed-length with no variable field, so it has one reading.
+fn signed_msg(
+    mesh_id: u32,
+    mac: &[u8; 6],
+    ed_pubkey: &[u8; 32],
+    wg_pubkey: &[u8; 32],
+) -> [u8; SIGNED_MSG_LEN] {
+    let mut msg = [0u8; SIGNED_MSG_LEN];
+    msg[..16].copy_from_slice(WG_KEY_SIG_DOMAIN);
+    msg[16..20].copy_from_slice(&mesh_id.to_be_bytes());
+    msg[20..26].copy_from_slice(mac);
+    msg[26..58].copy_from_slice(ed_pubkey);
+    msg[58..].copy_from_slice(wg_pubkey);
+    msg
+}
+
+/// A node's WireGuard public key with its identity key's signature over it.
+/// Not trusted until [`SignedWgKey::verify`] accepts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignedWgKey {
+    /// The claimed WireGuard X25519 public key.
+    pub wg_pubkey: [u8; 32],
+    /// Ed25519 signature over `WG_KEY_SIG_DOMAIN ‖ mesh_id (BE) ‖ mac ‖ ed_pubkey ‖ wg_pubkey`.
+    pub signature: [u8; 64],
+}
+
+impl SignedWgKey {
+    /// Encoded length: the key, then the signature.
+    pub const LEN: usize = 96;
+
+    /// `wg_pubkey ‖ signature`.
+    pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let mut out = [0u8; Self::LEN];
+        out[..32].copy_from_slice(&self.wg_pubkey);
+        out[32..].copy_from_slice(&self.signature);
+        out
+    }
+
+    /// Split `wg_pubkey ‖ signature`. Every 96 bytes parse; none is trusted.
+    pub fn from_bytes(bytes: &[u8; Self::LEN]) -> Self {
+        let mut wg_pubkey = [0u8; 32];
+        let mut signature = [0u8; 64];
+        wg_pubkey.copy_from_slice(&bytes[..32]);
+        signature.copy_from_slice(&bytes[32..]);
+        Self {
+            wg_pubkey,
+            signature,
+        }
+    }
+
+    /// Check the key against `peer`, the certificate already verified for the
+    /// frame's sender, in our mesh `mesh_id`. Returns the WireGuard public key.
+    ///
+    /// [`AuthError::BadSignature`] if the signature is not `peer`'s identity key
+    /// over this key, `peer`'s MAC and `mesh_id`; [`AuthError::NonContributoryKey`]
+    /// for a low-order key even when its holder signed it, since every handshake
+    /// with it would share a public secret.
+    pub fn verify(&self, mesh_id: u32, peer: &VerifiedCert) -> Result<[u8; 32], AuthError> {
+        let msg = signed_msg(mesh_id, &peer.mac.0, &peer.ed_pubkey, &self.wg_pubkey);
+        if !verify_signature(&peer.ed_pubkey, &msg, &self.signature) {
+            return Err(AuthError::BadSignature);
+        }
+        validate_x25519_pubkey(&self.wg_pubkey)?;
+        Ok(self.wg_pubkey)
+    }
+
+    /// Sign an arbitrary key as `kp`, to build keys no honest node would send.
+    #[cfg(test)]
+    pub(crate) fn sign_for_test(kp: &Keypair, mesh_id: u32, wg_pubkey: [u8; 32]) -> Self {
+        let msg = signed_msg(mesh_id, &kp.derived_mac().0, &kp.ed_pubkey(), &wg_pubkey);
+        Self {
+            wg_pubkey,
+            signature: kp.sign(&msg),
+        }
+    }
+}
+
+impl Keypair {
+    /// This node's [`Keypair::wg_pubkey`], signed for mesh `mesh_id` under its
+    /// derived MAC, which is the MAC its certificate binds.
+    pub fn signed_wg_key(&self, mesh_id: u32) -> SignedWgKey {
+        let wg_pubkey = self.wg_pubkey();
+        let msg = signed_msg(
+            mesh_id,
+            &self.derived_mac().0,
+            &self.ed_pubkey(),
+            &wg_pubkey,
+        );
+        SignedWgKey {
+            wg_pubkey,
+            signature: self.sign(&msg),
+        }
+    }
+}
+
+/// First byte of a `KeyReq`. WireGuard's own messages start with 1 to 4.
+const KEY_REQ: u8 = 0x10;
+/// First byte of a `KeyAns`.
+const KEY_ANS: u8 = 0x11;
+
+/// One message of the key swap (design 70 §6): `type 0 0 0 ‖ wg_pubkey ‖ signature`.
+/// Each carries its sender's own signed key, so one exchange gives both sides
+/// the other's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WgKeyMsg {
+    /// Asks for the receiver's key, carrying the sender's.
+    Req(SignedWgKey),
+    /// Answers a request, carrying the answerer's key.
+    Ans(SignedWgKey),
+}
+
+impl WgKeyMsg {
+    /// Encoded length: a 4-byte header and a [`SignedWgKey`].
+    pub const LEN: usize = 4 + SignedWgKey::LEN;
+
+    /// Parse a received message. [`AuthError::Malformed`] for any length but
+    /// [`WgKeyMsg::LEN`], an unknown type, or nonzero header padding. Verifies
+    /// nothing.
+    pub fn parse(bytes: &[u8]) -> Result<Self, AuthError> {
+        let Ok(bytes) = <&[u8; Self::LEN]>::try_from(bytes) else {
+            return Err(AuthError::Malformed);
+        };
+        let (header, rest) = bytes.split_at(4);
+        if header[1..] != [0, 0, 0] {
+            return Err(AuthError::Malformed);
+        }
+        let Ok(key) = <&[u8; SignedWgKey::LEN]>::try_from(rest) else {
+            return Err(AuthError::Malformed);
+        };
+        let key = SignedWgKey::from_bytes(key);
+        match header[0] {
+            KEY_REQ => Ok(Self::Req(key)),
+            KEY_ANS => Ok(Self::Ans(key)),
+            _ => Err(AuthError::Malformed),
+        }
+    }
+
+    /// Encode for the wire.
+    pub fn encode(&self) -> [u8; Self::LEN] {
+        let (kind, key) = match self {
+            Self::Req(key) => (KEY_REQ, key),
+            Self::Ans(key) => (KEY_ANS, key),
+        };
+        let mut out = [0u8; Self::LEN];
+        out[0] = kind;
+        out[4..].copy_from_slice(&key.to_bytes());
+        out
+    }
+}
 
 #[cfg(test)]
 mod tests {
