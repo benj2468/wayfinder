@@ -98,8 +98,13 @@ A claim obeys design 79 §3.1's rules, and these on top:
    originator, unlike design 79 §3.1's plain "moves". A sealed frame from another node with that
    source is refused and raises an alarm. The claim ends as design 79's entry does, after 300 s
    without a frame **from** the machine; frames sent to it do not count.
-4. **Never evicted:** with the table, or a bridge node's 32, full, a new claim is refused with an
-   alarm, instead of evicting. Filling the table takes 32 flagged nodes.
+4. **Never evicted by another claim:** with the table, or a bridge node's 32, full, a new claim is
+   refused with an alarm, instead of evicting. Filling the table takes 32 flagged nodes. **A local
+   machine does evict:** a `learn` of a machine on this node's own port into a full table evicts the
+   oldest claim, with an alarm, as design 79 §3.1 evicts the oldest remote entry. This node's own
+   port is a fact, where a claim is a remote node's statement, and design 79's cap of 32 for each
+   originator, this node included, means local machines push out at most 32 claims. A pushed-out
+   machine is flooded to, sealed hop by hop, until its claim can be made again.
 
 A claim also ends when its node is revoked, its certificate expires, its new certificate lacks the
 flag, or the MAC turns up as a node's.
@@ -128,8 +133,9 @@ its machine's claim.
 
 ### 3.4 Strict and check
 
-- **`strict`:** as above. A unicast with neither a session nor a claim is flooded (design 79 §3.4),
-  as design 27 seals every broadcast.
+- **`strict`:** as above. A unicast to a **machine** `dst`, one with no claim, is flooded (design
+  79 §3.4), as design 27 seals every broadcast. A unicast to a **node** `dst` with no session yet is
+  not flooded: it waits for the key swap or is dropped, as design 70 §3.2 says.
 - **`check`:** a bridge node that does not answer the key swap gets plain frames, addressed to it by
   its claim if one exists, otherwise flooded. A plain frame claims nothing. A relay can rewrite a
   plain frame's MACs, as it can read all of it. That is what `check` allows.
@@ -191,8 +197,10 @@ no replay protection of its own. WireGuard's covers it.
   router nothing; a sealed frame does;
 - a first unicast to an unclaimed machine floods, and the machine's answer claims it, after which
   nothing floods;
-- each refusal of §3.2, one test each; a claim is never evicted; a second node's frame from a claimed
-  machine raises the alarm;
+- each refusal of §3.2, one test each; a claim is never evicted by another claim; with 32 flagged
+  nodes at their cap, a new local machine evicts the oldest claim and raises the alarm, and 33 local
+  machines evict at most 32 claims; a second node's frame from a claimed machine raises the alarm;
+- with no session to a node `dst` yet, its unicast waits or is dropped and is never flooded;
 - each ending of §3.2; traffic to a machine does not keep its claim;
 - one bridge node at its claim and address limits cannot fill the address table;
 - a machine quiet past its local entry's age, with its claim still held, is reached; an inner `dst`
@@ -224,6 +232,7 @@ no replay protection of its own. WireGuard's covers it.
    do not hint.
 3. **Only a certificate with the bridge flag may claim.** For Ben: the alternative is any member, with
    no change to the authority, and then every member can make §5's first claim.
-4. **First claim holds; 300 s without a frame from the machine ends it; claims are never evicted.**
+4. **First claim holds; 300 s without a frame from the machine ends it; a claim is never evicted by
+   another claim, only by a local machine.**
 5. **The TAP's MTU is 1454 on every node that encrypts** (1466 with wf-h7sq), from wf-f9l1 on.
    wf-t4nl keeps design 70's form and 1466.
