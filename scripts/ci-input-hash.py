@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print a hash of everything a CI job for one Cargo package reads.
+"""Print a hash of everything a CI job for one Cargo package, or a workspace, reads.
 
 A job can then skip itself when a run with the same hash already passed
 (see `scripts/ci-cached.sh`). That replaces hand-written
@@ -8,7 +8,8 @@ dependency: this walks the real dependency graph instead.
 
 What goes in:
 
-- every tracked file of the package and of every crate it depends on through a
+- every tracked file of the package (with `--workspace`, of every member of
+  the workspace) and of every crate it depends on through a
   `path` dependency, transitively and in every dependency kind (dev and build
   dependencies affect tests and build scripts too), across workspaces;
 - each touched workspace's root `Cargo.toml`, `Cargo.lock`, and
@@ -57,7 +58,8 @@ def cargo_metadata(manifest):
 
 
 def crate_closure(manifest, package):
-    """The directories of `package` and every crate it reaches through `path`
+    """The directories of `package` (or, when it is `None`, of every member of
+    `manifest`'s workspace) and every crate it reaches through `path`
     dependencies, plus the root of every workspace involved."""
     packages = {}  # manifest dir -> package entry
     workspaces = set()
@@ -69,12 +71,15 @@ def crate_closure(manifest, package):
             packages.setdefault(Path(pkg["manifest_path"]).resolve().parent, pkg)
 
     load(manifest)
-    start = next((p for p in packages.values() if p["name"] == package), None)
-    if start is None:
-        sys.exit(f"ci-input-hash: no package {package!r} in {manifest}")
-
     seen = set()
-    todo = [Path(start["manifest_path"]).resolve().parent]
+    if package is None:
+        # `--no-deps` lists exactly the workspace's members.
+        todo = list(packages)
+    else:
+        start = next((p for p in packages.values() if p["name"] == package), None)
+        if start is None:
+            sys.exit(f"ci-input-hash: no package {package!r} in {manifest}")
+        todo = [Path(start["manifest_path"]).resolve().parent]
     while todo:
         crate_dir = todo.pop()
         if crate_dir in seen:
@@ -103,9 +108,15 @@ def ls_files(repo, pathspecs):
     return sorted(out.splitlines())
 
 
-def input_hash(repo, manifest, package, extra, also=()):
+def input_hash(repo, manifest, package, extra, also=(), crates=True):
+    """`package` `None` hashes the whole workspace. `crates=False` hashes no
+    crate closure at all, only `extra` and the global inputs, so it needs no
+    `cargo` (`build-static` runs on a bare runner)."""
     repo = Path(repo).resolve()
-    crates, workspaces = crate_closure(Path(manifest).resolve(), package)
+    kind = f"package {package}" if package else "workspace" if crates else "paths"
+    crates, workspaces = (
+        crate_closure(Path(manifest).resolve(), package) if crates else ([], [])
+    )
     for name in also:
         more, more_ws = crate_closure(repo / "Cargo.toml", name)
         crates += more
@@ -122,7 +133,7 @@ def input_hash(repo, manifest, package, extra, also=()):
     pathspecs += list(extra)
 
     digest = hashlib.sha256()
-    digest.update(f"package {package}\n".encode())
+    digest.update(f"{kind}\n".encode())
     for name in also:
         digest.update(f"also {name}\n".encode())
     for line in ls_files(repo, sorted(set(pathspecs))):
@@ -132,7 +143,14 @@ def input_hash(repo, manifest, package, extra, also=()):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--package", required=True, help="Cargo package name")
+    # Neither: hash only the `--extra` paths and the global inputs.
+    target = ap.add_mutually_exclusive_group()
+    target.add_argument("--package", help="Cargo package name")
+    target.add_argument(
+        "--workspace",
+        action="store_true",
+        help="every member of the workspace at --manifest-path",
+    )
     ap.add_argument(
         "--manifest-path",
         default="Cargo.toml",
@@ -159,7 +177,12 @@ def main():
     ).stdout.strip()
     print(
         input_hash(
-            repo, args.manifest_path, args.package, args.extra, args.also_package
+            repo,
+            args.manifest_path,
+            args.package,
+            args.extra,
+            args.also_package,
+            crates=bool(args.package or args.workspace),
         )
     )
 

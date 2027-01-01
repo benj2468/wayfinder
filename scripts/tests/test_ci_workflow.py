@@ -23,11 +23,16 @@ def hashed_paths(step):
     """The pathspecs `ci-cached.sh <step>` hashes: its `--extra` ones, and the
     directory of every crate its package reaches."""
     args = shlex.split(re.search(rf"ci-cached\.sh {step} (.*?) -- ", WORKFLOW)[1])
+    workspace = "--workspace" in args
+    args = [arg for arg in args if arg != "--workspace"]
     options = list(zip(args[::2], args[1::2], strict=True))
     named = dict(options)
-    crates, _ = ci_input_hash.crate_closure(
-        ROOT / named.get("--manifest-path", "Cargo.toml"), named["--package"]
-    )
+    crates = []
+    if workspace or "--package" in named:
+        crates, _ = ci_input_hash.crate_closure(
+            ROOT / named.get("--manifest-path", "Cargo.toml"),
+            None if workspace else named["--package"],
+        )
     for name, value in options:
         if name == "--also-package":
             crates += ci_input_hash.crate_closure(ROOT / "Cargo.toml", value)[0]
@@ -53,6 +58,21 @@ def hashed_paths(step):
         ("python", "bins/wayfinder-ctl/src/main.rs"),
         ("python", "libs/wayfinder-client/src/lib.rs"),
         ("web", "assets/logo"),
+        # The three workspace jobs (wf-pbnl): every member, and what they read
+        # from outside one.
+        ("clippy", "bins/wayfinder-tap/src/main.rs"),
+        ("clippy", "libs/wayfinder-sandbox/src/lib.rs"),
+        ("clippy", "assets/logo"),
+        ("rust", "bins/wayfinder-tap/src/main.rs"),
+        ("rust", "assets/logo"),
+        ("rust", ".config/nextest.toml"),
+        # `libs/wayfinder-sandbox/tests/presets.rs`.
+        ("rust", "www/sim/sandbox/presets"),
+        ("rust", "scripts/ci-test-rust.sh"),
+        ("static", "bins/wayfinder-tap/src/main.rs"),
+        ("static", "flake.lock"),
+        ("static", "nix/default.nix"),
+        ("static", "scripts/ci-build-static.sh"),
     ],
 )
 def test_a_skippable_step_hashes_what_its_tests_read(step, read):
@@ -61,6 +81,87 @@ def test_a_skippable_step_hashes_what_its_tests_read(step, read):
         read == spec or read.startswith(f"{spec}/") or fnmatch.fnmatch(read, spec)
         for spec in hashed_paths(step)
     )
+
+
+def reads_out_of_crate():
+    """Every file the root workspace's crates compile in or open from outside
+    their own directory: each `include_str!`/`include_bytes!` literal (relative
+    to its source file) and each `"../../…"` literal (relative to the crate,
+    as `CARGO_MANIFEST_DIR` joins it). A literal naming no file is test data."""
+    crates, _ = ci_input_hash.crate_closure(ROOT / "Cargo.toml", None)
+    include = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"')
+    relative = re.compile(r'"(\.\./\.\.[^"]*)"')
+    reads = set()
+    for crate in crates:
+        for source in crate.rglob("*.rs"):
+            if "target" in source.relative_to(crate).parts:
+                continue
+            text = source.read_text()
+            found = [source.parent / p for p in include.findall(text)]
+            found += [crate / p for p in relative.findall(text)]
+            for path in found:
+                path = path.resolve()
+                # The repo root itself: `wayfinder-hil`'s `#[ignore]`d runs.
+                if path == ROOT or not path.exists() or path.is_relative_to(crate):
+                    continue
+                reads.add(str(path.relative_to(ROOT)))
+    return sorted(reads)
+
+
+@pytest.mark.parametrize("step", ["clippy", "rust"])
+def test_a_workspace_step_hashes_every_file_its_crates_read_from_outside(step):
+    """A hand list of these is how wf-rddt happened: a board's `memory.x` read
+    by a root-workspace test, skipped as unchanged."""
+    reads = reads_out_of_crate()
+    assert "bins/wayfinder-nrf52840/memory.x" in reads, "moved: update this test"
+    hashed = hashed_paths(step)
+    missed = [
+        read
+        for read in reads
+        if not any(read == spec or read.startswith(f"{spec}/") for spec in hashed)
+    ]
+    assert not missed
+
+
+def test_the_static_step_hashes_every_root_nix_builds_crates_from():
+    """`crateRoots` in nix/default.nix is what the static binaries are built
+    from; one it gains that the step does not hash would skip a real change."""
+    roots = re.search(
+        r"crateRoots = \[(.*?)\];", (ROOT / "nix/default.nix").read_text(), re.DOTALL
+    )
+    roots = re.findall(r'"([^"]+)"', roots[1])
+    assert "libs" in roots, "moved: update this test"
+    hashed = hashed_paths("static")
+    for root in roots:
+        assert root in hashed, root
+
+
+def test_test_rust_runs_on_main_whatever_its_marker_says():
+    """`main` makes the coverage report on every run (wf-pbnl)."""
+    body = WORKFLOW.split("\n  test-rust:\n", 1)[1].split("\n  test-alloc-gate:\n")[0]
+    assert "CI_CACHED_ALWAYS: ${{ github.ref == 'refs/heads/main' }}" in body
+    assert "ci-cached.sh rust " in body
+
+
+def pass_cache_prefixes():
+    """Each job's pass-marker `restore-keys`, with its `${{ github.job }}`
+    filled in."""
+    jobs = re.split(r"\n  ([\w-]+):\n", WORKFLOW.split("\njobs:\n", 1)[1])[1:]
+    return [
+        prefix.replace("${{ github.job }}", name)
+        for name, body in zip(jobs[::2], jobs[1::2], strict=True)
+        for prefix in re.findall(r"restore-keys: (ci-passed-.*)$", body, re.MULTILINE)
+    ]
+
+
+def test_no_job_restores_another_jobs_pass_markers():
+    """`restore-keys` is a prefix: `ci-passed-build-` would match
+    `build-embedded`'s cache too, and `build` would seldom get its own back."""
+    prefixes = pass_cache_prefixes()
+    assert "ci-passed-test-rust-" in prefixes, "the parser found the keys"
+    for prefix in prefixes:
+        for other in prefixes:
+            assert other == prefix or not other.startswith(prefix), (prefix, other)
 
 
 def test_the_python_step_builds_wayfinderctl_before_pytest():
