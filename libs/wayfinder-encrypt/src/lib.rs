@@ -276,6 +276,14 @@ fn wg_message(dst: Mac, own: Mac, packet: WgKind, indices: &mut VecDeque<u32>) -
     ToMesh::frame(sealed(dst, own, &bytes))
 }
 
+/// A keepalive: WireGuard's 16-byte data header and 16-byte tag, no payload.
+const KEEPALIVE_LEN: usize = 32;
+
+/// The longest data message Ethernet can have padded: the 46-byte minimum
+/// payload less the 9-byte unicast header, the shortest a router puts in front
+/// of it, and the sealed EtherType before the message.
+const PADDED_MAX: usize = 46 - 9 - size_of::<u16>();
+
 /// The index at offset 4 of a WireGuard message: `sender_idx` of a handshake,
 /// `receiver_idx` of a data message.
 fn receiver_index(message: &[u8]) -> Option<u32> {
@@ -528,11 +536,21 @@ impl Encryptor {
                 .collect(),
             _ => Vec::new(),
         };
-        for src in senders {
-            match self.open(now, src, message, out) {
-                Ok(Some(inner)) => return self.deliver(now, src, inner, out),
-                Ok(None) => return,
-                Err(()) => {}
+        // Ethernet pads a short frame and nothing says by how much, so a
+        // message short enough to have been padded is also tried shorter. A
+        // failed open changes no session, and this is at most four tries.
+        let shortest = if message.len() <= PADDED_MAX {
+            KEEPALIVE_LEN
+        } else {
+            message.len()
+        };
+        for len in (shortest..=message.len()).rev() {
+            for src in &senders {
+                match self.open(now, *src, &message[..len], out) {
+                    Ok(Some(inner)) => return self.deliver(now, *src, inner, out),
+                    Ok(None) => return,
+                    Err(()) => {}
+                }
             }
         }
         self.stats.unopened += 1;

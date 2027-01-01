@@ -96,6 +96,14 @@ The second line is what BATMAN's unicast carries as its payload, the same over e
   names no source. An opened frame is rebuilt from those two. Handshakes, cookie replies and the key
   swap keep their Ethernet header, since no session yet says who sent them and the handshake limit
   needs to know; there, a frame for another MAC than this node's is dropped and counted.
+- **Where a data message ends.** Nothing in it says its length, and Ethernet pads a payload under 46
+  bytes, which `RawL2` passes on. Behind the 9-byte unicast header, a message of up to 35 bytes may
+  have been padded: a keepalive (32) or the shortest data message (34). The receiver tries such a
+  message at each length down to 32, at most four AEAD checks, none of which changes the session
+  when it fails. A longer message is never padded, so it is tried once.
+- **One MAC can never be sent a handshake.** A handshake to `88:B6:04:00:00:00` would start with the
+  data prefix and be read as data. That is a globally administered address, not one of the mesh's
+  `02:…` ones, so a certificate authority should not issue it.
 - **Only members' own addresses.** Nothing on `main` knows which machine sits behind which node: a
   destination with no route is taken to be one hop away (`libs/wayfinder/src/lib.rs:3710`). So a
   machine bridged behind a node's TAP, such as one on the Orin's Ethernet port after wf-r5on, has no
