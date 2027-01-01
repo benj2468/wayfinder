@@ -26,3 +26,4 @@ To do, for each: measure the figure over several seeds, each with its own OGM sc
 ## Progress
 
 - captured_device.py: done on agent/ml/captured-device-seeds. The HQ-only sweep now carries the joiners, and the outsider-packet and new-member headlines and the summary come from it (0 of 84,000 outsider packets and a 0.40 s join, 0.30 to 0.50 s, over seeds 0-9 on four draws). failover.py, battery_life.py and jammer_map.py remain.
+- jammer_map.py: done on agent/ml/jammer-map-seeds. Both maps run on 5 seeds; the page draws the median seed's maps and quotes each headline's range. The strong jammer halves traffic from 47-49 of 154 positions (seeds 0-9) and 46-48 (10-15); the weak jammer's one position and the 875 m reach did not move. failover.py and battery_life.py remain.
