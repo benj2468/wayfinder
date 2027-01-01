@@ -36,6 +36,14 @@ pub fn computed_ipv4(range: Ipv4Addr, ed_pubkey: &[u8; 32]) -> Ipv4Addr {
     ((u32::from(range) & RANGE_MASK) | computed_ipv4_host(ed_pubkey)).into()
 }
 
+/// As [`computed_ipv4`], or `None` where that is the range's network or
+/// broadcast address, which no node can hold.
+pub(crate) fn member_ipv4(range: Ipv4Addr, ed_pubkey: &[u8; 32]) -> Option<Ipv4Addr> {
+    let a = computed_ipv4(range, ed_pubkey);
+    let host = u32::from(a) & !RANGE_MASK;
+    (host != 0 && host != !RANGE_MASK).then_some(a)
+}
+
 /// The first address of the computed range that `a` would be in.
 pub fn computed_range_start(a: Ipv4Addr) -> Ipv4Addr {
     (u32::from(a) & RANGE_MASK).into()

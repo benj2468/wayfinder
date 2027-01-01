@@ -1562,6 +1562,11 @@ fn check_encryption(
         if wayfinder_encrypt::computed_range_start(range) != range {
             bail!("encryption.ipv4_range {range} is not the first address of a /10");
         }
+        // This network, loopback, multicast and reserved: the kernel treats
+        // them specially, and 0.0.0.0 is the sender of ARP probes and DHCP.
+        if matches!(range.octets()[0], 0 | 127 | 224..) {
+            bail!("encryption.ipv4_range {range} is not unicast address space");
+        }
         if let Some(LocalDistributionMechanism::Tap(tap)) = egress
             && let Some(ip) = tap.ip_address
             && wayfinder_encrypt::computed_range_start(ip) == range

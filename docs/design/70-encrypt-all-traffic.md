@@ -218,7 +218,9 @@ the trial a member that claimed the address first received and read the traffic.
    (wf-v4qa): 22 bits of the hash, with the authority refusing to enrol a node whose address is taken.
    It is off until `encryption.ipv4_range` names a /10, the same on every node, because any default
    could already be in use (Tailscale's `100.64.0.0/10`, a LAN's `10/8`). In that range only a
-   member's own computed address is accepted from it.
+   member's own computed address is accepted from it. A person's session has none, since its holder
+   picks the key. Where two devices still compute one address, signed some other way than by the
+   authority, the first seen keeps it, and neither does if both appear at once.
 
 So **existing addresses are safe from relays that listen, and computed ones also from members that lie.**
 An operator who wants the second uses the computed address, as Tailscale's users use `100.x` ones.

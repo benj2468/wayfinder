@@ -654,8 +654,9 @@ impl CertAuthority {
     /// Whether another node's key already computes the IPv4 address `ed` would
     /// (design 70 §3.6). The range is each node's setting, so only the bits
     /// from the key are compared. The range's first and last addresses count
-    /// as taken. Revoked and lapsed holders, and people's sessions, do not
-    /// hold an address.
+    /// as taken. Revoked and lapsed holders do not hold an address, nor do
+    /// people's sessions: nodes give a session certificate none, so a ground
+    /// key signed in with takes nothing.
     fn ipv4_bits_taken(&self, mac: Mac, ed: &[u8; 32]) -> bool {
         let host = computed_ipv4_host(ed);
         let now = self.now_unix();
