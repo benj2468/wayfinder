@@ -286,8 +286,9 @@ jobs:
   # signal: cargo's fingerprinting invalidates the target dir between a plain
   # build and a clippy build of the same crate.
   #
-  # Skipped when every member and what they `include_str!` from outside one
-  # (`assets`) already passed (`ci-cached.sh`). The cache key says
+  # Skipped when every member and what they read from outside one (`assets`,
+  # the boards' `bins`, `.config`, the sandbox presets) already passed
+  # (`ci-cached.sh`; `test_ci_workflow.py` finds those reads). The cache key says
   # `workspace` because `restore-keys` matches by prefix, and a bare
   # `ci-passed-build-` would match `build-embedded`'s too.
   build:
@@ -314,7 +315,7 @@ jobs:
           key: ci-passed-${{ github.job }}-workspace-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-passed-${{ github.job }}-workspace-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
-      - run: scripts/ci-cached.sh clippy --workspace --extra assets -- cargo clippy --workspace --all-targets -- -D warnings
+      - run: scripts/ci-cached.sh clippy --workspace --extra assets --extra bins --extra .config --extra www/sim/sandbox/presets -- cargo clippy --workspace --all-targets -- -D warnings
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ci-passed
@@ -755,7 +756,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: >-
-          scripts/ci-cached.sh rust --workspace --extra assets --extra .config --extra www/sim/sandbox/presets --extra scripts/ci-test-rust.sh -- scripts/ci-test-rust.sh
+          scripts/ci-cached.sh rust --workspace --extra assets --extra bins --extra .config --extra www/sim/sandbox/presets --extra scripts/ci-test-rust.sh -- scripts/ci-test-rust.sh
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ci-passed
