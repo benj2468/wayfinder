@@ -2238,6 +2238,68 @@ mod tests {
         );
     }
 
+    /// **An older client's `SetConfig` asking for lazy certificates changes
+    /// nothing** (wf-xz06): lazy distribution is gone, so field 2 of
+    /// `RuntimeConfig` is an unknown field and the node keeps putting its full
+    /// certificate on every OGM. Built from raw wire bytes because no type in
+    /// this build can name the field any more.
+    #[test]
+    fn a_set_config_naming_lazy_certificates_leaves_every_ogm_carrying_the_certificate() {
+        use crate::CertAuthority;
+        use prost::Message as _;
+        use wayfinder::auth::OgmAuth;
+        use wayfinder::batman::wire::TvlvType;
+        use wayfinder::batman::wire::find_tvlv;
+        use wayfinder::wayfinder_auth::Keypair;
+        use wayfinder::wayfinder_auth::MembershipCert;
+        use wayfinder::wayfinder_auth::TrustAnchor;
+        use wayfinder_protos::wayfinder::v1alpha::RuntimeConfig;
+        use wayfinder_protos::wayfinder::v1alpha::SetConfigRequest;
+        use wayfinder_protos::wayfinder::v1alpha::WayfinderRequest;
+        use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as RequestKind;
+
+        let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, true);
+        ca.set_now_unix(100);
+        let anchor = TrustAnchor::from_bytes(&ca.trust_anchor_bytes()).unwrap();
+        let me = mac(1);
+        let kp = Keypair::from_seed(&[2; 32]);
+        let cert =
+            MembershipCert::from_bytes(&ca_issue(&mut ca, &me.0, &kp.ed_pubkey(), &kp.x_pubkey()))
+                .unwrap();
+        let mut router = CentralRouter::new(me);
+        router.set_auth(OgmAuth::new(kp, cert, anchor));
+        router
+            .auth_mut()
+            .unwrap()
+            .set_time(core::time::Duration::from_secs(100), Clocked::At(100));
+
+        // `RuntimeConfig { lazy_cert_distribution (field 2): true }`.
+        let config = RuntimeConfig::decode(&[0x10, 0x01][..]).unwrap();
+        let request = WayfinderRequest {
+            request: Some(RequestKind::SetConfig(SetConfigRequest {
+                config: Some(config),
+            })),
+            ..Default::default()
+        };
+        let _ = wayfinder_protos::service::handle_router_write(
+            &mut RouterAdapter::new(&mut router, Duration::ZERO),
+            request,
+        );
+
+        let hdr_len = core::mem::size_of::<BatmanOgmPacket>();
+        // Past the three announcements a lazy node would have sent in full.
+        for round in 0..8u64 {
+            let mut tx = [0u8; 1500];
+            let now = Duration::from_secs(round * 100);
+            let ogm = router.poll(now, 0, &mut tx).unwrap().payload;
+            assert!(
+                find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_some(),
+                "OGM {round} carries the certificate"
+            );
+            assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_none());
+        }
+    }
+
     /// `set_config` with a `link_features` update merges the present flags onto
     /// the interface's current features (leaving unnamed gates untouched),
     /// applies them live, and marks the runtime config active.

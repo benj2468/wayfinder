@@ -691,6 +691,24 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
+    /// A settings file written before lazy certificates were removed
+    /// (wf-xz06) still loads, with the rest of what it recorded: the retired
+    /// field is ignored, never a reason to refuse the node its identity.
+    #[test]
+    fn a_file_recording_lazy_certificates_still_loads() {
+        let path = unique_path("lazy-retired");
+        std::fs::write(
+            &path,
+            br#"{"version":1,"require_auth":true,"lazy_cert_distribution":true}"#,
+        )
+        .unwrap();
+
+        let store = SettingsFile::load(Some(path.clone())).unwrap();
+        assert_eq!(store.settings().require_auth, Some(true));
+
+        std::fs::remove_file(&path).ok();
+    }
+
     /// An update names only what it changes: persisting one setting must not
     /// wipe another an operator set earlier.
     #[test]
