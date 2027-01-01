@@ -37,9 +37,13 @@ that matters — how many of its packets HQ accepted.
 
 **The schedule.** Each seed draws its own OGM schedule, through the mesh root
 (`mesh`). Over seeds 0-9 on four draws (`--mac-offset` 0, 1000, 5000, 9000) the
-order pushed to HQ excludes the captured radio in 0.25 s (median of 40 runs,
-0.15 to 0.30 s), and HQ accepts no packet from an outsider, nor one the
-captured radio sent after its exclusion.
+order pushed to HQ excludes the captured radio in 0.60 s (median of 40 runs,
+0.10 to 0.70 s; 0.45 to 0.75 s with no joiners on the air), and HQ accepts no
+packet from an outsider (0 of 84,000), nor one the captured radio sent after
+its exclusion. The new member's first packet is accepted 0.40 s after power-on
+(0.30 to 0.50 s). Measured at 10801045 on a fresh `wayfinder_py`; at 685c528d
+the docstring quoted 0.25 s. #602-#623 have since changed how a revocation
+spreads; whether they account for the difference is not yet checked (wf-z2bu).
 
 Run: `uv run --group sim python sim/scenarios/captured_device.py [--export DIR]`
 """
@@ -67,6 +71,7 @@ from wayfinder_sim.showcase import (
     Series,
     SetupNode,
     Showcase,
+    spread,
     write_showcase,
 )
 from wayfinder_sim.topology import shared_lan
@@ -377,6 +382,18 @@ class NotifySweep:
     def excluded_s(self) -> list[float]:
         return self._every("excluded_s", "excluded the captured radio")
 
+    @property
+    def newcomer_joined_s(self) -> list[float]:
+        return self._every("newcomer_joined_s", "let the new member join")
+
+    def outsider_packets(self, attr: str) -> int:
+        """Outsiders' packets `sent` or `received` at HQ, over every run."""
+        return sum(
+            len(getattr(r.outsider_flows[n], attr))
+            for r in self.runs
+            for n in OUTSIDERS
+        )
+
     def _every(self, field: str, what: str) -> list[float]:
         """The field from every run — refusing, rather than quietly dropping,
         a run where it never happened: a median over the runs that worked,
@@ -394,13 +411,13 @@ def run_sweep(
     seeds: Sequence[int] = SWEEP_SEEDS, *, mac_offset: int = 0
 ) -> list[NotifySweep]:
     """Revocation pushed to HQ alone vs. to every member, across seeds, each on
-    an OGM schedule of its own (`mac_seed = seed + mac_offset`)."""
+    an OGM schedule of its own (`mac_seed = seed + mac_offset`). The HQ-only
+    runs carry the would-be joiners too, so every headline is a sweep's."""
     hq_only, everyone = (
         tuple(
-            run_capture(s, notify=n, joiners=False, mac_seed=s + mac_offset)
-            for s in seeds
+            run_capture(s, notify=n, joiners=j, mac_seed=s + mac_offset) for s in seeds
         )
-        for n in ((HQ,), None)
+        for n, j in (((HQ,), True), (None, False))
     )
     return [
         NotifySweep("pushed to HQ only", hq_only),
@@ -500,8 +517,10 @@ def showcase(run: CaptureRun, sweep: Sequence[NotifySweep]) -> Showcase:
         EXPIRED: "expired cert",
         NEWCOMER: "new member (control)",
     }
-    outsider_accepted = sum(len(run.outsider_flows[n].received) for n in OUTSIDERS)
-    outsider_sent = sum(len(run.outsider_flows[n].sent) for n in OUTSIDERS)
+    outsider_accepted = hq_only.outsider_packets("received")
+    outsider_sent = hq_only.outsider_packets("sent")
+    joined = hq_only.newcomer_joined_s
+    excluded = statistics.median(hq_only.excluded_s)
     markers = [Marker(REVOKE_AT_S, "revocation pushed to HQ")]
     return Showcase(
         slug="captured-device",
@@ -534,29 +553,30 @@ def showcase(run: CaptureRun, sweep: Sequence[NotifySweep]) -> Showcase:
         ),
         headlines=[
             Headline(
-                f"{statistics.median(hq_only.excluded_s):.1f} s",
+                f"{excluded:.1f} s",
                 "to shut a captured radio out of the whole mesh",
                 f"median over {len(hq_only.runs)} runs, revocation pushed to HQ alone; worst {max(hq_only.excluded_s):.1f} s",
             ),
             Headline(
                 f"{outsider_accepted}",
                 "outsider packets accepted",
-                f"of {outsider_sent} sent by three would-be intruders",
+                f"of {outsider_sent} sent by three would-be intruders, over {len(hq_only.runs)} runs",
             ),
             Headline(
-                _fmt(run.newcomer_joined_s),
+                f"{statistics.median(joined):.1f} s",
                 "for a legitimate new radio to join",
-                "from power-on, with no operator involvement",
+                f"median over {len(joined)} runs ({spread(joined, '.1f')} s), from power-on, with no operator involvement",
             ),
         ],
         summary=(
             f"Revoke a stolen radio at HQ alone and the mesh carries the order: "
-            f"{_fmt(run.excluded_s)} later no member admits it or routes to it. Outsiders got "
-            f"{outsider_accepted} packets in; a genuine new radio joined in {_fmt(run.newcomer_joined_s)}."
+            f"{excluded:.2f} s later no member admits it or routes to it. "
+            f"Outsiders got {outsider_accepted} packets in; a genuine new radio joined in "
+            f"{statistics.median(joined):.2f} s."
         ),
         method=(
             f"A captured radio holds a valid certificate and its key, so to any cryptographic check it is "
-            f"a member; only a revocation shuts it out. The field team's stream, which it was relaying, "
+            f"a member; only a revocation shuts it out. In the drawn run, the field team's stream, which it was relaying, "
             f"lost {_team_lost(run)} packet{'' if _team_lost(run) == 1 else 's'} in the "
             f"{TEAM_WINDOW_S:.0f} s after the push. The three outsiders are an open router, a node with "
             f"a flawless certificate from another mesh, and a lapsed member. "
@@ -567,7 +587,8 @@ def showcase(run: CaptureRun, sweep: Sequence[NotifySweep]) -> Showcase:
             "the order (checked, so the exclusion is the members' doing). Exclusion is the first "
             "instant at which no member admits the captured radio and none holds a route to it. "
             f"Radios: 24 dBm, 700 m range, one shared channel. Sweep: {len(hq_only.runs)} seeds per "
-            "delivery mode."
+            "delivery mode, each on its own OGM schedule; the headlines and this summary are medians or "
+            "totals over the HQ-only runs, and the charts draw one of them."
         ),
         charts=[
             Chart(
