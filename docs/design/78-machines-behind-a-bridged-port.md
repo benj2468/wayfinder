@@ -1,7 +1,7 @@
 # 78 — Reach machines bridged behind a node
 
 **Status:** Proposed. Merging accepts §8. It extends design 70 §3.2 and §3.6, and corrects one
-claim there (§1).
+claim there (§1), in design 70's text too.
 
 **Scope:** `wayfinder-tap` with a TAP bridged to a port; one certificate flag bit; the router hands
 the originator of a delivered broadcast to its host. **Not touched:** routing messages, relays,
@@ -84,14 +84,19 @@ A bridge node sends no list of machines. Two things it already sends say where a
   inner frame only. IPv6 neighbour discovery is flooded the same way, so it hints too.
 
 **Each bridge node also keeps a local table:** source MACs read from its own TAP, aged after 300 s,
-as a switch does. A MAC that only ever arrived from the mesh is not in it.
+as a switch does. A MAC that only ever arrived from the mesh is not in it. It is for rule 3 of §3.2
+and for the cap of §3.4. **Delivery does not consult it** (below).
 
 **The receive check.** Design 70 §3.2's check of the outer MACs does not change: `src` is the
 session's peer and `dst` is this node. For a frame of the second form, also:
 
 - the sealed `src` is the peer, or a machine this peer may claim (§3.2). An unheld machine is claimed
   by this frame;
-- the sealed `dst` is this node, or a machine in its local table;
+- the sealed `dst` is this node, or, if this node has the bridge flag (§3.2), any unicast MAC that
+  is not a node's (rule 2's test). A `dst` missing from the local table is delivered to the TAP all
+  the same, and the bridge floods it as a switch floods an unknown unicast. So a machine quiet for
+  longer than the local table's 300 s, but still within the sender's 600 s claim (§3.3), is reached,
+  ARP probes included;
 - anything else is dropped and counted.
 
 No claim and no delivery to a machine ever rests on a byte outside the seal. A plain frame (`check`,
@@ -103,7 +108,12 @@ A claim is A's word. Nothing can show which port a machine is on, so the rules l
 and what can be taken.
 
 1. **Only a bridge node.** A new certificate flag, `CERT_FLAG_BRIDGE` (`0x10`), set by the authority
-   at enrollment. Claims and hints from any other member are ignored. The flags are already signed,
+   at enrollment. Claims and hints from any other member are ignored. The operator names a bridge
+   node when approving it: `wayfinderctl provider requests approve --mac … --bridge` (a `bridge`
+   field on `ApproveCsrRequest`, beside `cert_ttl_secs`), or `--bridge` on the offline `cert issue`
+   and `cert approve`. The authority records it on the issued row, beside `admin` and `viewer`, and
+   re-issue and renewal read it back from that row, as they do the lifetime. So a renewal keeps the
+   flag, and only revoking and enrolling again without `--bridge` removes it (§3.3). The flags are already signed,
    unknown bits are already masked off by old verifiers, and it costs no bytes. Without it every
    laptop and board in the mesh could claim; with it only the few nodes the operator named can.
 2. **Never a node's MAC.** A MAC that is an originator, or that any held certificate names, cannot be
@@ -177,6 +187,14 @@ the refusals, over the management API. No key is returned.
 
 A frame for a machine carries 14 more bytes than design 70's, so the TAP's MTU is **1452** (48 less
 than 1500) on every node that encrypts: any of them may talk to a machine. With wf-h7sq it is 1464.
+This replaces design 70 §3.2's "drops by 34" for the whole mesh, bridge or none (decision 5).
+
+**It takes effect with wf-f9l1, not wf-t4nl.** wf-t4nl (#743) ships design 70's 1466. A node
+without wf-f9l1 never sends the second form, so its 1466 is never exceeded. Between the two, a
+machine reaches only nodes that have wf-f9l1: an older node addresses a machine's MAC directly, as
+in §1, and it never arrives, as today. A frame of the second form that reaches an older node by
+mistake is delivered to its host as ethertype `0x88B6`, which the host discards. It is the intended
+receiver, so nothing leaks.
 **A machine behind the port still believes 1500.** A
 bridge drops a frame too long for the port it leaves by, silently, with no ICMP. The operator must
 lower the machine's MTU (DHCP option 26) or have the bridge node clamp TCP's MSS. wf-r5on should
@@ -228,6 +246,10 @@ no replay protection of its own. WireGuard's covers it.
 - one bridge node at its claim and address limits cannot fill the address table: another member and
   another bridge node still record theirs;
 - `check`: a plain frame to a bridge node that does not answer still arrives;
+- a machine quiet for 301 s, out of the bridge node's local table but within the sender's claim, is
+  still reached; a sealed `dst` that is a node's MAC, or a group MAC, is dropped; a node without the
+  flag drops every sealed `dst` that is not its own;
+- the bridge flag survives a renewal;
 - a member's certificate without the flag verifies on a build that does not know the flag;
 - NixOS test: a namespace behind a bridge pings a namespace across the mesh.
 
@@ -254,3 +276,5 @@ no replay protection of its own. WireGuard's covers it.
 3. **Only a certificate with the bridge flag may claim.** For Ben: the alternative is any member, with
    no change to the authority, and then every member can make §5's first claim.
 4. **First claim holds; 10 minutes of silence ends it.**
+5. **The TAP's MTU is 1452 on every node that encrypts** (1464 with wf-h7sq), from wf-f9l1 on.
+   wf-t4nl keeps design 70's 1466.
