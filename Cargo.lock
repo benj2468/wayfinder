@@ -6000,8 +6000,10 @@ dependencies = [
  "gotatun-packet",
  "interfaces",
  "tracing",
+ "wayfinder",
  "wayfinder-alarm",
  "wayfinder-auth",
+ "wayfinder-test",
  "x25519-dalek 3.0.0",
 ]
 

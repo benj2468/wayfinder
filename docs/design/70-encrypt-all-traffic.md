@@ -60,7 +60,7 @@ frame for the member whose MAC is the destination, and that member opens it:
 
 ```
 from the host     dst(6) src(6) type(2) payload
-to the router     dst(6) src(6) 0x88B6  WireGuard data message( type(2) payload )
+to the router     0x88B6  WireGuard data message( type(2) payload )    to: dst
 ```
 
 The second line is what BATMAN's unicast carries as its payload, the same over every link. Each
@@ -82,8 +82,9 @@ The second line is what BATMAN's unicast carries as its payload, the same over e
   IEEE's local experimental range has only `0x88B5` and `0x88B6`, and BATMAN has the first. Any other
   number would be one somebody else may use. A host frame of type `0x88B6` that would leave plain
   (`check`, or a `RawL2Egress` node) is dropped instead, so it is never taken for a sealed one.
-- **No UDP, no outer IP, no port, no second interface.** A frame grows by 34 bytes: WireGuard's 32
-  and the type that moved inside. The interface's MTU drops by 34.
+- **No UDP, no outer IP, no port, no second interface.** A frame grows by 22 bytes: WireGuard's 32,
+  the type that moved inside and `0x88B6`, less the two MACs, which are not sent. The interface's MTU
+  drops by 22.
 - **Any protocol.** WireGuard's own checks accept only IP. The library we use, `gotatun-noise`, leaves
   those to its caller, so a whole frame fits (tried, §5).
 - **WireGuard has its own key, signed by the node** (§6). Each node derives it from its identity
@@ -91,10 +92,19 @@ The second line is what BATMAN's unicast carries as its payload, the same over e
   the first handshake (§6), and each checks the other's against the certificate it already holds. The certificate does
   not change. A member counts only once its own signed advert has verified. The mesh root key
   stays trusted, as today: whoever holds it can certify any MAC, and so take its traffic.
-- **The MACs are checked on receive.** WireGuard authenticates only what it encrypts, so `dst` and
-  `src` cross every relay unprotected, and design 27 does not cover them either (§3.1's rule). An
-  opened frame is delivered only if `src` is the session's peer and `dst` is this node. Anything
-  else is dropped and counted. This costs no bytes; wf-h7sq later stops sending the MACs at all.
+- **A data message carries no MACs** (wf-h7sq), so no relay can rewrite them. `dst` is in the mesh
+  header. `src` is the peer whose session gave out the message's receiver index: the mesh header
+  names no source. An opened frame is rebuilt from those two. Handshakes, cookie replies and the key
+  swap keep their Ethernet header, since no session yet says who sent them and the handshake limit
+  needs to know; there, a frame for another MAC than this node's is dropped and counted.
+- **Where a data message ends.** Nothing in it says its length, and Ethernet pads a payload under 46
+  bytes, which `RawL2` passes on. Behind the 9-byte unicast header, a message of up to 35 bytes may
+  have been padded: a keepalive (32) or the shortest data message (34). The receiver tries such a
+  message at each length down to 32, at most four AEAD checks, none of which changes the session
+  when it fails. A longer message is never padded, so it is tried once.
+- **One MAC can never be sent a handshake.** A handshake to `88:B6:04:00:00:00` would start with the
+  data prefix and be read as data. That is a globally administered address, not one of the mesh's
+  `02:…` ones, so a certificate authority should not issue it.
 - **Only members' own addresses.** Nothing on `main` knows which machine sits behind which node: a
   destination with no route is taken to be one hop away (`libs/wayfinder/src/lib.rs:3710`). So a
   machine bridged behind a node's TAP, such as one on the Orin's Ethernet port after wf-r5on, has no
@@ -118,7 +128,7 @@ the least code of ours:
 
 | | carries | code we would own | reviewed |
 |---|---|---|---|
-| **`gotatun-noise`** (Mullvad's fork of `boringtun`) | any frame | the 34 bytes above | [audited 2026](https://github.com/mullvad/gotatun/blob/main/audits/2026-02-17-Assured.md), two low findings, fixed. 8 releases since August |
+| **`gotatun-noise`** (Mullvad's fork of `boringtun`) | any frame | the 22 bytes above | [audited 2026](https://github.com/mullvad/gotatun/blob/main/audits/2026-02-17-Assured.md), two low findings, fixed. 8 releases since August |
 | `boringtun` (Cloudflare) | IP only | the same, and a way round its IP check | no release from July 2023 to January 2026 |
 | `snow` (a Noise library) | any frame | session numbers, replay window, retries, re-keying: a protocol of our own | [audited 2024](https://github.com/mcginty/snow) |
 | IPsec in the kernel | IP only | a key daemon, or no forward secrecy | yes, but each kernel must have it switched on |
@@ -225,15 +235,14 @@ An operator who wants the second uses the computed address, as Tailscale's users
 
 | | bytes added | when |
 |---|---|---|
-| unicast | 34 a frame, whatever the number of hops | in use |
+| unicast | 22 a frame, whatever the number of hops | in use |
 | first contact, unicast | the key swap (§6), two messages of 100 bytes, once for each pair of nodes per boot. Then 314 for each pair, again about every 2 minutes while they talk | in use |
-| a receiver with nothing to send back | one 46-byte frame after 10 s | in use |
+| a receiver with nothing to send back | one 34-byte frame after 10 s | in use |
 | broadcast, multicast | 27 a frame. A 70-byte ARP: +31% on LoRa, +30% on 802.15.4 | in use |
 | first contact, broadcast | about 290 for each pair of neighbours per boot, 590 if certificates are missing | first broadcast |
 | idle | 0 | |
 
-Unicast could shrink by 12 more bytes: both MACs are repeated in a frame whose ends are known
-(wf-h7sq). The hop-by-hop exchange sizes are design 27's specification, not measurements.
+The hop-by-hop exchange sizes are design 27's specification, not measurements.
 
 **Boards** only do the hop-by-hop half. Design 27 measured 2.9 kB of flash for the cipher. The key
 exchange and tables are not built, so their size is unknown (tables about 2 kB of RAM on the WL55, estimated).

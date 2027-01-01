@@ -129,6 +129,10 @@ impl TrafficClass {
         const ICMPV6: u8 = 58;
         let normal = (Self::Normal, false);
         let Some(frame) = frame else { return normal };
+        // Not an Ethernet frame: offset 12 holds part of a counter.
+        if frame.starts_with(&interfaces::frame::SEALED_DATA_PREFIX) {
+            return normal;
+        }
         let be16 = |at: usize| {
             frame
                 .get(at..at + 2)
@@ -230,6 +234,17 @@ mod tests {
         h[6] = next_header;
         h[40] = icmp_type;
         h
+    }
+
+    /// A sealed data message carries no MACs, so the bytes where a frame has
+    /// its EtherType are ciphertext or a counter, and must not be read as one.
+    #[test]
+    fn a_sealed_data_message_is_normal() {
+        let mut sealed = interfaces::frame::SEALED_DATA_PREFIX.to_vec();
+        sealed.resize(64, 0);
+        sealed[12..14].copy_from_slice(&[0x08, 0x06]); // reads as ARP
+        let got = TrafficClass::of_user_frame(&sealed);
+        assert_eq!((got.class, got.always_passes), (Normal, false));
     }
 
     fn with_header(header: &[u8], inner: &[u8]) -> Vec<u8> {

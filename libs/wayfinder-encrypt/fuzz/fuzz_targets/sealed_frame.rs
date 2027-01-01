@@ -3,6 +3,7 @@
 
 use core::time::Duration;
 
+use interfaces::frame::SEALED_DATA_PREFIX;
 use libfuzzer_sys::fuzz_target;
 use wayfinder_auth::Authority;
 use wayfinder_auth::Clocked;
@@ -48,18 +49,37 @@ fuzz_target!(|data: &[u8]| {
     let (own, peer) = (cert(&authority, 2).mac, cert(&authority, 3).mac);
     let now = Duration::from_secs(1);
 
-    // With `select & 1`, swap keys first, so that A has B's key and the
+    // With `select & 1`, swap keys and make a session first, so that the
     // WireGuard parsers are reached.
+    let mut sealed = None;
     if select & 1 == 1 {
-        let mut hello = peer.0.to_vec();
-        hello.extend(own.0);
+        let mut hello = own.0.to_vec();
+        hello.extend(peer.0);
         hello.extend([0x12, 0x34]);
-        for request in a.from_host(now, &hello).mesh {
-            for answer in b.from_mesh(now, &request).mesh {
-                a.from_mesh(now, &answer);
-            }
+        let mut in_flight: Vec<_> = b.from_host(now, &hello).mesh;
+        while let Some(frame) = in_flight.pop() {
+            let to_a = match frame.to {
+                Some(to) => to == own,
+                None => frame.bytes.starts_with(&own.0),
+            };
+            let receiver = if to_a { &mut a } else { &mut b };
+            in_flight.extend(receiver.from_mesh(now, &frame.bytes).mesh);
         }
+        sealed = b.from_host(now, &hello).mesh.pop();
     }
+
+    // A real data message from B, changed by the input and cut short: the
+    // only way past the receiver index.
+    if let Some(mut message) = sealed {
+        for (byte, change) in message.bytes.iter_mut().skip(6).zip(data) {
+            *byte ^= change;
+        }
+        let keep = message.bytes.len() - usize::from(select >> 4);
+        a.from_mesh(now, &message.bytes[..keep]);
+    }
+    let mut made_up = SEALED_DATA_PREFIX.to_vec();
+    made_up.extend(data);
+    a.from_mesh(now, &made_up);
 
     // The data as a whole frame, then as the payload of each kind from B.
     let mut frames = vec![data.to_vec()];

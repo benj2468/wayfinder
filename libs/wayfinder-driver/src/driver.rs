@@ -1426,14 +1426,14 @@ impl<
                     );
                     (now, out)
                 },
-                Ok(len) = local.recv(rx_buffer), if check_local => {
+                Ok((len, to)) = local.recv_to(rx_buffer), if check_local => {
                     trace!(len, "host device rx frame");
                     let now = woke_at();
                     let eth = &rx_buffer[..len];
                     let router = &mut shared.write().await.router;
                     router.set_auth_time(now, clock.wall(now));
                     (now, LoopOutput {
-                        mesh: plan_host_frame(now, router, snooper, eth, fan_out, tx_buffer),
+                        mesh: plan_host_frame(now, router, snooper, eth, to, fan_out, tx_buffer),
                         local: None,
                     })
                 },
@@ -2056,6 +2056,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             &mut self.shared.write().await.router,
             &mut self.snooper,
             eth,
+            None,
             &self.fan_out,
             &mut self.tx_buffer,
         );
@@ -2173,9 +2174,9 @@ impl<
             let mut progressed = false;
 
             // Host device: a frame the local host wants to put on the mesh.
-            let polled = self.local.recv(&mut self.rx_buffer).now_or_never();
+            let polled = self.local.recv_to(&mut self.rx_buffer).now_or_never();
             if let Some(result) = polled {
-                let len = result?;
+                let (len, to) = result?;
                 progressed = true;
                 let eth = self.rx_buffer[..len].to_vec();
                 let mesh = plan_host_frame(
@@ -2183,6 +2184,7 @@ impl<
                     &mut self.shared.write().await.router,
                     &mut self.snooper,
                     &eth,
+                    to,
                     &self.fan_out,
                     &mut self.tx_buffer,
                 );
@@ -2575,22 +2577,22 @@ fn plan_host_frame<R: RouterOps>(
     router: &mut R,
     snooper: &mut McastSnooper,
     eth: &[u8],
+    to: Option<Mac>,
     fan_out: &[Option<FanOut>],
     tx_buffer: &mut [u8],
 ) -> Vec<OutgoingFrame> {
-    if snooper.observe(eth) {
+    // With `to`, `eth` is not Ethernet (see `FrameIo::recv_to`).
+    if to.is_none() && snooper.observe(eth) {
         router.set_local_mcast_groups(now, &snooper.groups());
         wayfinder_driver_core::warn_undersized_links(router, fan_out);
     }
 
     let mut mesh: Vec<OutgoingFrame> = Vec::new();
-    if eth.len() < 14 {
-        return mesh;
-    }
-
-    let mut dst_mac = [0u8; 6];
-    dst_mac.copy_from_slice(&eth[0..6]);
-    let dst = Mac(dst_mac);
+    let dst = match (to, eth.get(..14).and_then(|h| h.first_chunk::<6>())) {
+        (Some(to), _) => to,
+        (None, Some(dst)) => Mac(*dst),
+        (None, None) => return mesh,
+    };
 
     // Locally originated frames flood out every interface (no ingress to omit).
     let flood = |router: &mut R, mesh: &mut Vec<OutgoingFrame>, buf: &mut [u8]| {
@@ -5062,6 +5064,149 @@ mod tests {
     /// A host device that yields one broadcast frame, then nothing.
     #[derive(Clone, Default)]
     struct OneFrameIo(Arc<std::sync::atomic::AtomicBool>);
+
+    /// A host device whose one frame is a payload for `to`, not an Ethernet
+    /// frame: what the sealing wrapper hands the driver.
+    struct AddressedIo(Mac, std::sync::Mutex<Option<Vec<u8>>>);
+
+    #[async_trait::async_trait]
+    impl FrameIo for AddressedIo {
+        async fn recv(&self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+        async fn recv_to(&self, buf: &mut [u8]) -> std::io::Result<(usize, Option<Mac>)> {
+            let frame = self.1.lock().unwrap().take();
+            match frame {
+                Some(f) => {
+                    buf[..f.len()].copy_from_slice(&f);
+                    Ok((f.len(), Some(self.0)))
+                }
+                None => std::future::pending().await,
+            }
+        }
+        async fn send(&self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+    }
+
+    /// An addressed payload is unicast to its node as it is, through the
+    /// boxed carrier a node holds its host device behind.
+    #[tokio::test]
+    async fn an_addressed_host_payload_goes_to_that_node() {
+        let payload = vec![0x5a; 40];
+        let to = Mac([2, 0, 0, 0, 0, 7]);
+        let local: Box<dyn FrameIo> = Box::new(AddressedIo(
+            to,
+            std::sync::Mutex::new(Some(payload.clone())),
+        ));
+        let mut buf = [0u8; 64];
+        let (len, dst) = local.recv_to(&mut buf).await.unwrap();
+        assert_eq!(dst, Some(to));
+
+        let mut router = CentralRouter::new(Mac([2, 0, 0, 0, 0, 1]));
+        let mut tx = [0u8; 256];
+        let mesh = plan_host_frame(
+            Duration::ZERO,
+            &mut router,
+            &mut McastSnooper::new(),
+            &buf[..len],
+            dst,
+            &[],
+            &mut tx,
+        );
+        assert_eq!(mesh.len(), 1);
+        assert_eq!(mesh[0].dst, to);
+        assert!(mesh[0].payload.ends_with(&payload));
+    }
+
+    /// Each frame a link was asked to send, with its destination.
+    type SentFrames = Arc<std::sync::Mutex<Vec<(Mac, Vec<u8>)>>>;
+
+    /// A mesh interface that hands over one frame, then keeps what it is asked
+    /// to send.
+    struct RecordingLink {
+        frame: Vec<u8>,
+        heard: bool,
+        sent: SentFrames,
+    }
+
+    impl LinkT for RecordingLink {
+        async fn send(
+            &mut self,
+            _origin: Mac,
+            data: &LinkFrameData<'_>,
+        ) -> Result<usize, interfaces::link::LinkError> {
+            let sent = (data.dst, data.payload.to_vec());
+            self.sent.lock().unwrap().push(sent);
+            Ok(data.payload.len())
+        }
+
+        async fn recv<'a>(
+            &'a mut self,
+        ) -> Result<wayfinder::link::Received<'a>, interfaces::link::LinkError> {
+            if std::mem::replace(&mut self.heard, true) {
+                std::future::pending::<()>().await;
+            }
+            #[expect(clippy::unwrap_used, reason = "test harness: a valid staged frame")]
+            let frame =
+                <wayfinder::interfaces::frame::LinkFrame as zerocopy::FromBytes>::ref_from_bytes(
+                    &self.frame,
+                )
+                .unwrap();
+            Ok(wayfinder::link::Received {
+                frame,
+                metrics: Default::default(),
+            })
+        }
+    }
+
+    /// Both places the driver reads its host device, the loop and the drain,
+    /// take the node an addressed payload names.
+    #[tokio::test]
+    async fn the_driver_sends_an_addressed_host_payload_to_its_node() {
+        let payload = vec![0x5a; 40];
+        // The sender of `broadcast_frame`: hearing it is what says which
+        // link it is on.
+        let to = mac(2);
+        for drain in [false, true] {
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (_query_tx, query_rx) = tokio::sync::mpsc::channel(4);
+            let link = RecordingLink {
+                frame: broadcast_frame(&[0u8; 60]),
+                heard: false,
+                sent: sent.clone(),
+            };
+            let mut driver: Driver<AddressedIo> = Driver::new(
+                mac(1),
+                AddressedIo(to, std::sync::Mutex::new(Some(payload.clone()))),
+                vec![DynLinkT::new_box(link)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                query_rx,
+            );
+            let now = Duration::from_secs(1);
+            driver
+                .run_once(now, false, true, false, false)
+                .await
+                .unwrap();
+            sent.lock().unwrap().clear();
+            if drain {
+                driver.process_pending().await.unwrap();
+            } else {
+                driver
+                    .run_once(now, true, false, false, false)
+                    .await
+                    .unwrap();
+            }
+            let sent = sent.lock().unwrap();
+            assert!(
+                sent.iter()
+                    .any(|(dst, p)| *dst == to && p.ends_with(&payload)),
+                "drain: {drain}"
+            );
+        }
+    }
 
     #[async_trait::async_trait]
     impl FrameIo for OneFrameIo {
