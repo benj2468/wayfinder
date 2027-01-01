@@ -23,10 +23,13 @@ def hashed_paths(step):
     """The pathspecs `ci-cached.sh <step>` hashes: its `--extra` ones, and the
     directory of every crate its package reaches."""
     args = shlex.split(re.search(rf"ci-cached\.sh {step} (.*?) -- ", WORKFLOW)[1])
+    workspace = "--workspace" in args
+    args = [arg for arg in args if arg != "--workspace"]
     options = list(zip(args[::2], args[1::2], strict=True))
     named = dict(options)
     crates, _ = ci_input_hash.crate_closure(
-        ROOT / named.get("--manifest-path", "Cargo.toml"), named["--package"]
+        ROOT / named.get("--manifest-path", "Cargo.toml"),
+        None if workspace else named["--package"],
     )
     for name, value in options:
         if name == "--also-package":
@@ -53,6 +56,21 @@ def hashed_paths(step):
         ("python", "bins/wayfinder-ctl/src/main.rs"),
         ("python", "libs/wayfinder-client/src/lib.rs"),
         ("web", "assets/logo"),
+        # The three workspace jobs (wf-pbnl): every member, and what they read
+        # from outside one.
+        ("clippy", "bins/wayfinder-tap/src/main.rs"),
+        ("clippy", "libs/wayfinder-sandbox/src/lib.rs"),
+        ("clippy", "assets/logo"),
+        ("rust", "bins/wayfinder-tap/src/main.rs"),
+        ("rust", "assets/logo"),
+        ("rust", ".config/nextest.toml"),
+        # `libs/wayfinder-sandbox/tests/presets.rs`.
+        ("rust", "www/sim/sandbox/presets"),
+        ("rust", "scripts/ci-test-rust.sh"),
+        ("static", "bins/wayfinder-tap/src/main.rs"),
+        ("static", "flake.lock"),
+        ("static", "nix/default.nix"),
+        ("static", "scripts/ci-build-static.sh"),
     ],
 )
 def test_a_skippable_step_hashes_what_its_tests_read(step, read):
@@ -61,6 +79,26 @@ def test_a_skippable_step_hashes_what_its_tests_read(step, read):
         read == spec or read.startswith(f"{spec}/") or fnmatch.fnmatch(read, spec)
         for spec in hashed_paths(step)
     )
+
+
+def test_the_static_step_hashes_every_root_nix_builds_crates_from():
+    """`crateRoots` in nix/default.nix is what the static binaries are built
+    from; one it gains that the step does not hash would skip a real change."""
+    roots = re.search(
+        r"crateRoots = \[(.*?)\];", (ROOT / "nix/default.nix").read_text(), re.DOTALL
+    )
+    roots = re.findall(r'"([^"]+)"', roots[1])
+    assert "libs" in roots, "moved: update this test"
+    hashed = hashed_paths("static")
+    for root in roots:
+        assert root in {"bins", "libs"} or root in hashed, root
+
+
+def test_test_rust_runs_on_main_whatever_its_marker_says():
+    """`main` makes the coverage report on every run (wf-pbnl)."""
+    body = WORKFLOW.split("\n  test-rust:\n", 1)[1].split("\n  test-alloc-gate:\n")[0]
+    assert "CI_CACHED_ALWAYS: ${{ github.ref == 'refs/heads/main' }}" in body
+    assert "ci-cached.sh rust " in body
 
 
 def test_the_python_step_builds_wayfinderctl_before_pytest():

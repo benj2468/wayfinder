@@ -145,6 +145,16 @@ def test_depends_on_which_package_is_asked_for(repo):
     assert hash_of(repo, package="app") != hash_of(repo, package="lib")
 
 
+def test_no_package_means_every_member_of_the_workspace(repo):
+    """`build` and `test-rust` compile the whole workspace (wf-pbnl), so a
+    change to any member, even one no other member depends on, reruns them."""
+    before = hash_of(repo, package=None)
+    assert before not in {hash_of(repo, package=p) for p in ("app", "lib", "other")}
+    write(repo, "other/src/lib.rs", "// other, edited\n")
+    commit(repo)
+    assert hash_of(repo, package=None) != before
+
+
 # `ci-cached.sh`: run one CI step unless its inputs already passed.
 
 CACHED = Path(__file__).resolve().parent.parent / "ci-cached.sh"

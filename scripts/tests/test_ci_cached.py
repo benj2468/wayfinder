@@ -95,3 +95,15 @@ def test_failure_is_not_cached(env):
     assert run(env, "step", *failing).returncode == 3
     assert run(env, "step", *failing).returncode == 3
     assert runs(env) == 2
+
+
+def test_a_step_told_to_always_run_runs_and_still_marks_its_pass(env):
+    """`test-rust` on `main` makes the coverage report every run, and its pass
+    is the marker a PR with the same inputs skips on (wf-pbnl)."""
+    env["env"]["CI_CACHED_ALWAYS"] = "true"
+    for _ in range(2):
+        assert run(env, "step", *producing("a")).returncode == 0
+    assert runs(env) == 2
+    env["env"]["CI_CACHED_ALWAYS"] = "false"
+    assert run(env, "step", *producing("a")).returncode == 0
+    assert runs(env) == 2
