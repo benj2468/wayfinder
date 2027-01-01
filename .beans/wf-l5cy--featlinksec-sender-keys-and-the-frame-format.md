@@ -42,8 +42,11 @@ API for wf-b7rd: `LinkSec<E: Entropy, PEERS, SAS>` with `enable`, `seal`,
 
 Differences from design 27:
 
-- A duplicate `KeyReq` is ignored, not answered from a cache. The third message
-  is cached and resent.
+- A duplicate `KeyReq` or `KeyResp` is ignored. Nothing is cached or resent: a
+  recorded message must cost no airtime.
+- A certificate from a MAC that is not a neighbour (a rebooted node has none
+  yet) is answered at most once per refill period and interface. It gets no peer
+  slot, no budget, no request of ours and no place in the certificate cache.
 - The `want` nonce is an ordinary pending request, not a PRF.
 - The budget replaces the per-fingerprint backoff (design 70 §3.3).
 - A `NeedCert` retry spends no budget, once for each request.
