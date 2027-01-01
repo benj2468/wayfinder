@@ -241,7 +241,7 @@ impl<
     /// Measurement build: [`note_used`](Self::note_used), naming the neighbour
     /// that handed the packet over.
     fn note_used_by(&mut self, destination: Mac, from: Option<Mac>) {
-        self.demands.used(destination, from);
+        self.demands.used(self.self_ident, destination, from);
         if let Some(record) = self.originator_table.get_mut(&destination) {
             record.idle_rounds = 0;
         }

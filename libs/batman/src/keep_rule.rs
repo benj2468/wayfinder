@@ -29,6 +29,8 @@ enum Rule {
     Sum,
     UsedThenQuality,
     UsedThenSenders,
+    /// wf-l485 as shipped: `UsedThenSenders` with the one-byte count.
+    UsedThenM4x2,
 }
 
 fn rule() -> Rule {
@@ -43,6 +45,7 @@ fn rule() -> Rule {
         Ok("sum") => Rule::Sum,
         Ok("used-quality") => Rule::UsedThenQuality,
         Ok("used-senders") => Rule::UsedThenSenders,
+        Ok("used-m4x2") => Rule::UsedThenM4x2,
         Ok(other) => panic!("unknown WF_KEEP_RULE {other}"),
     })
 }
@@ -66,6 +69,8 @@ struct Demand {
     /// Who handed us a packet for it, and in which round last. This node
     /// itself is `None`.
     senders: HashMap<Option<Mac>, u32>,
+    /// wf-l485's `OriginatorRecord::senders` byte, kept the same way.
+    m4x2: u8,
 }
 
 impl Demand {
@@ -118,6 +123,7 @@ impl Demands {
                 packets: 0.0,
                 used: false,
                 senders: HashMap::new(),
+                m4x2: 0,
             },
         );
     }
@@ -126,11 +132,13 @@ impl Demands {
         if let Some(d) = self.0.get_mut(&orig) {
             d.round += 1;
             d.packets /= 2.0;
+            d.m4x2 <<= 4;
         }
     }
 
-    pub(crate) fn used(&mut self, orig: Mac, from: Option<Mac>) {
+    pub(crate) fn used(&mut self, node: Mac, orig: Mac, from: Option<Mac>) {
         if let Some(d) = self.0.get_mut(&orig) {
+            d.m4x2 |= sender_bit(from.unwrap_or(node));
             d.packets += 1.0;
             d.used = true;
             d.senders.insert(from, d.round);
@@ -185,6 +193,10 @@ impl Demands {
                 }
                 Rule::UsedThenQuality => -idle * 256.0 + quality(r),
                 Rule::UsedThenSenders => -idle * 256.0 + senders(r),
+                Rule::UsedThenM4x2 => {
+                    let m = self.0.get(&r.neighbor_ident).map_or(0, |d| d.m4x2);
+                    -idle * 256.0 + f64::from(sender_count(m))
+                }
             }
         };
         let gone = |r: &OriginatorRecord| rule() != Rule::Oldest && silent(r);
@@ -209,4 +221,15 @@ impl Demands {
         });
         Some(victim.neighbor_ident)
     }
+}
+
+/// `libs/batman/src/lib.rs`'s `sender_bit` in wf-l485 (#735), verbatim.
+fn sender_bit(sender: Mac) -> u8 {
+    let h = sender.0.iter().fold(0u8, |h, b| h.rotate_left(3) ^ b);
+    1 << (h.wrapping_mul(0x9d) >> 6)
+}
+
+/// `libs/batman/src/lib.rs`'s `sender_count` in wf-l485 (#735), verbatim.
+fn sender_count(senders: u8) -> u32 {
+    ((senders | senders >> 4) & 0x0f).count_ones()
 }
