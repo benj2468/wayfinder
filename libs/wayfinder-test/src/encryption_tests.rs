@@ -331,3 +331,69 @@ fn a_rebooted_node_is_keyed_again_once_the_answer_budgets_refill() {
         assert_eq!(delivered(&h, to, b"back again"), 1, "{from} to {to}");
     }
 }
+
+/// An authenticated pair where machine1 runs `check` and machine2 encrypts
+/// only when `peer` names a mode.
+fn upgrading_pair(peer: Option<Mode>) -> TestHarness {
+    let authority = Authority::from_seed(&[1; 32], 0xABCD);
+    let mut h = simple_pair();
+    enable_auth(h.get_machine_mut("machine1"), &authority, 0);
+    enable_auth(h.get_machine_mut("machine2"), &authority, 1);
+    encrypt(h.get_machine_mut("machine1"), 1, Mode::Check);
+    if let Some(mode) = peer {
+        encrypt(h.get_machine_mut("machine2"), 2, mode);
+    }
+    for secs in 1..6 {
+        converge_at(&mut h, Duration::from_secs(secs));
+    }
+    h
+}
+
+#[test]
+fn check_mode_sends_plain_to_a_neighbour_that_does_not_encrypt() {
+    setup();
+    let mut h = upgrading_pair(None);
+    for (from, to) in [("machine1", "machine2"), ("machine2", "machine1")] {
+        let peer = h.get_machine(to).ident;
+        for (dst, text) in [(Mac::BROADCAST, b"to all".as_slice()), (peer, b"to one")] {
+            let text = [from.as_bytes(), text].concat();
+            send_and_settle(&mut h, from, dst, &text);
+            assert_eq!(delivered(&h, to, &text), 1, "{from} to {to} at {dst:?}");
+        }
+    }
+    assert!(h.get_machine("machine1").router().encryption_sent_plain() > 0);
+}
+
+#[test]
+fn check_mode_stops_sending_plain_once_its_neighbours_encrypt() {
+    setup();
+    let mut h = upgrading_pair(Some(Mode::Check));
+    let peers = ["machine1", "machine2"].map(|n| h.get_machine(n).ident);
+    // The warm-up goes both ways, so nothing is lost while the keys cross.
+    for round in 0..3u8 {
+        for (i, (from, to)) in [("machine1", "machine2"), ("machine2", "machine1")]
+            .into_iter()
+            .enumerate()
+        {
+            for dst in [Mac::BROADCAST, peers[1 - i]] {
+                let text = [from.as_bytes(), &[b'0' + round, dst.0[5]]].concat();
+                send_and_settle(&mut h, from, dst, &text);
+                assert_eq!(
+                    delivered(&h, to, &text),
+                    1,
+                    "{from} round {round} to {dst:?}"
+                );
+            }
+        }
+    }
+    let sent_plain = h.get_machine("machine1").router().encryption_sent_plain();
+    let wire = sniff(&mut h);
+    send_and_settle(&mut h, "machine1", Mac::BROADCAST, b"top secret");
+    send_and_settle(&mut h, "machine1", peers[1], b"top secret too");
+    assert!(!carries(&wire.borrow(), b"top secret"));
+    assert_eq!(
+        h.get_machine("machine1").router().encryption_sent_plain(),
+        sent_plain
+    );
+    assert_eq!(delivered(&h, "machine2", b"top secret"), 1);
+}
