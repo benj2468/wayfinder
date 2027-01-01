@@ -38,9 +38,14 @@ Budgets, local builds with CI's toolchain (`$CARGO_HOME` differs from CI's):
 | wl55jc | 250,528 / 237,568 **over** (234,908 without) | 35,400 / 33,792 **over** (33,468 without) | pass, by 1 byte (18,076 of 30,128) |
 
 Left:
-- **Decide the budgets.** `scripts/footprint-budget.toml` is unchanged, so CI's `footprint` job fails for the dongle and the WL55. Raising them or cutting the code is a decision; the WL55 image leaves 7.5 KB of its 252 KiB.
+- The dongle's flash budget and the WL55's flash and statics budgets are raised to fit the table
+  above, with the reason in scripts/footprint-budget.toml. CI's own numbers have not been seen.
+  Review can still choose to cut instead: the WL55 image leaves 7.5 KB of its 252 KiB.
 - The WL55 stack has no margin: the next change that adds a static or a frame fails the gate.
 - ESP32, S3 and C6: not enabled. They have no mesh medium, and the C6 build with it was over budget (477,404 of 460,800 flash, 93,204 of 91,136 statics).
 - A real nRF52840 and WL55 each relaying an ARP: not run (hardware freeze).
 - Status over the management API is wf-g3sx.
 
+Review fixes (2027-01-01): a host test in the embedded driver relays a sealed broadcast across three
+drivers with one link each, and CI now runs the crate's tests with `encryption` on. Turning
+encryption off is documented as leaving the encrypted mesh, and pinned by a three-node test.
