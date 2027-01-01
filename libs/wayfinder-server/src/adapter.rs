@@ -579,9 +579,9 @@ pub struct RouterView<
     /// formed here. Defaults to `true`, so an embedded node — which has no NTP
     /// status and gets its time from elsewhere — reports the state it is
     /// actually in rather than a fabricated failure.
+    clock_trusted: bool,
     /// The end-to-end half's report, from a node that has one.
     end_to_end: Option<EncryptionStatus>,
-    clock_trusted: bool,
     /// The enrollment policy in force, as the authority last published it, or
     /// `None` on a node that runs no authority at all.
     enrollment: Option<EnrollmentPolicyStatusData>,

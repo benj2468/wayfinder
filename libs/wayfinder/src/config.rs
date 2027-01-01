@@ -479,27 +479,6 @@ impl TapConfig {
     }
 }
 
-/// Hop-by-hop encryption settings: [`Config::encryption`].
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct EncryptionConfig {
-    /// Whether plain user data is still accepted.
-    #[serde(default)]
-    pub mode: EncryptionMode,
-}
-
-/// Which plain user data an encrypting node accepts.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum EncryptionMode {
-    /// None.
-    #[default]
-    Strict,
-    /// Plain data from a neighbour that has never sent a sealed frame, while
-    /// upgrading a mesh.
-    Check,
-}
-
 impl From<EncryptionMode> for crate::linksec::Mode {
     fn from(mode: EncryptionMode) -> Self {
         match mode {
@@ -630,7 +609,13 @@ pub struct AuthConfig {
     pub trust_anchor_path: Option<String>,
 }
 
-/// End-to-end encryption settings. `encryption: {}` is enough.
+/// Encryption settings: [`Config::encryption`]. `encryption: {}` is enough.
+///
+/// One key turns on both halves of design 70 §7 with one mode: end to end
+/// for unicast between members (the TAP's sealing), and hop by hop for
+/// broadcast and multicast (the router's link keys). They are not set apart
+/// because a node encrypting only one half still sends the other plain, which
+/// is what `check` already says.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct EncryptionConfig {
@@ -638,24 +623,29 @@ pub struct EncryptionConfig {
     pub mode: EncryptionMode,
 }
 
-/// What happens to user data that cannot be encrypted (design 70 §7).
+/// What happens to user data that cannot be encrypted (design 70 §7), in
+/// both halves.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum EncryptionMode {
     /// It is neither sent nor accepted.
     #[default]
     Strict,
-    /// For upgrading a mesh: it goes plain to members that do not answer, and
-    /// is accepted plain. A member that has encrypted is never sent plain again.
+    /// For upgrading a mesh: end to end, it goes plain to members that do not
+    /// answer, and a member that has encrypted is never sent plain again; hop
+    /// by hop, plain data is accepted from a neighbour that has never sent a
+    /// sealed frame.
     Check,
 }
 
 /// Top-level configuration loaded from the YAML config file.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Config {
-    /// Encrypt unicast between this node and other members end to end, on the
-    /// interface it already has (design 70). Absent, the default, is off.
-    /// Needs a membership certificate and a TAP egress.
+    /// Encrypt user data (design 70 §7): unicast end to end on the interface
+    /// the node already has, and broadcast and multicast hop by hop. Absent,
+    /// the default, is off. Needs a membership certificate, and a TAP egress
+    /// for `strict`. Every node of the mesh needs it: one without it cannot
+    /// read what an encrypting node sends.
     #[serde(default)]
     pub encryption: Option<EncryptionConfig>,
     /// The local host-facing Distribution Mechanism.
@@ -710,11 +700,6 @@ pub struct Config {
     /// this to `true` mesh-wide.
     #[serde(default)]
     pub lazy_cert_distribution: bool,
-    /// Encrypt user data hop by hop (design 70 §7). Absent ⇒ off. A node with
-    /// no certificate refuses to start with it set. Every node of the mesh
-    /// needs it: one without it cannot read what an encrypting node sends.
-    #[serde(default)]
-    pub encryption: Option<EncryptionConfig>,
     /// Where this node records the security settings changed at runtime
     /// through the management API, so they are still in force after a restart:
     /// the fail-closed gate, lazy cert distribution, and an identity installed
@@ -802,7 +787,6 @@ impl Default for Config {
             provider: None,
             require_auth: false,
             lazy_cert_distribution: false,
-            encryption: None,
             runtime_state_path: None,
             require_time_sync: default_require_time_sync(),
             max_clock_error_us: None,
@@ -1103,19 +1087,6 @@ local_egress:
 
     /// An address may be given without an explicit netmask; the binary falls
     /// back to [`TapConfig::DEFAULT_NETMASK`] in that case.
-    #[test]
-    fn encryption_is_off_unless_set_and_strict_unless_told() {
-        let parse = |yaml| serde_yaml::from_str::<Config>(yaml).unwrap().encryption;
-        assert_eq!(parse("{}"), None);
-        let mode = |yaml| parse(yaml).map(|e| e.mode);
-        assert_eq!(mode("encryption: {}"), Some(EncryptionMode::Strict));
-        assert_eq!(
-            mode("encryption: {mode: check}"),
-            Some(EncryptionMode::Check)
-        );
-        assert!(serde_yaml::from_str::<Config>("encryption: {mdoe: check}").is_err());
-    }
-
     #[test]
     fn tap_config_address_without_netmask_parses() {
         let yaml = "\
