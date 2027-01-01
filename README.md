@@ -77,9 +77,21 @@ to stay connected.
   board's serial management port trusts physical access instead; see
   [design 06, F7](./docs/design/implemented/06-management-api-authentication.md).)
 
-Wayfinder provides **authenticity and segregation, not confidentiality**:
-payloads are never encrypted by the router. Run your own encryption (WireGuard,
-IPsec, TLS) over it.
+**Encryption**
+
+Off by default, and only for a mesh with certificates
+(`encryption: {}` in a Linux node's config). In `strict` mode:
+
+| Traffic | Protection | Who can read it |
+| --- | --- | --- |
+| Unicast between Linux nodes with a TAP | encrypted end to end | the two nodes, not the relays |
+| Broadcast and multicast | encrypted hop by hop | every node that relays it, in the group or not |
+| Routing messages | signed, not encrypted | anyone in range |
+
+Who talks to whom, when and how much is not hidden. Machines bridged behind a
+node are not covered end to end. `mode: check`, for upgrading a mesh, still
+sends unencrypted to nodes that do not answer. See
+[design 70](./docs/design/70-encrypt-all-traffic.md).
 
 **Observability**
 
