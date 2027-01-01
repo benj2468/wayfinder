@@ -7,7 +7,7 @@ priority: normal
 tags:
     - agent::routing
 created_at: 2026-12-24T22:25:54Z
-updated_at: 2027-01-01T16:01:01Z
+updated_at: 2027-01-01T18:59:23Z
 ---
 
 🤖 **routing-engineer**: from design 63 §4 and decision 4.
@@ -46,8 +46,13 @@ Each run takes about 3 s, so the next measurement can use 32 seeds or more.
 
 🤖 **routing-engineer**: `OriginatorRecord::senders` (`libs/batman/src/lib.rs`), one byte: which of four buckets of senders (a mixed fold of the sender's MAC, this node for its own packets) handed over a packet for the row since its last OGM (low nibble) and in the round before (high). A new OGM shifts it (`libs/batman/src/engine.rs:2609`). Relays set it in `note_used_by` (`engine.rs:350`), called by `relay_next_hop` (`engine.rs:374`) on every relayed unicast, probe, credential packet and multicast copy (`engine.rs:3425`, `3555`, `3682`, `3748`). Packets this node sends set it through `note_used`, which `CentralRouter` already calls (`libs/wayfinder/src/lib.rs:3097`, `3915`). The full-table eviction (`engine.rs:2466`) breaks a tie in `idle_rounds` by the fewer buckets set, before age. The engine is the one every board and host runs.
 
-**Measured** on `9aa6a52e`'s measurement build, with the count added as rules beside the hash map (seeds 0-31, `WF_SLOTS=32`, 40 radios, to HQ): hog next to HQ, `used` 90.5% (worst 68.2), hash-map `used-senders` 96.9 (61.8), this byte (`used-m4x2`) **96.8** (61.8), two 8-bit masks 96.9 (61.8), one 8-bit mask cleared every other round 96.5 (75.4). `both`, `pairs`, and the hog mid-grid or far corner: the same as `used` to the decimal.
+**Measured** on `054fc983` (branch `agent/routing/l485-m4x2-measure`: `9aa6a52e`'s measurement build plus rule `used-m4x2`, which keeps this PR's byte with `sender_bit` and `sender_count` copied verbatim, sets it for the same `from` with this node for its own packets, and shifts it on the same new-seqno OGM), seeds 0-31, 40 radios, to HQ:
+
+    WF_KEEP_RULE=<rule> WF_SLOTS=32 uv run python sim/scenarios/keep_rule.py \
+        --traffic hog:4:1 --nodes 40 --seeds $(seq 0 31)
+
+Hog next to HQ: `used` 90.5% (worst 68.2), hash-map `used-senders` 96.9 (61.8), this byte (`used-m4x2`) **96.9** (61.8), the same to the second decimal (96.88). `both` (to HQ 99.0, from HQ 82.5), `pairs` (99.2), and the hog mid-grid (`hog:4:20`, 99.0) or far corner (`hog:4:39`, 98.9): the same as `used` to the decimal. An earlier build of this rule gave 96.8, and two other variants (two 8-bit masks, one mask cleared every other round) were measured beside it; that build was never pushed and is lost, so those numbers are withdrawn.
 
 **Board cost** (WL55JC, the tightest): statics unchanged at 33,428 B (the byte fits in the record's padding; `OriginatorRecord` is 152 B on the host before and after), flash +164 B (234,012 → 234,176).
 
-Seed 14 (both rules at 62%) stays untraced.
+Seed 14, where the tie-breaker does worst (61.8% against 68.2%), is wf-vm28.
