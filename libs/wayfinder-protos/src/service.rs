@@ -338,7 +338,9 @@ pub struct LinkFeaturesData {
 /// Whether a node encrypts user data hop by hop (design 70 §7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncryptionSetting {
-    /// Encrypt nothing.
+    /// Encrypt nothing, which leaves the encrypted mesh: neighbours that
+    /// encrypt refuse this node's plain user data, and it opens none of theirs,
+    /// so it relays none, while they still route through it.
     Off,
     /// Encrypt to members that encrypt, and send plain to those that do not.
     Check,

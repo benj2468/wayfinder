@@ -378,6 +378,9 @@ encryption: {}          # absent = off
   unicast is refused there. A mesh with one runs in `check`. A TAP egress has no such limit.
 - Boards store the setting and take it over the management API. The WL55 has no management port, so it
   is built in.
+- Turning it off on one node takes that node out of the encrypted mesh. Neighbours refuse its plain
+  user data and it opens none of theirs, yet still routes through it, so traffic relayed by it is lost.
+  Turn a whole mesh off together, or not at all.
 - **Status**, over the management API: for each member whether its traffic is encrypted, last handshake,
   bytes. For each link, keys held and frames refused. No key is ever returned.
 

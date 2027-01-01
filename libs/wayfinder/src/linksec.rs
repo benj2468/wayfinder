@@ -156,6 +156,10 @@ mod imp {
         /// Turn encryption on in `mode`, or off with `None`. Ignored on a router
         /// that was never seeded. A node with no membership certificate can open
         /// nothing, so while on its user data stops.
+        ///
+        /// Off leaves the encrypted mesh: neighbours that encrypt refuse this
+        /// node's plain user data and it drops their sealed frames, while its
+        /// OGMs keep them routing through it (design 70 §7).
         pub fn set_encryption(&mut self, mode: Option<Mode>) {
             if let Some(l) = self.linksec.as_mut() {
                 l.mode = mode;

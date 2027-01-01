@@ -97,7 +97,8 @@ pub enum AuthCommand {
 /// The values of `auth encryption`.
 #[derive(clap::ValueEnum, Debug, Clone, Copy)]
 pub enum EncryptionArg {
-    /// Encrypt nothing.
+    /// Encrypt nothing. Leaves the encrypted mesh: no user data crosses this
+    /// node to or from neighbours that encrypt.
     Off,
     /// Send plain only to members that do not encrypt.
     Check,

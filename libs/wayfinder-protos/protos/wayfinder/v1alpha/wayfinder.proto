@@ -1341,7 +1341,9 @@ message RuntimeConfig {
 enum EncryptionSetting {
   // Leave the setting as it is.
   ENCRYPTION_SETTING_UNSPECIFIED = 0;
-  // Encrypt nothing.
+  // Encrypt nothing, which leaves the encrypted mesh: neighbours that encrypt
+  // refuse this node's plain user data, and it opens none of theirs, so it
+  // relays none, while they still route through it.
   ENCRYPTION_SETTING_OFF = 1;
   // Encrypt to members that encrypt, and send plain to those that do not, for
   // upgrading a mesh.
