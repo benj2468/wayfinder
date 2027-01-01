@@ -23,8 +23,8 @@ blocked_by:
 - Per member: whether a session is established, last handshake age, bytes
   sealed and opened (`Encryptor::members`, published once a second by
   `wayfinder-tap` through `RouterHandle::with_end_to_end`).
-- Per interface: keys held, frames refused, frames also sent plain in check mode
-  (`CentralRouter::encryption_link`).
+- Per interface: keys held, frames refused, and in check mode the frames also
+  sent plain and the plain frames let in (`CentralRouter::encryption_link`).
 - End-to-end counts for the node: plain sent and accepted, and each refusal.
 - No field can hold a key: a test reads the proto and allows `mac` as the only
   bytes field.

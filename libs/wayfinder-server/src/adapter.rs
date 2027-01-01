@@ -987,6 +987,7 @@ impl<
                     keys_held: link.keys_held,
                     frames_refused: link.frames_refused,
                     plain_frames_sent: link.plain_frames_sent,
+                    plain_frames_accepted: link.plain_frames_accepted,
                 }
             })
             .collect();

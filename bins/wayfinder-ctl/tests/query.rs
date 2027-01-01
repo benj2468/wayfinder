@@ -153,6 +153,7 @@ impl RouterReads for Mock {
                 keys_held: 2,
                 frames_refused: 3,
                 plain_frames_sent: 4,
+                plain_frames_accepted: 5,
             }],
             end_to_end: Some(EndToEndCounters {
                 plain_out: 8,
@@ -1074,7 +1075,7 @@ async fn encryption_query_renders_human_from_server() {
     for wanted in [
         "mode: check",
         "00:00:00:00:00:03  encrypted  handshake 12s ago  tx 1234 B  rx 567 B",
-        "link 1: keys 2  refused 3  sent plain 4",
+        "link 1: keys 2  refused 3  sent plain 4  received plain 5",
         "sent plain 8",
     ] {
         assert!(out.contains(wanted), "no {wanted:?} in: {out}");

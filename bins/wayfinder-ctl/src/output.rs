@@ -538,8 +538,12 @@ pub fn encryption_status(v: &EncryptionStatus, fmt: OutputFormat) -> anyhow::Res
         }
         for l in &v.links {
             lines.push(format!(
-                "link {}: keys {}  refused {}  sent plain {}",
-                l.iface_idx, l.keys_held, l.frames_refused, l.plain_frames_sent,
+                "link {}: keys {}  refused {}  sent plain {}  received plain {}",
+                l.iface_idx,
+                l.keys_held,
+                l.frames_refused,
+                l.plain_frames_sent,
+                l.plain_frames_accepted,
             ));
         }
         if let Some(c) = &v.end_to_end {

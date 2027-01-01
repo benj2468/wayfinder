@@ -3459,8 +3459,9 @@ enum EncryptionMode {
   ENCRYPTION_MODE_CHECK = 2;
 }
 
-// What this node encrypts.  Counts are since the node started or last changed
-// identity.
+// What this node encrypts.  The link counts and most end-to-end counts are
+// since the node started, and survive a change of identity.  The member byte
+// counts and swap_frames_dropped reset when the identity changes.
 message EncryptionStatus {
   // How the node is set.
   EncryptionMode mode = 1;
@@ -3488,10 +3489,12 @@ message EncryptionMember {
   // Up to a second old.
   optional uint64 last_handshake_age_ms = 3;
 
-  // Bytes of host frames sealed for it.
+  // Bytes of host frames sealed for it.  One waiting on a handshake is not
+  // counted until it is sealed.  Resets when the member leaves the mesh.
   uint64 tx_bytes = 4;
 
-  // Bytes of host frames it sealed that opened here.
+  // Bytes of host frames it sealed that opened here.  Resets when the member
+  // leaves the mesh.
   uint64 rx_bytes = 5;
 }
 
@@ -3508,6 +3511,10 @@ message EncryptionLink {
 
   // Frames also sent plain on it, in check mode.  Saturates.
   uint32 plain_frames_sent = 4;
+
+  // Plain user-data frames let in on it, in check mode, duplicates of a flood
+  // included.  Saturates.
+  uint32 plain_frames_accepted = 5;
 }
 
 // What the end-to-end half of a node sent plain or refused.

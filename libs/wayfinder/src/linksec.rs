@@ -20,6 +20,8 @@ pub struct LinkCounters {
     pub frames_refused: u32,
     /// Frames also sent plain, under [`Mode::Check`].
     pub plain_frames_sent: u32,
+    /// Plain user-data frames let in, under [`Mode::Check`].
+    pub plain_frames_accepted: u32,
 }
 
 #[cfg(feature = "encryption")]
@@ -47,6 +49,14 @@ mod imp {
     /// Budget refill on UDP and Ethernet.
     const WIRED_REFILL_MS: u64 = 1_000;
 
+    /// One interface's counts.
+    #[derive(Clone, Copy, Default)]
+    struct Counts {
+        refused: u32,
+        sent_plain: u32,
+        accepted_plain: u32,
+    }
+
     /// An encrypting node's keys and settings.
     ///
     /// shortcut: sized by the certificate cache, one key for each of `N` neighbours,
@@ -57,16 +67,15 @@ mod imp {
         mode: Mode,
         refused: u32,
         sent_plain: u32,
-        /// `refused` and `sent_plain` by interface. Only those that can be
-        /// secured have a slot.
-        by_link: [(u32, u32); MAX_INTERFACES],
+        /// Counts by interface. Only those that can be secured have a slot.
+        by_link: [Counts; MAX_INTERFACES],
     }
 
     impl<const N: usize> HopCrypto<N> {
         fn refuse(&mut self, iface: usize) {
             self.refused = self.refused.saturating_add(1);
-            if let Some((refused, _)) = self.by_link.get_mut(iface) {
-                *refused = refused.saturating_add(1);
+            if let Some(link) = self.by_link.get_mut(iface) {
+                link.refused = link.refused.saturating_add(1);
             }
         }
 
@@ -152,7 +161,7 @@ mod imp {
                     mode,
                     refused: 0,
                     sent_plain: 0,
-                    by_link: [(0, 0); MAX_INTERFACES],
+                    by_link: [Counts::default(); MAX_INTERFACES],
                 });
             }
         }
@@ -186,18 +195,27 @@ mod imp {
             }
         }
 
+        /// Count a plain user-data frame let in on `iface`. Under
+        /// [`Mode::Strict`] none is, so the caller counts only what
+        /// [`accepts_plain`](Self::accepts_plain) passed.
+        pub fn record_plain_accepted(&mut self, iface: usize) {
+            if let Some(link) = self.linksec.as_mut().and_then(|l| l.by_link.get_mut(iface)) {
+                link.accepted_plain = link.accepted_plain.saturating_add(1);
+            }
+        }
+
         /// The counts for one interface.
         pub fn encryption_link(&self, iface: usize) -> LinkCounters {
             let Some(l) = self.linksec.as_ref() else {
                 return LinkCounters::default();
             };
             let keys = u8::try_from(iface).map_or(0, |i| l.sec.keys_held_on(i));
-            let (frames_refused, plain_frames_sent) =
-                l.by_link.get(iface).copied().unwrap_or_default();
+            let counts = l.by_link.get(iface).copied().unwrap_or_default();
             LinkCounters {
                 keys_held: u32::try_from(keys).unwrap_or(u32::MAX),
-                frames_refused,
-                plain_frames_sent,
+                frames_refused: counts.refused,
+                plain_frames_sent: counts.sent_plain,
+                plain_frames_accepted: counts.accepted_plain,
             }
         }
 
@@ -241,8 +259,8 @@ mod imp {
             };
             if due {
                 l.sent_plain = l.sent_plain.saturating_add(1);
-                if let Some((_, sent)) = l.by_link.get_mut(iface) {
-                    *sent = sent.saturating_add(1);
+                if let Some(link) = l.by_link.get_mut(iface) {
+                    link.sent_plain = link.sent_plain.saturating_add(1);
                 }
             }
             due
@@ -354,6 +372,9 @@ mod off {
 
         /// Nothing is counted: nothing is refused.
         pub fn record_encryption_refusal(&mut self, _iface: usize) {}
+
+        /// Nothing is counted: plain is all there is.
+        pub fn record_plain_accepted(&mut self, _iface: usize) {}
 
         /// All zero.
         pub fn encryption_link(&self, _iface: usize) -> LinkCounters {

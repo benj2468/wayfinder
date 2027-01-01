@@ -1470,11 +1470,14 @@ pub fn receive_frame<R: RouterOps>(
     }
     let (dst, src, protocol) = (frame.dst, frame.src, frame.protocol.get());
     if protocol != linksec::PROTOCOL {
-        if carries_user_data(protocol, &frame.payload) && !router.accepts_plain(src) {
-            trace!(?src, "drop: plain user data");
-            router.record_encryption_refusal(idx);
-            router.record_rx(idx, LINK_FRAME_HEADER_LEN + frame.payload.len(), now);
-            return;
+        if carries_user_data(protocol, &frame.payload) {
+            if !router.accepts_plain(src) {
+                trace!(?src, "drop: plain user data");
+                router.record_encryption_refusal(idx);
+                router.record_rx(idx, LINK_FRAME_HEADER_LEN + frame.payload.len(), now);
+                return;
+            }
+            router.record_plain_accepted(idx);
         }
         handle_mesh_frame(now, router, idx, frame, metrics, tx_buffer, fan_out, sink);
         return;

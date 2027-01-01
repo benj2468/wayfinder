@@ -161,6 +161,8 @@ fn inbound_plain_user_data_is_counted_on_its_ingress_interface() {
         for (i, name) in ["machine1", "machine2"].iter().enumerate() {
             encrypt(h.get_machine_mut(name), 10 + i as u8, mode);
         }
+        // Else it floods the frame back to machine2 on the other interface.
+        h.disconnect_machine("machine1");
         send_and_settle(&mut h, "machine3", Mac::BROADCAST, b"plain");
         let router = h.get_machine("machine2").router();
         let counts = |i| {

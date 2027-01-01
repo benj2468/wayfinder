@@ -140,8 +140,8 @@ pub struct MemberStatus {
     pub encrypted: bool,
     /// When the last handshake with it completed, on the caller's `now`.
     pub last_handshake: Option<Duration>,
-    /// Bytes of host frames sealed for it, those waiting on a handshake
-    /// included.
+    /// Bytes of host frames sealed for it. One waiting on a handshake is not
+    /// counted until it is sealed.
     pub tx_bytes: u64,
     /// Bytes of host frames it sealed that opened here.
     pub rx_bytes: u64,
@@ -237,6 +237,17 @@ fn wg_bytes(packet: WgKind) -> BytesMut {
     BytesMut::from(&Packet::from(packet)[..])
 }
 
+/// Count the host frame inside `wg`, if `wg` is a data packet that carries one.
+/// A frame waiting on a handshake is counted when it is sealed, since the wait
+/// can end with it dropped.
+fn count_sealed(tx_bytes: &mut u64, wg: &[u8]) {
+    // Type 4 is data: 32 bytes around the EtherType and payload, which the two
+    // MACs (12) complete to the host's frame. Empty is a keepalive.
+    if wg.first() == Some(&4) && wg.len() > 32 {
+        *tx_bytes += (wg.len() - 32 + 12) as u64;
+    }
+}
+
 /// Seal `frame`, a whole Ethernet frame for `dst`, under its session.
 fn seal(
     peer: &mut Peer,
@@ -247,7 +258,6 @@ fn seal(
     frame: &[u8],
     out: &mut Out,
 ) {
-    peer.tx_bytes += frame.len() as u64;
     // The EtherType travels inside, so any protocol is carried and none shows.
     let inner = Packet::from_bytes(BytesMut::from(&frame[12..]));
     // An MTU of the packet's own length: no padding, for airtime.
@@ -257,7 +267,9 @@ fn seal(
         .tunn
         .handle_outgoing_packet(inner, || len)
     {
-        out.mesh.push(sealed(dst, own, &wg_bytes(p)));
+        let wg = wg_bytes(p);
+        count_sealed(&mut peer.tx_bytes, &wg);
+        out.mesh.push(sealed(dst, own, &wg));
     }
 }
 
@@ -574,7 +586,9 @@ impl Encryptor {
                 out.mesh.push(sealed(src, own, &wg_bytes(reply)));
                 // No padding here either.
                 for p in session.tunn.get_queued_packets(|| 0) {
-                    out.mesh.push(sealed(src, own, &wg_bytes(p)));
+                    let wg = wg_bytes(p);
+                    count_sealed(&mut peer.tx_bytes, &wg);
+                    out.mesh.push(sealed(src, own, &wg));
                 }
                 Ok(None)
             }
