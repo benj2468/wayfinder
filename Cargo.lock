@@ -6181,6 +6181,7 @@ dependencies = [
  "wayfinder-driver",
  "wayfinder-encrypt",
  "wayfinder-log",
+ "wayfinder-protos",
  "wayfinder-server",
  "wayfinder-storage",
  "wayfinder-version",

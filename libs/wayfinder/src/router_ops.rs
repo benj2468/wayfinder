@@ -260,7 +260,7 @@ pub trait RouterOps {
     fn accepts_plain(&self, src: Mac) -> bool;
 
     /// Forwards to [`CentralRouter::record_encryption_refusal`].
-    fn record_encryption_refusal(&mut self);
+    fn record_encryption_refusal(&mut self, iface: usize);
 
     /// Forwards to [`CentralRouter::seal_hop`].
     fn seal_hop(
@@ -748,8 +748,8 @@ impl<
         Self::accepts_plain(self, src)
     }
 
-    fn record_encryption_refusal(&mut self) {
-        Self::record_encryption_refusal(self);
+    fn record_encryption_refusal(&mut self, iface: usize) {
+        Self::record_encryption_refusal(self, iface);
     }
 
     fn seal_hop(

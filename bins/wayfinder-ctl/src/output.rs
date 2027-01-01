@@ -11,6 +11,8 @@ use wayfinder_protos::wayfinder::v1alpha::BuildSource;
 use wayfinder_protos::wayfinder::v1alpha::ClockPosture;
 use wayfinder_protos::wayfinder::v1alpha::DeliveryCounters;
 use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMode;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareAttemptOutcome;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareImageState;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
@@ -505,6 +507,56 @@ pub fn throughput(v: &Throughput, fmt: OutputFormat) -> anyhow::Result<String> {
             "", v.total_rx_bps, v.total_rx_fps, v.total_tx_bps, v.total_tx_fps,
         ));
         out
+    })
+}
+
+/// Render [`EncryptionStatus`].
+pub fn encryption_status(v: &EncryptionStatus, fmt: OutputFormat) -> anyhow::Result<String> {
+    render(v, fmt, |v| {
+        let mode = match v.mode() {
+            EncryptionMode::Unspecified => "off",
+            EncryptionMode::Strict => "strict",
+            EncryptionMode::Check => "check",
+        };
+        let mut lines = vec![format!("mode: {mode}")];
+        for m in &v.members {
+            let handshake = match m.last_handshake_age_ms {
+                Some(ms) => format!("{}s ago", ms / 1000),
+                None => "never".to_string(),
+            };
+            lines.push(format!(
+                "{}  {}  handshake {handshake}  tx {} B  rx {} B",
+                format_mac(&m.mac),
+                if m.encrypted {
+                    "encrypted"
+                } else {
+                    "not encrypted"
+                },
+                m.tx_bytes,
+                m.rx_bytes,
+            ));
+        }
+        for l in &v.links {
+            lines.push(format!(
+                "link {}: keys {}  refused {}  sent plain {}",
+                l.iface_idx, l.keys_held, l.frames_refused, l.plain_frames_sent,
+            ));
+        }
+        if let Some(c) = &v.end_to_end {
+            lines.push(format!(
+                "end to end: sent plain {}  received plain {}  unsent {}  refused plain {}  \
+                 wrong destination {}  unopened {}  address refused {}  key swap dropped {}",
+                c.plain_out,
+                c.plain_in,
+                c.unsent,
+                c.plain_refused,
+                c.wrong_dst,
+                c.unopened,
+                c.address_refused,
+                c.swap_frames_dropped,
+            ));
+        }
+        lines.join("\n")
     })
 }
 

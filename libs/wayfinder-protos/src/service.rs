@@ -20,6 +20,7 @@ use crate::wayfinder::v1alpha::DeliveryFirstHop;
 use crate::wayfinder::v1alpha::DeliverySource;
 use crate::wayfinder::v1alpha::DeliveryStatus;
 use crate::wayfinder::v1alpha::Empty;
+use crate::wayfinder::v1alpha::EncryptionStatus;
 use crate::wayfinder::v1alpha::EnrollmentPolicy;
 use crate::wayfinder::v1alpha::EnrollmentPolicyStatus;
 use crate::wayfinder::v1alpha::ErrorResponse;
@@ -1136,6 +1137,12 @@ pub trait RouterReads {
     /// Snapshot of the per-interface smoothed throughput (bytes/sec and
     /// frames/sec in each direction), evaluated as of the moment of the call.
     fn throughput(&self) -> Vec<InterfaceThroughputData>;
+    /// What this node encrypts, and what it refused or sent plain.  The wire
+    /// type itself, which has no field that could carry a key.  Defaults to a
+    /// node that encrypts nothing.
+    fn encryption_status(&self) -> EncryptionStatus {
+        EncryptionStatus::default()
+    }
     /// Aggregate node health and topology metrics, derived from live router
     /// state at the moment of the call.
     fn node_metrics(&self) -> NodeMetricsData;
@@ -2348,6 +2355,9 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                 })
                 .collect();
             ResponseKind::OgmSchedule(OgmSchedule { entries })
+        }
+        Some(RequestKind::GetEncryptionStatus(_)) => {
+            ResponseKind::EncryptionStatus(provider.encryption_status())
         }
         Some(RequestKind::GetThroughput(_)) => {
             let mut total_rx_bps = 0.0;
@@ -5015,6 +5025,7 @@ mod tests {
             ResponseKind::LinkQualityTable(_) => "LinkQualityTable",
             ResponseKind::LinkFeaturesTable(_) => "LinkFeaturesTable",
             ResponseKind::DeliveryStatus(_) => "DeliveryStatus",
+            ResponseKind::EncryptionStatus(_) => "EncryptionStatus",
             ResponseKind::KeepaliveTable(_) => "KeepaliveTable",
             ResponseKind::ResolveRoute(_) => "ResolveRoute",
             ResponseKind::Ping(_) => "Ping",

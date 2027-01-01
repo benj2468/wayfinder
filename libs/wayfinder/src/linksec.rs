@@ -11,6 +11,17 @@ pub use wayfinder_linksec::OVERHEAD;
 pub use wayfinder_linksec::Opened;
 pub use wayfinder_linksec::PROTOCOL;
 
+/// Hop-by-hop encryption's counts for one interface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LinkCounters {
+    /// Neighbour keys held.
+    pub keys_held: u32,
+    /// Frames refused for how they were, or were not, encrypted.
+    pub frames_refused: u32,
+    /// Frames also sent plain, under [`Mode::Check`].
+    pub plain_frames_sent: u32,
+}
+
 #[cfg(feature = "encryption")]
 pub(crate) use imp::HopCrypto;
 
@@ -22,8 +33,10 @@ mod imp {
     use tracing::trace;
     use wayfinder_linksec::LinkConfig;
     use wayfinder_linksec::LinkSec;
+    use wayfinder_linksec::MAX_INTERFACES;
     use wayfinder_linksec::SeededEntropy;
 
+    use super::LinkCounters;
     use super::Mode;
     use super::Opened;
     use crate::CentralRouter;
@@ -44,9 +57,19 @@ mod imp {
         mode: Mode,
         refused: u32,
         sent_plain: u32,
+        /// `refused` and `sent_plain` by interface. Only those that can be
+        /// secured have a slot.
+        by_link: [(u32, u32); MAX_INTERFACES],
     }
 
     impl<const N: usize> HopCrypto<N> {
+        fn refuse(&mut self, iface: usize) {
+            self.refused = self.refused.saturating_add(1);
+            if let Some((refused, _)) = self.by_link.get_mut(iface) {
+                *refused = refused.saturating_add(1);
+            }
+        }
+
         /// Drop every key, on a change of credential.
         pub(crate) fn reset(&mut self) {
             self.sec.reset();
@@ -129,6 +152,7 @@ mod imp {
                     mode,
                     refused: 0,
                     sent_plain: 0,
+                    by_link: [(0, 0); MAX_INTERFACES],
                 });
             }
         }
@@ -155,10 +179,25 @@ mod imp {
             self.linksec.as_ref().map_or(0, |l| l.refused)
         }
 
-        /// Count a frame refused above [`open_hop`](Self::open_hop).
-        pub fn record_encryption_refusal(&mut self) {
+        /// Count a frame refused on `iface` above [`open_hop`](Self::open_hop).
+        pub fn record_encryption_refusal(&mut self, iface: usize) {
             if let Some(l) = self.linksec.as_mut() {
-                l.refused = l.refused.saturating_add(1);
+                l.refuse(iface);
+            }
+        }
+
+        /// The counts for one interface.
+        pub fn encryption_link(&self, iface: usize) -> LinkCounters {
+            let Some(l) = self.linksec.as_ref() else {
+                return LinkCounters::default();
+            };
+            let keys = u8::try_from(iface).map_or(0, |i| l.sec.keys_held_on(i));
+            let (frames_refused, plain_frames_sent) =
+                l.by_link.get(iface).copied().unwrap_or_default();
+            LinkCounters {
+                keys_held: u32::try_from(keys).unwrap_or(u32::MAX),
+                frames_refused,
+                plain_frames_sent,
             }
         }
 
@@ -202,6 +241,9 @@ mod imp {
             };
             if due {
                 l.sent_plain = l.sent_plain.saturating_add(1);
+                if let Some((_, sent)) = l.by_link.get_mut(iface) {
+                    *sent = sent.saturating_add(1);
+                }
             }
             due
         }
@@ -254,7 +296,7 @@ mod imp {
             {
                 Ok(opened) => opened,
                 Err(reason) => {
-                    l.refused = l.refused.saturating_add(1);
+                    l.refuse(iface);
                     trace!(?src, iface, ?reason, "drop: encrypted frame refused");
                     None
                 }
@@ -269,6 +311,7 @@ mod off {
 
     use interfaces::frame::Mac;
 
+    use super::LinkCounters;
     use super::Mode;
     use super::Opened;
     use crate::CentralRouter;
@@ -310,7 +353,12 @@ mod off {
         }
 
         /// Nothing is counted: nothing is refused.
-        pub fn record_encryption_refusal(&mut self) {}
+        pub fn record_encryption_refusal(&mut self, _iface: usize) {}
+
+        /// All zero.
+        pub fn encryption_link(&self, _iface: usize) -> LinkCounters {
+            LinkCounters::default()
+        }
 
         /// Always `true`.
         pub fn accepts_plain(&self, _src: Mac) -> bool {

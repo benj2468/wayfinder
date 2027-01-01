@@ -1472,7 +1472,7 @@ pub fn receive_frame<R: RouterOps>(
     if protocol != linksec::PROTOCOL {
         if carries_user_data(protocol, &frame.payload) && !router.accepts_plain(src) {
             trace!(?src, "drop: plain user data");
-            router.record_encryption_refusal();
+            router.record_encryption_refusal(idx);
             router.record_rx(idx, LINK_FRAME_HEADER_LEN + frame.payload.len(), now);
             return;
         }
@@ -1549,7 +1549,7 @@ pub fn protect_for<'a, R: RouterOps>(
     let Some(len) = router.seal_hop(idx, max_frame(fan_out, idx), dst, protocol, payload, out)
     else {
         trace!(?dst, iface = idx, "drop: user data that cannot be sealed");
-        router.record_encryption_refusal();
+        router.record_encryption_refusal(idx);
         return None;
     };
     Some((linksec::PROTOCOL, out.get(..len)?))

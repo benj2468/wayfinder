@@ -387,11 +387,13 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// Plus, with the `encryption` feature only, 2,000 for hop-by-hop encryption's
 /// keys (design 70 §3.3): the sender keys and budgets, and a peer and a
 /// neighbour key for each of 8 neighbour-key slots.
+/// Plus, also with the feature only, 64 for the refused and sent-plain counts of
+/// each of 8 securable interfaces (wf-g3sx).
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     let bound = if cfg!(feature = "encryption") {
-        19_368
+        19_432
     } else {
         17_368
     };

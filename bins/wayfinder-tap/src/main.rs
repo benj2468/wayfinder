@@ -1470,7 +1470,10 @@ async fn main() -> anyhow::Result<()> {
 
     // Follows the router, so started once the driver can hand out a read
     // handle to it. Until its first look, no unicast passes.
+    let mut end_to_end = None;
     if let Some(shared) = sealing {
+        let (status_tx, status_rx) = tokio::sync::watch::channel(Default::default());
+        end_to_end = Some(status_rx);
         let router = driver.router_handle();
         let own = Mac(mac_addr);
         join_set.spawn(async move {
@@ -1497,7 +1500,7 @@ async fn main() -> anyhow::Result<()> {
                     encrypt::view(own, seed, mesh, originators)
                 }
             };
-            match encrypt::run(shared, read).await {}
+            match encrypt::run(shared, read, status_tx).await {}
         });
     }
 
@@ -1514,7 +1517,7 @@ async fn main() -> anyhow::Result<()> {
             vpn,
             authority,
         } = pending;
-        let router_handle = driver.router_handle();
+        let router_handle = driver.router_handle().with_end_to_end(end_to_end);
         join_set.spawn(async move {
             serve_tls_server_with_vpn(
                 listener,

@@ -545,6 +545,11 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
         self.sas.len()
     }
 
+    /// Neighbour keys held for one interface.
+    pub fn keys_held_on(&self, iface: u8) -> usize {
+        self.sas.iter().filter(|s| s.iface == iface).count()
+    }
+
     fn interface(&self, iface: u8) -> Option<&Interface> {
         self.interfaces.get(usize::from(iface))?.as_ref()
     }

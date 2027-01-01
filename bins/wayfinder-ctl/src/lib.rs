@@ -121,6 +121,8 @@ pub enum Command {
     Throughput,
     /// Aggregate node health and topology metrics.
     Metrics,
+    /// What is encrypted: each member, each link, and what went plain.
+    Encryption,
     /// Read recent log records from the node's in-memory ring.
     ///
     /// This is how a board's logs are read with no debug probe attached, and on
@@ -834,6 +836,9 @@ async fn dispatch_query(
         Command::Keepalive => output::keepalive_table(&client.keepalive_table().await?, output)?,
         Command::Delivery => output::delivery_status(&client.delivery_status().await?, output)?,
         Command::Throughput => output::throughput(&client.throughput().await?, output)?,
+        Command::Encryption => {
+            output::encryption_status(&client.encryption_status().await?, output)?
+        }
         Command::Metrics => output::node_metrics(&client.node_metrics().await?, output)?,
         // `--follow` never reaches here: `run` intercepts it, since a stream of
         // batches cannot be returned as the one rendered response every other
