@@ -639,6 +639,7 @@ mod tests {
     use super::*;
     use core::cell::RefCell;
     use std::rc::Rc;
+    use wayfinder::linksec::Mode;
     use wayfinder::wayfinder_auth::Keypair;
 
     /// A distinct 32-byte seed per test, from one byte.
@@ -783,6 +784,7 @@ mod tests {
             renewal_provider_key: None,
             require_auth: Some(false),
             lazy_cert_distribution: Some(true),
+            encryption: None,
         };
         let encoded = RecordCodec.encode(&record).unwrap();
         // Set: ANCHOR (1), REQUIRE_AUTH_SET (3), LAZY_SET (5), LAZY (6).
@@ -840,6 +842,7 @@ mod tests {
             renewal_provider_key: Some([0xD4; 32]),
             require_auth: Some(true),
             lazy_cert_distribution: Some(false),
+            encryption: None,
         };
 
         let encoded = RecordCodec.encode(&record).unwrap();
@@ -872,6 +875,7 @@ mod tests {
                 renewal_provider_key: (bits & 8 != 0).then_some([4u8; 32]),
                 require_auth: None,
                 lazy_cert_distribution: None,
+                encryption: None,
             };
 
             let encoded = RecordCodec.encode(&record).unwrap();
@@ -892,6 +896,7 @@ mod tests {
                 let record = NodeRecord {
                     require_auth,
                     lazy_cert_distribution: lazy,
+                    encryption: None,
                     ..NodeRecord::fresh(seed(0x55))
                 };
 
@@ -926,6 +931,57 @@ mod tests {
                 .checkpoint_unix,
             u64::MAX - 1
         );
+    }
+
+    /// A stored encryption mode survives a round trip, in a version 3 record
+    /// with one more byte.
+    #[test]
+    fn the_encryption_mode_round_trips() {
+        for mode in [Mode::Check, Mode::Strict] {
+            let record = NodeRecord {
+                encryption: Some(mode),
+                ..NodeRecord::fresh(seed(0x57))
+            };
+
+            let encoded = RecordCodec.encode(&record).unwrap();
+
+            assert_eq!(encoded.as_ref()[0], ENCRYPTION_VERSION);
+            assert_eq!(encoded.as_ref().len(), RECORD_HEADER_LEN + 1);
+            assert_eq!(RecordCodec.decode(encoded.as_ref()), Ok(record));
+        }
+    }
+
+    /// With encryption off the record is still version 2, byte for byte, so a
+    /// firmware rollback can read it rather than erasing the identity.
+    #[test]
+    fn a_record_without_encryption_stays_version_two() {
+        let encoded = RecordCodec.encode(&NodeRecord::fresh(seed(0x58))).unwrap();
+        assert_eq!(encoded.as_ref()[0], RECORD_VERSION);
+        assert_eq!(encoded.as_ref().len(), RECORD_HEADER_LEN);
+    }
+
+    /// A mode byte this build does not know, and a version 3 record with no
+    /// mode byte, are both refused rather than read as "off".
+    #[test]
+    fn decode_rejects_a_bad_or_missing_encryption_mode() {
+        let record = NodeRecord {
+            encryption: Some(Mode::Strict),
+            ..NodeRecord::fresh(seed(0x59))
+        };
+        let mut blob = RecordCodec.encode(&record).unwrap().as_ref().to_vec();
+
+        for bad in [0u8, 3, 0xFF] {
+            *blob.last_mut().unwrap() = bad;
+            assert_eq!(
+                RecordCodec.decode(&blob),
+                Err(RecordCodecError::UnknownEncryption(bad))
+            );
+        }
+        blob.pop();
+        assert!(matches!(
+            RecordCodec.decode(&blob),
+            Err(RecordCodecError::WrongLength { .. })
+        ));
     }
 
     /// A blob from a format this build does not understand fails closed,

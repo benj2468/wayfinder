@@ -4038,6 +4038,43 @@ mod tests {
         }
     }
 
+    /// The encryption setting reaches the provider from the wire. Unspecified
+    /// leaves it alone, and a value this build does not know is refused.
+    #[test]
+    fn set_config_decodes_the_encryption_setting() {
+        use crate::wayfinder::v1alpha::EncryptionSetting as Wire;
+
+        let mut service = WayfinderService::new(MockProvider::default());
+        for (wire, want) in [
+            (Wire::Unspecified, None),
+            (Wire::Off, Some(EncryptionSetting::Off)),
+            (Wire::Check, Some(EncryptionSetting::Check)),
+            (Wire::Strict, Some(EncryptionSetting::Strict)),
+        ] {
+            service.handle(WayfinderRequest {
+                request: Some(RequestKind::SetConfig(SetConfigRequest {
+                    config: Some(RuntimeConfig {
+                        encryption: wire as i32,
+                        ..Default::default()
+                    }),
+                })),
+            });
+            let got = service.provider.last_set_config.take().unwrap().encryption;
+            assert_eq!(got, want, "{wire:?}");
+        }
+
+        let response = service.handle(WayfinderRequest {
+            request: Some(RequestKind::SetConfig(SetConfigRequest {
+                config: Some(RuntimeConfig {
+                    encryption: 99,
+                    ..Default::default()
+                }),
+            })),
+        });
+        assert!(matches!(response.response, Some(ResponseKind::Error(_))));
+        assert!(service.provider.last_set_config.is_none());
+    }
+
     /// **`installer_unix` reaches the provider from the wire, on both request
     /// kinds that carry it.**
     ///

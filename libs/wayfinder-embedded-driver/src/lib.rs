@@ -3106,6 +3106,27 @@ mod restore_tests {
         );
     }
 
+    /// A stored encryption mode is in force as soon as the record is restored,
+    /// also when its credential is refused: plain user data must not go out.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn restore_applies_the_stored_encryption_mode() {
+        use wayfinder::linksec::Mode;
+
+        let now = Duration::from_secs(30);
+        let record = NodeRecord {
+            encryption: Some(Mode::Strict),
+            ..NodeRecord::fresh([0x24; 32])
+        };
+        let mut driver = driver_at(now, record.mac());
+        driver.seed_encryption([9; 32]);
+        assert_eq!(driver.router.encryption(), None, "seeding turns nothing on");
+
+        driver.restore(&record);
+
+        assert_eq!(driver.router.encryption(), Some(Mode::Strict));
+    }
+
     /// A record with no provider arms no renewal: the board asks nobody rather
     /// than reaching back to an authority it may have left.
     #[test]

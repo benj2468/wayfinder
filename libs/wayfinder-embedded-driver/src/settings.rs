@@ -240,10 +240,12 @@ mod tests {
     use alloc::vec::Vec;
     use core::cell::RefCell;
     use std::rc::Rc;
+    use wayfinder::linksec::Mode;
     use wayfinder::wayfinder_auth::Keypair;
     use wayfinder::wayfinder_auth::MembershipCert;
     use wayfinder::wayfinder_auth::RevocationRecord;
     use wayfinder::wayfinder_auth::TrustAnchor;
+    use wayfinder_protos::service::EncryptionSetting;
     use wayfinder_server::NodeIdentity;
     use wayfinder_server::NodeSettings;
     use wayfinder_server::SettingsStore;
@@ -339,6 +341,42 @@ mod tests {
         let (record, _) =
             load_or_init_record(store, || panic!("already provisioned"), &mut buf).unwrap();
         RecordSettings::new(record)
+    }
+
+    /// The encryption setting lands in the record, survives a later write,
+    /// and "off" leaves the record without one.
+    #[test]
+    fn the_encryption_setting_persists_across_writes() {
+        let (mut store, medium) = fresh(0x12);
+        assert!(store.keeps_encryption());
+
+        store
+            .persist(NodeSettings {
+                encryption: Some(EncryptionSetting::Strict),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .persist(NodeSettings {
+                identity: Some(identity(0x13)),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut reloaded = reload(medium);
+        assert_eq!(reloaded.record().encryption, Some(Mode::Strict));
+        assert_eq!(
+            reloaded.settings().encryption,
+            Some(EncryptionSetting::Strict)
+        );
+
+        reloaded
+            .persist(NodeSettings {
+                encryption: Some(EncryptionSetting::Off),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(reloaded.record().encryption, None);
     }
 
     /// A `NodeIdentity` naming `seed_byte`'s seed, with well-formed blobs.

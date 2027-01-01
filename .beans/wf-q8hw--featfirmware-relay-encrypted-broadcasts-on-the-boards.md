@@ -1,14 +1,14 @@
 ---
 # wf-q8hw
 title: 'feat(firmware): relay encrypted broadcasts on the boards'
-status: todo
+status: in-progress
 type: feature
 priority: high
 tags:
     - effort::M
     - agent::firmware
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-31T13:53:56Z
+updated_at: 2027-01-01T16:04:11Z
 parent: wf-w1rg
 blocked_by:
     - wf-b7rd
