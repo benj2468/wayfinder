@@ -400,6 +400,16 @@ fn a_plain_frame_of_the_sealed_type_is_dropped() {
     assert_eq!(net.stats(A).unsent, 1);
 }
 
+/// Design 70 §3.2: a host frame of the sealed type never leaves plain, to a
+/// group address either.
+#[test]
+fn a_group_frame_of_the_sealed_type_is_dropped() {
+    let mut net = Net::new(Mode::Strict, &[A, B]);
+    net.send(A, &eth(BROADCAST, mac(A), SEALED_ETHERTYPE, SECRET));
+    assert!(net.wire.is_empty());
+    assert_eq!(net.stats(A).unsent, 1);
+}
+
 #[test]
 fn broadcast_passes_unchanged() {
     let mut net = Net::new(Mode::Strict, &[A, B]);
