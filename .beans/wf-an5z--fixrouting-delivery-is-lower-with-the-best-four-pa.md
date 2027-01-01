@@ -88,7 +88,9 @@ Four busiest relays captured and dropping data, `failing_fields.run_one` at
 
 The prototype the bean set as its bar delivered 0.479 against 0.379
 (+10.0 [+5.5, +15.5], tick). The built router reaches the same level under tick
-timing, and the intervals overlap. The best four paths' loss against the first
-four (0.448 → 0.350) is more than won back. What remains is that about half of
+timing, and the intervals overlap. The rule gains 7 to 8 points here; the best
+four paths lost about 10 against the first four (0.448 → 0.350) on
+`compromised_sweep.py`'s unsigned episodes, which are not like for like with these,
+and the first four paths were not run on these fields. What remains is that about half of
 the packets still cross a captured radio (wf-izh1); of several failing hops,
 choosing the one that delivers most is wf-7rb2. Recorded in design 71 §11.

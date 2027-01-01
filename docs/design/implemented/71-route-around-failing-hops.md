@@ -471,7 +471,7 @@ on one OGM schedule (`--mac-offset 0`), 89 to 239 s, 95% intervals over seeds:
 
 Under §4's tick timing the built router delivers what the prototype did (0.477
 against 0.479, 0.453 against 0.448), and the gains' intervals overlap §4's. Under
-arrival timing, which the drivers use, it gains 1 to 3 points less. Loops stay at
+arrival timing, which the drivers use, it gains 1.3 and 1.9 points less. Loops stay at
 0.01% or under.
 
 **When both hops fail, the worst one can win.** §5's "every hop reads bad" returns
