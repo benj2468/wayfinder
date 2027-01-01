@@ -1,7 +1,8 @@
 # 73: Say on the wire that a route was given up
 
 **Status:** Accepted (#660), with every recommendation in §9. Step 1 is built
-(`wf-rjwp`), with the two narrowings in §10.1. Step 2 is not (`wf-3vay`).
+(`wf-rjwp`), with the two narrowings in §10.1. Step 2 is deferred
+(`wf-3vay`, decision 3): #726 built it and was not merged.
 
 **Scope:** the advert a relay passes on and next-hop selection
 (`libs/batman`: `wire.rs`, `engine.rs`), then, as a second step, one small
@@ -411,6 +412,20 @@ SF7 takes 1.8 s, and by the same ratio about 91% is delivered.
    stand-in and on the answer times of §6: worth it up to about SF9 at the default
    advert interval, and little at SF12. If the red-team case does not confirm it,
    step 2 is not merged.
+   *Decided (Ben, 2027-01-01):* **deferred, not rejected.** #726 built it and held
+   both forged cases, but it is not merged, for four reasons:
+   - It adds a second question and answer between neighbours, beside design 36's
+     proof, where routing should stay on what adverts say.
+   - It protects only the asking node's own forwarding. What the nodes behind it
+     deliver is not measured, and the likely fix (re-flooding the vouched number)
+     adds airtime.
+   - It costs 2,644 B of flash on the WL55.
+   - A forged mark is the extreme case of the TQ forgery that design 09 already
+     accepts.
+
+   Before it comes back, compare it with authenticating the relay hop in the
+   advert itself (a tag for each neighbour, or a truncated one). That would close
+   forged TQ, marks and senders together. #726's branch keeps the code.
 4. **Believe a mark until it is answered** (§4). *Recommended:* yes. The other way
    round, honest nodes that share a relay could loop until each answer came.
 5. **Drop the guess for status 1 later.** *Recommended:* keep it, with rule 1,
