@@ -27,6 +27,6 @@ blocked_by:
   restarted with encryption on, and ping each other's computed address. It captures the
   mesh frames: the ping's payload is readable before encryption is on, and not after. Passed on an aarch64 Linux
   host with images made from host debug builds. The `containers/Dockerfile` images were not built
-  there (disk), and CI does not run the script.
+  there (disk), and nothing runs the script yet: wf-y8fh is infra's bean for that.
 - Not for `node-vpn.yml`: its tunnel MTU leaves too little (filed as its own bean).
   `node-ble.yml` has no local egress, so nothing to seal.

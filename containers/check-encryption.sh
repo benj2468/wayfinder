@@ -24,13 +24,16 @@ seed=/var/lib/wayfinder/identity.seed
 tools=$project-tools
 marker=WAYFINDERPLAINTX
 marker_hex=$(printf %s "$marker" | od -An -tx1 | tr -d ' \n')
+built=("$tools") # images this script made, removed at exit
 
 if [ -z "${WAYFINDER_TAP_IMAGE:-}" ]; then
     WAYFINDER_TAP_IMAGE=$project-tap
+    built+=("$WAYFINDER_TAP_IMAGE")
     docker build -f "$repo/containers/Dockerfile" --target tap -t "$WAYFINDER_TAP_IMAGE" "$repo"
 fi
 if [ -z "${WAYFINDER_CTL_IMAGE:-}" ]; then
     WAYFINDER_CTL_IMAGE=$project-ctl
+    built+=("$WAYFINDER_CTL_IMAGE")
     docker build -f "$repo/containers/Dockerfile" --target ctl -t "$WAYFINDER_CTL_IMAGE" "$repo"
 fi
 
@@ -76,6 +79,7 @@ cleanup() {
         compose logs --tail 40 >&2 || true
     fi
     compose --profile cli down -v --remove-orphans >/dev/null 2>&1 || true
+    docker image rm "${built[@]}" >/dev/null 2>&1 || true
     rm -rf "$work"
     exit "$status"
 }
@@ -160,7 +164,8 @@ compose up -d --force-recreate a b
 for n in a b; do
     try 60 computed_address "$n"
     # The line node.yml tells the operator to look for.
-    compose logs "$n" | grep -q "end-to-end encryption on"
+    # Not grep -q: exiting at the first match would SIGPIPE compose under pipefail.
+    compose logs "$n" | grep "end-to-end encryption on" >/dev/null
 done
 a=$(computed_address a)
 b=$(computed_address b)
