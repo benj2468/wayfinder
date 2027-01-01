@@ -51,7 +51,9 @@
 use std::time::Duration;
 
 use leptos::prelude::*;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMode;
 use wayfinder_protos::wayfinder::v1alpha::GetSecurityStatusResponse;
+use wayfinder_protos::wayfinder::v1alpha::InterfaceThroughput;
 
 use crate::api::request_enrollment;
 use crate::api::reveal_enrollment_token;
@@ -68,6 +70,7 @@ use crate::components::widgets::RowMoreHeader;
 use crate::enroll::EnrollmentOutcome;
 use crate::enroll::ProviderTarget;
 use crate::format;
+use crate::snapshot::NodeSnapshot;
 
 /// How long to wait before asking a provider again about a request it is
 /// holding for approval.
@@ -326,6 +329,18 @@ pub fn Security() -> impl IntoView {
                 }}
             </Panel>
 
+            <Panel title="Encryption">
+                {move || {
+                    dash.snapshot
+                        .with(|s| match s.as_ref() {
+                            Some(s) => encryption_report(s).into_any(),
+                            None => {
+                                view! { <Empty message="Waiting for the node…" /> }.into_any()
+                            }
+                        })
+                }}
+            </Panel>
+
             {move || {
                 // A read-only account is not the one that decides which mesh
                 // this node belongs to, and the node refuses the enrollment
@@ -500,6 +515,80 @@ pub fn Security() -> impl IntoView {
             }}
         </div>
     }
+}
+
+/// What the node encrypts, which members it has no session with yet, and
+/// which links have carried plain traffic.
+fn encryption_report(s: &NodeSnapshot) -> AnyView {
+    let enc = &s.encryption;
+    let mode = enc.mode();
+    if mode == EncryptionMode::Unspecified {
+        return view! {
+            <Field label="Encryption" value="Off" />
+            <p class="wf-note">"This node does not encrypt traffic."</p>
+        }
+        .into_any();
+    }
+    let value = if mode == EncryptionMode::Check {
+        "On, but plain traffic is still allowed"
+    } else {
+        "On"
+    };
+    let members = match &enc.end_to_end {
+        None => view! {
+            <p class="wf-note">
+                "This node does not encrypt unicast end to end, so no member is covered that way."
+            </p>
+        }
+        .into_any(),
+        Some(_) if enc.members.is_empty() => {
+            view! { <Field label="Members" value="No other members yet" /> }.into_any()
+        }
+        Some(_) => {
+            let open: Vec<String> = enc
+                .members
+                .iter()
+                .filter(|m| !m.encrypted)
+                .map(|m| format::id(&m.mac))
+                .collect();
+            // A session starts with the first unicast, so a member without one
+            // has had nothing sent to it plain; only the link counters say that.
+            if open.is_empty() {
+                view! { <Field label="Members" value="Every member has a session" /> }.into_any()
+            } else {
+                view! { <Field label="No session yet" value=open.join(", ") mono=true /> }
+                    .into_any()
+            }
+        }
+    };
+    let links = enc
+        .links
+        .iter()
+        .map(|l| {
+            let name = s
+                .throughput
+                .interfaces
+                .iter()
+                .find(|t: &&InterfaceThroughput| t.iface_idx == l.iface_idx)
+                .map_or("", |t| t.iface_name.as_str());
+            // Plain traffic outranks the key count: it did leave unprotected.
+            let state = if l.plain_frames_sent > 0 || l.plain_frames_accepted > 0 {
+                "Not covered: plain traffic has passed since the node started"
+            } else if l.keys_held == 0 {
+                "No neighbor keys yet"
+            } else {
+                "Covered"
+            };
+            let label = format::iface_label(name, l.iface_idx);
+            view! { <Field label=label value=state /> }
+        })
+        .collect_view();
+    view! {
+        <Field label="Encryption" value=value />
+        {members}
+        {links}
+    }
+    .into_any()
 }
 
 /// Ask a provider to admit this node to its mesh.

@@ -51,6 +51,10 @@ use wayfinder_protos::service::RuntimeConfigData;
 use wayfinder_protos::service::SecurityStatusData;
 use wayfinder_protos::service::TableOccupancyData;
 use wayfinder_protos::service::TokenUpdate;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionLink;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMember;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMode;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
 use wayfinder_protos::wayfinder::v1alpha::WayfinderRequest;
 use wayfinder_protos::wayfinder::v1alpha::WayfinderResponse;
 use wayfinder_server::MeshAuthority;
@@ -546,6 +550,23 @@ impl RouterReads for Mock {
                 }],
             }],
             ..Default::default()
+        }
+    }
+
+    fn encryption_status(&self) -> EncryptionStatus {
+        EncryptionStatus {
+            mode: EncryptionMode::Check as i32,
+            members: vec![EncryptionMember {
+                mac: vec![0, 0, 0, 0, 0, 3],
+                ..Default::default()
+            }],
+            links: vec![EncryptionLink {
+                iface_idx: 0,
+                keys_held: 1,
+                plain_frames_sent: 2,
+                ..Default::default()
+            }],
+            end_to_end: Some(Default::default()),
         }
     }
 

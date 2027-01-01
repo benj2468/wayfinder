@@ -78,6 +78,8 @@ async fn snapshot_reads_every_table_from_a_real_node() {
     assert_eq!(metrics.neighbor_count, 1);
 
     assert!(snap.security.is_some(), "security posture was fetched");
+    assert_eq!(snap.encryption.members.len(), 1);
+    assert_eq!(snap.encryption.links.len(), 1);
 }
 
 /// A non-provider node errors the enrollment RPCs. That has to read as "no
