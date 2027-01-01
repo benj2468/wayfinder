@@ -657,9 +657,6 @@ impl CertAuthority {
     /// as taken. Revoked and lapsed holders, and people's sessions, do not
     /// hold an address.
     fn ipv4_bits_taken(&self, mac: Mac, ed: &[u8; 32]) -> bool {
-        if !ed.is_empty() {
-            return false;
-        }
         let host = computed_ipv4_host(ed);
         let now = self.now_unix();
         let holds = |other: &[u8]| {

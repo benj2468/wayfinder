@@ -23,8 +23,8 @@ pub fn address_hash(ed_pubkey: &[u8; 32]) -> [u8; 32] {
 /// [`COMPUTED_IPV4_BITS`] bits of [`address_hash`]. The rest is the operator's
 /// range. Two keys can share them, so the authority refuses the second.
 pub fn computed_ipv4_host(ed_pubkey: &[u8; 32]) -> u32 {
-    let _ = address_hash(ed_pubkey);
-    0
+    let h = address_hash(ed_pubkey);
+    u32::from_be_bytes([h[0], h[1], h[2], h[3]]) >> (32 - COMPUTED_IPV4_BITS)
 }
 
 #[cfg(test)]

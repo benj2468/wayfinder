@@ -274,7 +274,8 @@ impl Encryptor {
 
     /// Give each member the IPv4 address computed from its key, in the /10 that
     /// starts at `range`.
-    pub fn ipv4_range(self, _range: Ipv4Addr) -> Self {
+    pub fn ipv4_range(mut self, range: Ipv4Addr) -> Self {
+        self.claims.range = Some(range);
         self
     }
 

@@ -33,8 +33,7 @@ const RANGE_MASK: u32 = u32::MAX << COMPUTED_IPV4_BITS;
 /// The IPv4 address of the node whose identity key is `ed_pubkey`, in the
 /// range (`/10`, see [`IPV4_PREFIX_LEN`]) that `range` is in.
 pub fn computed_ipv4(range: Ipv4Addr, ed_pubkey: &[u8; 32]) -> Ipv4Addr {
-    let _ = computed_ipv4_host(ed_pubkey);
-    range
+    ((u32::from(range) & RANGE_MASK) | computed_ipv4_host(ed_pubkey)).into()
 }
 
 /// The first address of the computed range that `a` would be in.
