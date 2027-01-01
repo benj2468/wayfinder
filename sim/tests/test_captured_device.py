@@ -22,6 +22,8 @@ from captured_device import (
     TEAM,
     build_simulation,
     run_capture,
+    run_sweep,
+    showcase,
 )
 
 
@@ -68,3 +70,17 @@ def test_a_packet_in_flight_at_the_exclusion_is_not_accepted_after_it():
     # Told directly, every member excludes the radio at once, with a packet it
     # had already sent still crossing the mesh.
     assert run_capture(0, notify=None, joiners=False).accepted_after_exclusion == 0
+
+
+def test_the_page_quotes_the_joiners_over_the_sweep_not_one_run(run):
+    """wf-t3q6: the outsider and new-member headlines came from the drawn run
+    alone, while the page's other headline was a median over the sweep."""
+    sweep = run_sweep((0, 1))
+    hq_only = sweep[0]
+    assert all(r.outsider_flows for r in hq_only.runs)
+    page = showcase(run, sweep)
+    _, outsiders, newcomer = page.headlines
+    sent = sum(len(r.outsider_flows[n].sent) for r in hq_only.runs for n in OUTSIDERS)
+    assert outsiders.value == "0"
+    assert f"of {sent} sent" in outsiders.detail and "over 2 runs" in outsiders.detail
+    assert "median over 2 runs" in newcomer.detail
