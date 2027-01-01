@@ -457,7 +457,22 @@ over seeds:
 | 4 | drop data and reports | 0.360 | 0.424 | +6.5 [+3.3, +10.5] |
 | 4 | the waiting dropper (16 frames, 25%) | 0.690 | 0.684 | -0.6 [-1.5, +0.3] |
 
-The rest of §4 and §5 is not measured again yet (`wf-izh1`).
+The rest of §4 and §5 is measured on the built router in `wf-izh1`'s scripts
+(`failing_fields.py`, `shared_relay.py`, `chosen_flow.py`). §4's own table, again on
+the built router at `10801045`: `failing_fields.run_one`, four captured, seeds 0-19
+on one OGM schedule (`--mac-offset 0`), 89 to 239 s, 95% intervals over seeds:
+
+| timing | what they do | before | with the rule | change, points |
+|---|---|---|---|---|
+| tick | drop data | 0.396 | 0.477 | +8.1 [+4.2, +12.5] |
+| tick | drop data and reports | 0.396 | 0.453 | +5.8 [+2.5, +9.1] |
+| arrival | drop data | 0.366 | 0.434 | +6.8 [+3.6, +10.8] |
+| arrival | drop data and reports | 0.366 | 0.406 | +3.9 [+2.3, +5.6] |
+
+Under §4's tick timing the built router delivers what the prototype did (0.477
+against 0.479, 0.453 against 0.448), and the gains' intervals overlap §4's. Under
+arrival timing, which the drivers use, it gains 1.3 and 1.9 points less. Loops stay at
+0.01% or under.
 
 **When both hops fail, the worst one can win.** §5's "every hop reads bad" returns
 the usual order. In one run of `delivery_reports.py` that put a flow back on a relay

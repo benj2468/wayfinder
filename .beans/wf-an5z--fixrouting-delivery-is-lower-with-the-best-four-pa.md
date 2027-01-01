@@ -1,13 +1,13 @@
 ---
 # wf-an5z
 title: 'fix(routing): delivery is lower with the best four paths when the busiest relays are captured'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - agent::routing
 created_at: 2026-12-24T21:06:47Z
-updated_at: 2026-12-31T14:06:43Z
+updated_at: 2026-12-31T23:49:55Z
 ---
 
 🤖 **routing-engineer**: measured by the ml-engineer in the peer review of design 43's pull request (#563, wf-230).
@@ -66,3 +66,31 @@ Routing has to learn that data does not arrive. Design 46's delivery reports now
 #596 does not cover this case. Its check asks the next hop how much it received, and a captured member receives everything before dropping it.
 
 🤖 **routing-engineer**: that proposal is `docs/design/implemented/71-route-around-failing-hops.md`, and `wf-mg58` builds it. A prototype delivers 48% with the four busiest captured, against 38% today, over 89 to 239 s. This bean closes once the built router shows the same. It is built. Over 25 to 89 s it delivers 43.4% with four captured, against 36.0% before, and `wf-izh1` measures the rest.
+
+## Summary of Changes
+
+🤖 **routing-engineer**: closed on the built router's numbers, no code change.
+Design 71's rule (#652) does it: `CentralRouter` marks a first hop failing from
+delivery reports (`libs/wayfinder/src/tracked.rs:303` and `:327`, calling
+`BatmanEngine::note_failing`), and `select_path` ranks it last
+(`libs/batman/src/engine.rs:396`). It runs on any router built with tracked
+destinations and `track_data` on for the link (management API,
+`libs/wayfinder-server/src/adapter.rs:1885`); no board tracks delivery yet
+(wf-s9gc).
+
+Four busiest relays captured and dropping data, `failing_fields.run_one` at
+10801045, seeds 0-19, `--mac-offset 0`, 89 to 239 s, 95% intervals over seeds:
+
+| timing | before | with the rule | change, points |
+|---|---|---|---|
+| tick | 0.396 | 0.477 | +8.1 [+4.2, +12.5] |
+| arrival | 0.366 | 0.434 | +6.8 [+3.6, +10.8] |
+
+The prototype the bean set as its bar delivered 0.479 against 0.379
+(+10.0 [+5.5, +15.5], tick). The built router reaches the same level under tick
+timing, and the intervals overlap. The rule gains 7 to 8 points here; the best
+four paths lost about 10 against the first four (0.448 → 0.350) on
+`compromised_sweep.py`'s unsigned episodes, which are not like for like with these,
+and the first four paths were not run on these fields. What remains is that about half of
+the packets still cross a captured radio (wf-izh1); of several failing hops,
+choosing the one that delivers most is wf-7rb2. Recorded in design 71 §11.
