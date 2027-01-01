@@ -1,7 +1,7 @@
 ---
 # wf-r5on
 title: 'feat(nix): encrypt traffic on the orin'
-status: todo
+status: in-progress
 type: feature
 priority: normal
 tags:
@@ -25,3 +25,22 @@ Done when:
 - unicast between the Orin and another TAP node crosses a relay that cannot read it
 - a machine behind the Orin's port is reached under `check` and counted as plain, until wf-cl1m
 - the Orin takes part in a `strict` mesh, tested on the board
+
+## Progress
+
+Done:
+
+- `nix/machines/orin-nano` uses a TAP egress (`wayfinder0`). `bridge-tap.sh` puts it in `br0` with the Ethernet port after each start of the node, gives `br0` the node's mesh MAC so the Orin's own unicast is sealed end to end, and moves the computed address to `br0`.
+- The installed system (`system.nix`) has `encryption: {mode: check}` and an `auth` block. The live installer has neither.
+- The bridge drops mesh traffic to the dashboard and dnsmasq, which `RawL2Egress` never exposed to the mesh. SSH and the management API (both authenticated) are now reachable from the mesh.
+- `bridge-tap-test.sh` checks the script in a network namespace (`unshare -rnm`). It is not wired into CI.
+- `nix eval` and `nix build --dry-run` of both Orin configurations pass.
+
+Before deploying: the installed node does not start until `node.cert`, `anchor` and `identity.seed` are in `/var/lib/wayfinder`, since encryption refuses a node with no certificate. The Orin has no `runtime_state_path`, so an enrollment over the management API would not have survived a restart either.
+
+Left (hardware freeze, nothing built or run on the board):
+
+- unicast through a relay that cannot read it, shown with the Orin
+- a machine behind the port reached under `check`: the mesh-to-machine direction looks broken in the router, see the bug filed with this change
+- the Orin in a strict mesh
+- whether the Jetson kernel has nftables' bridge family. Without it the node's start fails and the TAP is never bridged.

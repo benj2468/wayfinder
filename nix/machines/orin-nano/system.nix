@@ -7,6 +7,23 @@
 # generate them from the partition layout, so the mounts the system boots with
 # are the same declaration the installer partitioned from.
 {
+  # Encrypt unicast end to end (design 70). `check`, not `strict`: machines on
+  # the Ethernet port have no key, and their traffic goes plain and is counted
+  # until wf-cl1m. Members that encrypt are still never sent plain.
+  #
+  # Only the installed system: encryption needs a certificate, which the live
+  # stick has none of. The node will not start until these three files exist,
+  # made with `wayfinder-ctl cert` (`keygen`, `issue`, and the mesh's `anchor`)
+  # and owned by `wayfinder`. The Ethernet port and SSH work meanwhile.
+  services.wayfinder.nodes.wayfinder.config = {
+    encryption.mode = "check";
+    auth = {
+      seed_path = "/var/lib/wayfinder/identity.seed";
+      cert_path = "/var/lib/wayfinder/node.cert";
+      trust_anchor_path = "/var/lib/wayfinder/anchor";
+    };
+  };
+
   # The devkit's UEFI firmware lives in QSPI flash, so this is an ordinary EFI
   # boot: systemd-boot in the ESP that `disk.nix` mounts at /boot. Writable EFI
   # variables let it register its own boot entry — the Orin supports this
