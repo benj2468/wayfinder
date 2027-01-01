@@ -1,0 +1,318 @@
+//! Design 27 §11's exchange tests, as design 70 §3.3 changes them.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::*;
+use interfaces::frame::Mac;
+use wayfinder_auth::Authority;
+use wayfinder_linksec::Refusal;
+
+/// The link header in front of a body.
+const LINK_HEADER: usize = 14;
+
+fn lens(frames: &[Frame]) -> Vec<usize> {
+    frames.iter().map(|f| f.body.len() + LINK_HEADER).collect()
+}
+
+/// Ask for `a`'s current key: the request `b` emits on hearing a frame.
+fn request(a: &mut Node, b: &mut Node, now: u64) -> Frame {
+    let f = a.broadcast(b"x");
+    let (got, mut out) = b.hear(&f, now);
+    assert_eq!(got, Err(Refusal::NoSa));
+    assert_eq!(out.len(), 1);
+    out.remove(0)
+}
+
+#[test]
+fn first_contact_keys_both_ways_in_three_messages_at_the_specified_sizes() {
+    let (mut a, mut b) = pair();
+    let msgs = exchange(&mut a, &mut b, 0);
+    // KeyReq with certificate, KeyResp with certificate and `want`, KeyResp.
+    assert_eq!(lens(&msgs), [194, 278, 114]);
+    assert!(b.hear(&a.broadcast(b"a"), 1).0.is_ok());
+    assert!(a.hear(&b.broadcast(b"b"), 1).0.is_ok());
+}
+
+#[test]
+fn on_ble_every_message_fits_270_bytes() {
+    let mut a = node_of(&authority(), 2, 1, BLE);
+    let mut b = node_of(&authority(), 3, 1, BLE);
+    a.learn(&b);
+    b.learn(&a);
+    let msgs = exchange(&mut a, &mut b, 0);
+    // `want` would make 278: the answer goes alone and asks separately. The
+    // separate request carries `a`'s certificate, so its answer does too.
+    assert_eq!(lens(&msgs), [194, 262, 194, 262]);
+    assert!(lens(&msgs).iter().all(|&n| n <= 270));
+    assert!(a.hear(&b.broadcast(b"b"), 1).0.is_ok());
+}
+
+#[test]
+fn later_exchanges_omit_the_certificates() {
+    let (mut a, mut b) = pair();
+    exchange(&mut a, &mut b, 0);
+    // A new neighbour's revocation mints new keys on both.
+    a.sec.on_revocation([9; 8], 1);
+    let msgs = exchange(&mut a, &mut b, 400_000);
+    assert_eq!(lens(&msgs), [46, 114]);
+}
+
+#[test]
+fn a_replayed_response_does_not_answer_a_new_request() {
+    let (mut a, mut b) = pair();
+    let req = request(&mut a, &mut b, 0);
+    let (_, old) = a.hear(&req, 0);
+    let newer = request(&mut a, &mut b, 400_000);
+    assert_ne!(newer, req);
+    assert_eq!(b.hear(&old[0], 400_000).0, Err(Refusal::Unsolicited));
+    assert_eq!(b.sec.keys_held(), 0);
+}
+
+#[test]
+fn of_two_responses_only_the_newest_requests_installs_and_windows_never_lower() {
+    let (mut a, mut b) = pair();
+    let r1 = request(&mut a, &mut b, 0);
+    let (_, resp1) = a.hear(&r1, 0);
+    let between = a.broadcast(b"between");
+    let r2 = request(&mut a, &mut b, 400_000);
+    let (_, resp2) = a.hear(&r2, 400_000);
+    assert_eq!(b.hear(&resp2[0], 400_000).0, Ok(None));
+    assert_eq!(b.hear(&resp1[0], 400_000).0, Err(Refusal::Unsolicited));
+    assert_eq!(b.hear(&between, 400_000).0, Err(Refusal::Late));
+}
+
+#[test]
+fn a_response_wrapped_for_another_pair_does_not_open() {
+    let (mut a, mut b) = pair();
+    let req = request(&mut a, &mut b, 0);
+    let (_, resp) = a.hear(&req, 0);
+    // Flip a byte of the wrapped key, and of the header it authenticates.
+    let len = resp[0].body.len();
+    for i in [len - 1, len - 20, 3, 20] {
+        let mut bad = resp[0].clone();
+        bad.body[i] ^= 1;
+        assert!(b.hear(&bad, 0).0.is_err(), "byte {i}");
+        assert_eq!(b.sec.keys_held(), 0);
+    }
+    // A pairwise key that is not the one the response was wrapped under.
+    let good = b.members.cache[&a.mac.0];
+    b.members.cache.get_mut(&a.mac.0).unwrap().key = [5; 32];
+    assert_eq!(b.hear(&resp[0], 0).0, Err(Refusal::NotValid));
+    b.members.cache.insert(a.mac.0, good);
+    assert_eq!(b.hear(&resp[0], 0).0, Ok(None), "the request still stands");
+}
+
+#[test]
+fn a_certificate_that_does_not_name_the_sender_is_refused_both_ways() {
+    let (mut a, mut b) = pair();
+    let mut m = node(4);
+    m.learn(&a);
+    m.learn(&b);
+    // M answers B's request to A, claiming to be A.
+    let req = request(&mut a, &mut b, 0);
+    let mut to_m = req.clone();
+    to_m.dst = m.mac;
+    let (got, mut resp) = m.hear(&to_m, 0);
+    assert_eq!(got, Ok(None));
+    resp[0].src = a.mac;
+    assert_eq!(b.hear(&resp[0], 0).0, Err(Refusal::Untrusted));
+    assert_eq!(b.sec.keys_held(), 0);
+    // M replays B's request as its own.
+    let mut forged = req.clone();
+    forged.src = m.mac;
+    let (got, out) = a.hear(&forged, 0);
+    assert_eq!(got, Err(Refusal::Untrusted));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_revoked_or_wrong_mesh_certificate_is_refused_before_any_x25519() {
+    let (mut a, mut b) = pair();
+    let stranger_ca = Authority::from_seed(&[8; 32], MESH);
+    let mut stranger = node_of(&stranger_ca, 6, 1, RADIO);
+    stranger.learn(&a);
+    let f = a.broadcast(b"x");
+    // The stranger asks with a certificate from another mesh's root.
+    let (_, req) = stranger.hear(&f, 0);
+    let before = a.members.agreements.get();
+    assert_eq!(a.hear(&req[0], 0).0, Err(Refusal::Untrusted));
+    assert_eq!(a.members.agreements.get(), before);
+    // B is revoked.
+    a.members.cache.clear();
+    a.members.revoked.insert(b.members.cert.fingerprint());
+    let (_, req) = b.hear(&f, 0);
+    let (got, out) = a.hear(&req[0], 0);
+    assert_eq!(got, Err(Refusal::Untrusted));
+    assert!(out.is_empty());
+    assert_eq!(a.members.agreements.get(), before);
+}
+
+#[test]
+fn need_cert_brings_the_certificate_on_the_retry() {
+    let (mut a, mut b) = pair();
+    exchange(&mut a, &mut b, 0);
+    // A reboots and has not yet heard B's certificate again.
+    let mut a = node_of(&authority(), 2, 2, RADIO);
+    let req = request(&mut a, &mut b, 400_000);
+    assert_eq!(req.body.len() + LINK_HEADER, 46);
+    let (got, need) = a.hear(&req, 400_000);
+    assert_eq!(got, Ok(None));
+    assert_eq!(lens(&need), [33]);
+    let (got, retry) = b.hear(&need[0], 400_000);
+    assert_eq!(got, Ok(None));
+    assert_eq!(lens(&retry), [194]);
+    let (_, resp) = a.hear(&retry[0], 400_000);
+    assert_eq!(b.hear(&resp[0], 400_000).0, Ok(None));
+    assert!(b.hear(&a.broadcast(b"x"), 400_001).0.is_ok());
+}
+
+#[test]
+fn a_repeated_request_or_response_gets_no_second_wrap() {
+    let (mut a, mut b) = pair();
+    let req = request(&mut a, &mut b, 0);
+    let (_, resp) = a.hear(&req, 0);
+    let (got, out) = a.hear(&req, 1);
+    assert_eq!(got, Err(Refusal::Unsolicited));
+    assert!(out.is_empty());
+    let (_, third) = b.hear(&resp[0], 0);
+    assert_eq!(third.len(), 1);
+    let (got, out) = b.hear(&resp[0], 1);
+    assert_eq!(got, Err(Refusal::Unsolicited));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn the_first_unknown_frame_from_a_certified_neighbor_asks_once() {
+    let (mut a, mut b) = pair();
+    let f = a.broadcast(b"x");
+    assert_eq!(b.hear(&f, 0).1.len(), 1);
+    assert!(b.hear(&f, 1).1.is_empty(), "one outstanding request");
+    // A MAC with no verified certificate triggers nothing and costs nothing.
+    let mut stranger = node(7);
+    let (got, out) = b.hear(&stranger.broadcast(b"x"), 2);
+    assert_eq!(got, Err(Refusal::NoSa));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_flood_of_forged_frames_stays_within_the_budget() {
+    let (mut a, mut b) = pair();
+    let f = a.broadcast(b"x");
+    let mut sent = 0;
+    // Ten minutes of forgeries, each naming a fresh key id.
+    for i in 0..6_000u32 {
+        let mut forged = f.clone();
+        forged.body[1..5].copy_from_slice(&i.to_be_bytes());
+        sent += b.hear(&forged, u64::from(i) * 100).1.len();
+    }
+    // One at once, then one every five minutes.
+    assert_eq!(sent, 2);
+}
+
+#[test]
+fn a_flood_of_requests_is_answered_within_the_budget_and_keeps_no_state() {
+    let (mut a, mut b) = pair();
+    let req = request(&mut a, &mut b, 0);
+    let mut answers = 0;
+    for i in 0..200u32 {
+        // Forged: a fresh request nonce each time.
+        let mut forged = req.clone();
+        forged.body[10..14].copy_from_slice(&i.to_be_bytes());
+        answers += a.hear(&forged, u64::from(i)).1.len();
+        // And from MACs nobody certified.
+        forged.src = Mac([2, 0, 0, 0, i as u8, 1]);
+        assert!(a.hear(&forged, u64::from(i)).1.is_empty());
+    }
+    assert_eq!(answers, 1);
+    assert_eq!(a.sec.keys_held(), 0);
+}
+
+#[test]
+fn a_superseded_key_id_is_answered_with_the_current_one_and_not_asked_again() {
+    let (mut a, mut b) = pair();
+    let stale = a.broadcast(b"old key");
+    a.sec.on_revocation([9; 8], 0);
+    let (_, req) = b.hear(&stale, 0);
+    let (_, resp) = a.hear(&req[0], 0);
+    assert_eq!(b.hear(&resp[0], 0).0, Ok(None));
+    assert!(b.hear(&a.broadcast(b"new"), 1).0.is_ok());
+    let (got, out) = b.hear(&stale, 1_000_000);
+    assert_eq!(got, Err(Refusal::NoSa));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_newer_key_retires_the_older() {
+    let (mut a, mut b) = pair();
+    exchange(&mut a, &mut b, 0);
+    let old = a.broadcast(b"old");
+    a.sec.on_revocation([9; 8], 1);
+    exchange(&mut a, &mut b, 400_000);
+    assert_eq!(b.sec.keys_held(), 1);
+    assert_eq!(b.hear(&old, 400_001).0, Err(Refusal::NoSa));
+}
+
+#[test]
+fn a_revocation_drops_that_certificates_keys_mints_new_ones_and_refuses_it() {
+    let (mut a, mut b) = pair();
+    let mut c = node(4);
+    a.learn(&c);
+    c.learn(&a);
+    exchange(&mut a, &mut b, 0);
+    let held = a.sec.keys_held();
+    assert_eq!(held, 1);
+    let key_id = a.sec.key_id(0).unwrap();
+    let fpr = b.members.cert.fingerprint();
+    a.members.revoked.insert(fpr);
+    a.sec.on_revocation(fpr, 1);
+    assert_eq!(a.sec.keys_held(), 0);
+    assert_ne!(a.sec.key_id(0).unwrap(), key_id);
+    assert_eq!(a.hear(&b.broadcast(b"x"), 2).0, Err(Refusal::NoSa));
+    let (_, req) = b.hear(&a.broadcast(b"x"), 400_000);
+    // Without its certificate `a` can only ask for it, and then refuses it.
+    let (_, need) = a.hear(&req[0], 400_000);
+    let (_, retry) = b.hear(&need[0], 400_000);
+    let (got, out) = a.hear(&retry[0], 400_000);
+    assert_eq!(got, Err(Refusal::Untrusted));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_new_revocation_refills_the_budget_and_a_forgotten_neighbor_costs_anew() {
+    let (mut a, mut b) = pair();
+    exchange(&mut a, &mut b, 0);
+    // The one request is spent; a new key of A's must wait five minutes.
+    a.sec.on_revocation([9; 8], 1);
+    let f = a.broadcast(b"x");
+    assert!(b.hear(&f, 10_000).1.is_empty());
+    b.sec.on_revocation([9; 8], 10_000);
+    assert_eq!(b.hear(&f, 10_001).1.len(), 1);
+    b.sec.forget(a.mac);
+    assert_eq!(b.sec.keys_held(), 0);
+}
+
+#[test]
+fn a_full_key_table_refuses_and_evicts_nothing() {
+    let mut hub = node(2);
+    let mut peers: Vec<Node> = (10..19).map(node).collect();
+    // Nine neighbours, room for eight keys.
+    for (i, p) in peers.iter_mut().enumerate() {
+        p.learn(&hub);
+        hub.learn(p);
+        let f = p.broadcast(b"x");
+        let (_, req) = hub.hear(&f, 0);
+        let (_, resp) = p.hear(&req[0], 0);
+        let want = if i < 8 {
+            Ok(None)
+        } else {
+            Err(Refusal::TableFull)
+        };
+        assert_eq!(hub.hear(&resp[0], 0).0, want, "neighbour {i}");
+    }
+    assert_eq!(hub.sec.keys_held(), 8);
+    for p in &mut peers[..8] {
+        assert!(hub.hear(&p.broadcast(b"y"), 1).0.is_ok());
+    }
+    assert_eq!(hub.hear(&peers[8].broadcast(b"y"), 1).0, Err(Refusal::NoSa));
+}

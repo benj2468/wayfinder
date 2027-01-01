@@ -1,14 +1,14 @@
 ---
 # wf-l5cy
 title: 'feat(linksec): sender keys, their exchange and the frame format'
-status: todo
+status: in-progress
 type: feature
 priority: high
 tags:
     - effort::L
     - agent::security
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-31T13:53:57Z
+updated_at: 2027-01-01T15:03:26Z
 parent: wf-w1rg
 ---
 
