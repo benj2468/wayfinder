@@ -42,7 +42,16 @@ Left: wf-1q5e, which needs a decision on the budget of design 70 §3.3.
 
 Not done, and not checked:
 
-- The board-sized router grows 1,992 B (19,360 B), and the embedded driver by two frame buffers, whether or not encryption is on. Board footprint and stack budgets were not run; no board has run this. Boards have no setting yet (wf-q8hw).
+- Encryption is the `encryption` Cargo feature of `wayfinder` and
+  `wayfinder-embedded-driver`, which `wayfinder`'s `std` enables. No board
+  does: wf-q8hw turns it on and pays for it then. Measured locally on the WL55
+  (devShell nightly, against 4298f21b): flash +528 B, statics +40 B, deepest
+  stack chain unchanged. The other boards were not built, CI's toolchain was
+  not used, and no board has run this.
+- `check` mode sends a neighbour that is not known to encrypt the sealed frame
+  and then the plain one. It counts them
+  (`CentralRouter::encryption_sent_plain`); reporting the count is wf-g3sx.
+- The simulator tests were not rerun after the review fixes.
 - Every unicast is sealed, also one whose inner type is `0x88B6`: the exemption belongs with end-to-end sealing (wf-t4nl).
 - A sealed frame is 27 bytes longer. The default TAP MTU subtracts it and the multicast merge counts it; an explicit MTU, or a link's frame cap, is not adjusted.
 - `check` mode forgets that a neighbour has sealed once its adverts time out.
