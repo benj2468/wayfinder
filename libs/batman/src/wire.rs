@@ -132,6 +132,15 @@ pub enum BatmanPacketType {
     /// [`BatmanPacketType::DeliveryReport`] on an open mesh, with no tag.
     /// Header: [`BatmanDeliveryReportOpenPacket`], with no body.
     DeliveryReportOpen = 0x12,
+    /// A node whose next hop is refused asking a proven neighbour whether it
+    /// passed a route on in good order, where a copy from it says the route was
+    /// given up (design 73 §4). Link-local like the next-hop proof, under the
+    /// pairwise trailer. Header: [`BatmanRouteQueryPacket`], with no body.
+    RouteQuestion = 0x13,
+    /// The neighbour's yes to a [`BatmanPacketType::RouteQuestion`]. A
+    /// neighbour that gave the route up sends nothing. Header:
+    /// [`BatmanRouteQueryPacket`], with no body.
+    RouteVouch = 0x14,
 }
 
 impl BatmanPacketType {
@@ -165,6 +174,8 @@ impl BatmanPacketType {
             0x10 => Some(Self::DeliveryReport),
             0x11 => Some(Self::UnicastTrackedOpen),
             0x12 => Some(Self::DeliveryReportOpen),
+            0x13 => Some(Self::RouteQuestion),
+            0x14 => Some(Self::RouteVouch),
             _ => None,
         }
     }
@@ -1175,6 +1186,24 @@ pub struct BatmanNextHopResponsePacket {
     pub version: u8,
 }
 
+/// The whole of a [`BatmanPacketType::RouteQuestion`] or
+/// [`BatmanPacketType::RouteVouch`], 12 bytes before the pairwise trailer
+/// (design 73 §4). A vouch repeats its question's fields, which is all it
+/// says. No `ttl`: both are link-local, and the trailer names the sender and
+/// refuses a replay.
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout, PartialEq, Eq)]
+#[repr(C, packed)]
+pub struct BatmanRouteQueryPacket {
+    /// [`BatmanPacketType::RouteQuestion`] or [`BatmanPacketType::RouteVouch`].
+    pub packet_type: u8,
+    /// Protocol version; see [`BATMAN_VERSION`].
+    pub version: u8,
+    /// The originator whose route is asked about.
+    pub destination: Mac,
+    /// The number of the destination's advert asked about, big-endian.
+    pub seqno: u32,
+}
+
 /// Header for a [`BatmanPacketType::Keepalive`] heartbeat. Deliberately minimal
 /// (no seqno, no origin, no TVLV tail) — it exists purely to prove a link is
 /// still alive between OGMs, so it carries nothing beyond the packet-type
@@ -1513,12 +1542,16 @@ mod tests {
             BatmanPacketType::DeliveryReport,
             BatmanPacketType::UnicastTrackedOpen,
             BatmanPacketType::DeliveryReportOpen,
+            BatmanPacketType::RouteQuestion,
+            BatmanPacketType::RouteVouch,
         ];
         for ty in all {
             assert_eq!(BatmanPacketType::from_u8(ty.as_u8()), Some(ty));
         }
+        assert_eq!(BatmanPacketType::RouteQuestion.as_u8(), 0x13);
+        assert_eq!(BatmanPacketType::RouteVouch.as_u8(), 0x14);
         assert_eq!(BatmanPacketType::from_u8(0x00), None);
-        assert_eq!(BatmanPacketType::from_u8(0x13), None);
+        assert_eq!(BatmanPacketType::from_u8(0x15), None);
         assert_eq!(BatmanPacketType::from_u8(0xff), None);
     }
 
@@ -1728,6 +1761,35 @@ mod tests {
         assert_eq!(
             core::mem::size_of::<BatmanNextHopResponsePacket>(),
             core::mem::size_of::<BatmanKeepAlivePacket>()
+        );
+    }
+
+    /// Design 73 §4: a question and a vouch are 12 bytes, the destination and
+    /// then the number big-endian.
+    #[test]
+    fn route_query_layout_is_pinned() {
+        let q = BatmanRouteQueryPacket {
+            packet_type: BatmanPacketType::RouteQuestion.as_u8(),
+            version: BATMAN_VERSION,
+            destination: Mac([1, 2, 3, 4, 5, 6]),
+            seqno: 0x0a0b_0c0du32.to_be(),
+        };
+        assert_eq!(
+            q.as_bytes(),
+            [
+                0x13,
+                BATMAN_VERSION,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                0x0a,
+                0x0b,
+                0x0c,
+                0x0d
+            ]
         );
     }
 

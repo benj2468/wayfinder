@@ -384,12 +384,14 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// Plus 256 for the route status of each path and the one last sent for each
 /// originator (design 73 §7): a byte that alignment makes four, on each of four
 /// paths, 16 B per originator slot.
+/// Plus 176 for design 73 §4's four route questions and four vouches: 20 B and
+/// 16 B each, and the two queues' places.
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 17_368,
-        "a board-sized router is {size} B, up from 17,368 B; if that growth is \
+        size <= 17_544,
+        "a board-sized router is {size} B, up from 17,544 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

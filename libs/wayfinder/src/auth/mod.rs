@@ -1289,6 +1289,7 @@ mod proof;
 mod renewal;
 mod revocation;
 mod revocation_list;
+pub(crate) mod route_vouch;
 mod set_hash;
 
 pub use delivery::DeliveryCounts;

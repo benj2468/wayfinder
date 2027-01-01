@@ -1339,6 +1339,12 @@ impl<
             // receive gate: a link that takes no data in drops that data
             // (wf-69ls), while one that only sends none still takes it.
             Some(BatmanPacketType::NextHopResponse) => f.rx_data,
+            // Design 73 §4: a question is about where this node sends data, so
+            // it rides the data gate like a challenge; the vouch answers for
+            // data *into* its sender, so it rides the receive gate like a
+            // response.
+            Some(BatmanPacketType::RouteQuestion) => f.tx_data,
+            Some(BatmanPacketType::RouteVouch) => f.rx_data,
             // A reachability probe rides the data gate for the plainest of
             // reasons: it exists to prove the data path. On a link that carries
             // no data it proves nothing, while still spending airtime an
@@ -2354,6 +2360,13 @@ impl<
             return self.handle_next_hop_proof(now, iface_idx, frame, proof, tx_buf);
         }
 
+        // Design 73 §4's question and vouch are terminal too.
+        if let Some(kind @ (BatmanPacketType::RouteQuestion | BatmanPacketType::RouteVouch)) =
+            packet_type
+        {
+            return self.handle_route_query(now, iface_idx, frame, kind, tx_buf);
+        }
+
         if self.settle_auth_changes(now) {
             return RxOutcome::empty();
         }
@@ -2550,6 +2563,92 @@ impl<
             self.batman.note_refused(now, frame.src, refused);
         }
         RxOutcome::empty()
+    }
+
+    /// A `RouteQuestion` or `RouteVouch` (`kind` says which), design 73 §4:
+    /// answered or credited here, never routed. Its pairwise tag was checked
+    /// in `strip_directed`, so `frame.src` sent it and it is not a replay.
+    ///
+    /// Inert with auth off: a question is asked only where proof is required,
+    /// and an untagged vouch from an open mesh proves nothing.
+    fn handle_route_query<'rx, 'tx>(
+        &mut self,
+        now: Duration,
+        iface_idx: usize,
+        frame: &'rx LinkFrame,
+        kind: BatmanPacketType,
+        tx_buf: &'tx mut [u8],
+    ) -> RxOutcome<'rx, 'tx> {
+        if self.auth.is_none() || frame.dst != self.batman.self_ident {
+            trace!(src = ?frame.src, dst = ?frame.dst, "drop: route query not for this node");
+            return RxOutcome::empty();
+        }
+        let Some(query) = auth::route_vouch::parse(frame.src, &frame.payload) else {
+            trace!(src = ?frame.src, len = frame.payload.len(), "drop: malformed route query");
+            return RxOutcome::empty();
+        };
+        if kind == BatmanPacketType::RouteVouch {
+            self.batman
+                .note_route_vouch(now, query.neighbor, query.destination, query.seqno);
+            return RxOutcome::empty();
+        }
+        // The vouch goes out pinned, which dispatch does not re-gate.
+        if !self.link_may_tx(
+            iface_idx,
+            Some(BatmanPacketType::RouteVouch),
+            Classified::CONTROL,
+        ) || !self.batman.vouches(now, query.neighbor, query.destination)
+        {
+            trace!(src = ?frame.src, dest = ?query.destination, "route question not vouched for");
+            return RxOutcome::empty();
+        }
+        RxOutcome {
+            forward: auth::route_vouch::build(
+                BatmanPacketType::RouteVouch,
+                frame.src,
+                &query,
+                tx_buf,
+            ),
+            deliver_local: None,
+            // Link-local: back out the interface the question came in on.
+            pin_egress_iface: Some(iface_idx),
+        }
+    }
+
+    /// The next route question due (design 73 §4), and the interface to send
+    /// it on: the one its neighbour last proved itself on. Call in a loop until
+    /// `None`; each question is taken whether or not it can be sent, so the
+    /// loop ends. A question with nowhere to go is not asked, and the mark it
+    /// was about stays believed, as before step 2.
+    pub fn poll_route_question<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)> {
+        if self.auth.is_none() || self.auth_locked() {
+            return None;
+        }
+        let (question, iface) = loop {
+            let question = self.batman.take_route_question()?;
+            let Some(iface) = self.batman.proven_interface(now, question.neighbor) else {
+                continue;
+            };
+            if self.link_may_tx(
+                iface,
+                Some(BatmanPacketType::RouteQuestion),
+                Classified::CONTROL,
+            ) {
+                break (question, iface);
+            }
+        };
+        debug!(neighbor = ?question.neighbor, dest = ?question.destination, seqno = question.seqno, "asking a neighbour whether it gave a route up");
+        let frame = auth::route_vouch::build(
+            BatmanPacketType::RouteQuestion,
+            question.neighbor,
+            &question,
+            tx_buf,
+        )?;
+        Some((iface, frame))
     }
 
     /// Acts on whatever verifying the frame in hand folded into the auth
@@ -3812,6 +3911,9 @@ impl<
             return None;
         }
         let auth = self.auth.as_ref()?;
+        if self.batman.route_question_due() {
+            return Some(core::time::Duration::ZERO);
+        }
         if auth
             .unheld_sender()
             .is_some_and(|m| self.batman.sender_challenge_due(now, m))

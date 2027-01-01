@@ -81,9 +81,15 @@ impl TrafficClass {
     pub fn of(payload: &[u8], relayed: bool) -> Classified {
         use BatmanPacketType as T;
         let (class, always_passes) = match payload.first().copied().and_then(T::from_u8) {
-            Some(T::Ogm | T::OgmEcho | T::Keepalive | T::NextHopChallenge | T::NextHopResponse) => {
-                (Self::Control, true)
-            }
+            Some(
+                T::Ogm
+                | T::OgmEcho
+                | T::Keepalive
+                | T::NextHopChallenge
+                | T::NextHopResponse
+                | T::RouteQuestion
+                | T::RouteVouch,
+            ) => (Self::Control, true),
             Some(T::RenewReq | T::RenewReply | T::DeliveryReport | T::DeliveryReportOpen) => {
                 (Self::Urgent, false)
             }

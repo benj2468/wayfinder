@@ -572,6 +572,15 @@ pub trait RouterAuthOps: RouterOps {
     /// link's transmit gate.
     fn challenge_covers(&self, neighbor: Mac, idx: usize) -> bool;
 
+    /// The next route question due (design 73 §4) and the interface to send
+    /// it on, or `None`. Call in a loop until `None`; a due one makes
+    /// [`next_challenge_after`](Self::next_challenge_after) zero.
+    fn poll_route_question<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)>;
+
     /// Time from `now` until the soonest next-hop proof challenge is due, or
     /// `None` when there is nothing to challenge.
     ///
@@ -970,6 +979,14 @@ impl<
 
     fn challenge_covers(&self, neighbor: Mac, idx: usize) -> bool {
         CentralRouter::challenge_covers(self, neighbor, idx)
+    }
+
+    fn poll_route_question<'tx>(
+        &mut self,
+        now: Duration,
+        tx_buf: &'tx mut [u8],
+    ) -> Option<(usize, LinkFrameData<'tx>)> {
+        CentralRouter::poll_route_question(self, now, tx_buf)
     }
 
     fn next_challenge_after(&self, now: Duration) -> Option<Duration> {

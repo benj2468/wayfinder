@@ -1078,30 +1078,177 @@ impl<
         }
     }
 
-    /// The next route question to send, marked sent (design 73 §4).
+    /// The next route question to send, marked sent (design 73 §4). The
+    /// router sends it under the pairwise tag; only a sent question lets a
+    /// vouch in.
     pub fn take_route_question(&mut self) -> Option<crate::RouteQuestion> {
-        None
+        let (question, sent) = self.route_questions.iter_mut().find(|(_, sent)| !*sent)?;
+        *sent = true;
+        Some(*question)
     }
 
     /// Whether a route question is waiting to be sent.
     pub fn route_question_due(&self) -> bool {
-        false
+        self.route_questions.iter().any(|(_, sent)| !*sent)
     }
 
-    /// Credit `neighbor`'s vouch for `destination`'s number `seqno`.
+    /// Queue a question to `neighbor` about the copy of `orig`'s number `seqno`
+    /// it just brought, if design 73 §4 says to ask: the mesh is
+    /// authenticated, `neighbor` is proven and carries data, the next hop in
+    /// use is another neighbour and refused, and the copy says the route was
+    /// given up, by a mark or by status 1 at TQ 0. A forger can write either,
+    /// and without the question the refused hop keeps the route.
+    fn ask_before_believing(
+        &mut self,
+        now: core::time::Duration,
+        orig: Mac,
+        neighbor: Mac,
+        seqno: u32,
+    ) {
+        if !self.require_proof
+            || !self.proof_current(now, neighbor)
+            || self.keepalive_missed(now, neighbor)
+            || !self.carries_data(now, neighbor)
+        {
+            return;
+        }
+        let Some(record) = self.originator_table.get(&orig) else {
+            return;
+        };
+        let Some(hop) = record.best_next_hop else {
+            return;
+        };
+        if hop == neighbor || !self.refused(hop) {
+            return;
+        }
+        let Some(path) = record.paths.iter().find(|p| p.neighbor_ident == neighbor) else {
+            return;
+        };
+        if path.last_seqno != seqno || !self.given_up(path) {
+            return;
+        }
+        let question = crate::RouteQuestion {
+            neighbor,
+            destination: orig,
+            seqno,
+        };
+        // A question about a number its path has moved past can no longer be
+        // answered usefully; it gives up its place.
+        let table = &self.originator_table;
+        self.route_questions.retain(|(q, _)| {
+            table.get(&q.destination).is_some_and(|r| {
+                r.paths
+                    .iter()
+                    .any(|p| p.neighbor_ident == q.neighbor && p.last_seqno == q.seqno)
+            })
+        });
+        if self.route_questions.iter().any(|(q, _)| *q == question) {
+            return;
+        }
+        if self.route_questions.push((question, false)).is_err() {
+            trace!(?orig, ?neighbor, seqno, "drop: route question queue full");
+        }
+    }
+
+    /// Credit `neighbor`'s vouch that it passed on `destination`'s number
+    /// `seqno` in good order (design 73 §4). Counts only for a question this
+    /// node sent, while `neighbor`'s path to `destination` still holds that
+    /// number; the path then reads in good order, and further copies of the
+    /// number from `neighbor` cannot say otherwise. Returns whether it counted.
+    ///
+    /// The router calls this only for a vouch whose pairwise tag verified, so
+    /// the sender is `neighbor` and the frame is not a replay.
     pub fn note_route_vouch(
         &mut self,
-        _now: core::time::Duration,
-        _neighbor: Mac,
-        _destination: Mac,
-        _seqno: u32,
+        now: core::time::Duration,
+        neighbor: Mac,
+        destination: Mac,
+        seqno: u32,
     ) -> bool {
-        false
+        let vouch = crate::RouteQuestion {
+            neighbor,
+            destination,
+            seqno,
+        };
+        let Some(idx) = self
+            .route_questions
+            .iter()
+            .position(|(q, sent)| *sent && *q == vouch)
+        else {
+            trace!(
+                ?neighbor,
+                ?destination,
+                seqno,
+                "drop: vouch for no question asked"
+            );
+            return false;
+        };
+        self.route_questions.swap_remove(idx);
+        let Some(path) = self
+            .originator_table
+            .get_mut(&destination)
+            .and_then(|r| r.paths.iter_mut().find(|p| p.neighbor_ident == neighbor))
+            .filter(|p| p.last_seqno == seqno)
+        else {
+            trace!(
+                ?neighbor,
+                ?destination,
+                seqno,
+                "drop: vouch for a number moved past"
+            );
+            return false;
+        };
+        path.route_status = ROUTE_IN_ORDER;
+        if self.route_vouched.is_full() {
+            self.route_vouched.pop_front();
+        }
+        let _ = self.route_vouched.push_back(vouch);
+        debug!(
+            ?neighbor,
+            ?destination,
+            seqno,
+            "neighbour vouched for its route"
+        );
+        self.refresh_selection(now, destination);
+        true
     }
 
-    /// Whether this node vouches to `asker` for its route to `destination`.
-    pub fn vouches(&self, _now: core::time::Duration, _asker: Mac, _destination: Mac) -> bool {
-        false
+    /// Whether `neighbor` has vouched for `destination`'s number `seqno`.
+    fn vouched(&self, neighbor: Mac, destination: Mac, seqno: u32) -> bool {
+        self.route_vouched
+            .iter()
+            .any(|v| v.neighbor == neighbor && v.destination == destination && v.seqno == seqno)
+    }
+
+    /// Whether this node vouches to `asker` for its route to `destination`
+    /// (design 73 §4): the last advert it passed on for it was in good order
+    /// or had a TQ above 0, and its next hop is still neither unfit nor marked,
+    /// and is not `asker`. A node that gave the route up is silent, so honest
+    /// nodes get no new way to loop.
+    ///
+    /// Speaks of the last number passed on, whatever number was asked about: a
+    /// vouch can be one number out of date, as any advert can (§5).
+    pub fn vouches(&self, now: core::time::Duration, asker: Mac, destination: Mac) -> bool {
+        let Some(record) = self.originator_table.get(&destination) else {
+            return false;
+        };
+        let in_order = match record.advertised_tq {
+            Some(tq) => tq > 0 || record.advertised_status == ROUTE_IN_ORDER,
+            None => false,
+        };
+        if !in_order {
+            return false;
+        }
+        let Some(hop) = self.next_hop(now, destination) else {
+            return false;
+        };
+        hop != asker
+            && !self.unfit(now, hop)
+            && record
+                .paths
+                .iter()
+                .find(|p| p.neighbor_ident == hop)
+                .is_some_and(|p| !route_marked(p.route_status))
     }
 
     /// Whether `neighbor` should carry traffic only for want of a better one:
@@ -2165,6 +2312,8 @@ impl<
         self.proven.clear();
         self.challenged.clear();
         self.symmetry.clear();
+        self.route_questions.clear();
+        self.route_vouched.clear();
     }
 
     /// Drop every next-hop proof whose neighbor `usable` no longer admits, and
@@ -2528,6 +2677,13 @@ impl<
         };
         // A mark means TQ 0, whatever TQ came with it (design 73 §3.2).
         let copy_status = crate::wire::route_status(ogm_tail);
+        // A number its neighbour vouched for reads in good order, whatever a
+        // further copy says (design 73 §4): the forger repeats hers.
+        let copy_status = if self.vouched(frame.src, orig_ident, incoming_seqno) {
+            ROUTE_IN_ORDER
+        } else {
+            copy_status
+        };
         let computed_tq = if route_marked(copy_status) {
             0
         } else {
@@ -2743,6 +2899,9 @@ impl<
             // Re-select over the paths as they now stand, by the rule
             // forwarding uses.
             self.refresh_selection(now, orig_ident);
+            if !echoed {
+                self.ask_before_believing(now, orig_ident, frame.src, incoming_seqno);
+            }
             let withheld = owed
                 && doubtful
                 && self.withhold(
@@ -3908,9 +4067,10 @@ impl<
             // Consumed rather than routed by destination: they are link-local by
             // construction (no `dest`, no `ttl`), and a proof the mesh would
             // relay on an attacker's behalf would prove nothing.
-            Some(BatmanPacketType::NextHopChallenge) | Some(BatmanPacketType::NextHopResponse) => {
-                RoutingAction::Consumed
-            }
+            Some(BatmanPacketType::NextHopChallenge)
+            | Some(BatmanPacketType::NextHopResponse)
+            | Some(BatmanPacketType::RouteQuestion)
+            | Some(BatmanPacketType::RouteVouch) => RoutingAction::Consumed,
             None => {
                 trace_drop("unknown packet type");
                 RoutingAction::Consumed

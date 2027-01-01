@@ -323,7 +323,11 @@ fn required_proof(payload: &[u8]) -> RequiredProof {
             | BatmanPacketType::RenewReply
             // Only open meshes send one, and with auth off nothing is checked.
             // An authenticated node has no use for it, so it fails closed.
-            | BatmanPacketType::OgmEcho,
+            | BatmanPacketType::OgmEcho
+            // Design 73 §4: the trailer proves who asks and who vouches, and
+            // refuses a replayed vouch; the number says what it is about.
+            | BatmanPacketType::RouteQuestion
+            | BatmanPacketType::RouteVouch,
         ) => RequiredProof::Tag,
         // The one sub-type carrying its own freshness. A response answers a
         // nonce its receiver issued and consumes on use, so replaying one
@@ -1311,6 +1315,16 @@ pub fn poll_due_challenges<R: RouterAuthOps>(
                 egress: Egress::Iface(idx),
             });
         }
+    }
+    // Design 73 §4: each on the one link its neighbour proved itself on.
+    while let Some((idx, f)) = router.poll_route_question(now, tx_buffer) {
+        trace!(dst = ?f.dst, iface_idx = idx, "emitting route question");
+        let _ = sink.emit(OutgoingFrame {
+            dst: f.dst,
+            protocol: f.protocol,
+            payload: f.payload,
+            egress: Egress::Iface(idx),
+        });
     }
 }
 
@@ -4228,6 +4242,9 @@ mod tests {
             BatmanPacketType::UnicastTrackedOpen,
             BatmanPacketType::DeliveryReport,
             BatmanPacketType::DeliveryReportOpen,
+            // Design 73 §4: an outsider must not vouch for a route.
+            BatmanPacketType::RouteQuestion,
+            BatmanPacketType::RouteVouch,
         ] {
             assert_eq!(
                 required_proof(&[t.as_u8(), 0xff]),
