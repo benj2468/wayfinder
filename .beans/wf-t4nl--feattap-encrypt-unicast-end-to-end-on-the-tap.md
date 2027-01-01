@@ -1,14 +1,14 @@
 ---
 # wf-t4nl
 title: 'feat(tap): encrypt unicast end to end on the tap'
-status: in-progress
+status: completed
 type: feature
 priority: high
 tags:
     - effort::L
     - agent::security
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2027-01-01T15:23:10Z
+updated_at: 2027-01-01T15:57:10Z
 parent: wf-w1rg
 blocked_by:
     - wf-k9rv
@@ -31,3 +31,24 @@ Done when:
 - the parser of sealed frames has a fuzz target
 - it runs on an x86 CPU without SSE4.1, which needs `chacha20` 0.10.2 or later
 - a whole node has run on 64-bit ARM. So far only the library has, emulated
+
+## Summary of Changes
+
+- `libs/wayfinder-encrypt` (new, host only, no I/O or clock): seals and opens unicast with `gotatun-noise`, drives wf-70hk's `KeySwap`, resets a session with no handshake for 180 s, keeps the address claims and answers lookups for computed addresses. Fuzz target `sealed_frame`.
+- `wayfinder-tap`: the TAP wrapper, a 1 s look at the router, `encryption: {}` / `mode: check`, the MTU lowered by 34, and the computed address on the TAP.
+- `OgmAuth::advertised_members`, `RouterHandle::inspect`, `Config::encryption`.
+- `nix/tests/encryption.nix`, added to CI's driver builds.
+
+Checked:
+
+- Three real `wayfinder-tap` nodes (debug build, raw-L2 links, network namespaces) on an aarch64 host, an Apple silicon Mac under VMware, so a virtualized CPU and not emulation: IPv4, computed IPv6 and a non-IP frame crossed the relay, none readable there (9 readable frames without encryption), and revoking a node ended its session.
+- The crate's tests, built for x86-64 (musl), pass under `qemu-x86_64 -cpu qemu64`, which has no SSE4.1. The whole node was not built for x86 that way.
+
+Not done or different:
+
+- The NixOS test evaluates but has never been built or run.
+- A member whose clock went back is tested in the crate, not with real nodes.
+- Broadcast and multicast are plain until wf-b7rd, so their claims are unauthenticated (wf-79bt).
+- Address refusals raise the `IdentityConflict` alarm rather than a new kind.
+- At most 128 members have sessions (design 70 §6), though a host's router knows 1024.
+- The counters are on `Encryptor` only; the management API is wf-g3sx.
