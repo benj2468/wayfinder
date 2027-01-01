@@ -17,6 +17,11 @@ use wayfinder_protos::wayfinder::v1alpha::BuildInfo;
 use wayfinder_protos::wayfinder::v1alpha::DeliveryDestination;
 use wayfinder_protos::wayfinder::v1alpha::DeliveryFirstHop;
 use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionLink;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMember;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMode;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
+use wayfinder_protos::wayfinder::v1alpha::EndToEndCounters;
 use wayfinder_protos::wayfinder::v1alpha::EnrollmentPolicyStatus;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest as WireManifest;
 use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
@@ -1961,4 +1966,81 @@ fn firmware_withholds_the_form_from_a_read_only_viewer() {
     assert!(!html.contains(r#"type="file""#), "{html}");
     assert!(html.contains("administrator"), "says who can: {html}");
     assert!(html.contains("Running firmware"), "{html}");
+}
+
+/// A Security tab whose node reports `status`.
+fn render_encryption(status: EncryptionStatus) -> String {
+    let mut snap = seeded_snapshot();
+    snap.encryption = status;
+    render_with(Some(snap), Security)
+}
+
+/// One member and one link, encrypting in `mode`.
+fn encrypting(mode: EncryptionMode, encrypted: bool, plain: u32) -> EncryptionStatus {
+    EncryptionStatus {
+        mode: mode as i32,
+        members: vec![EncryptionMember {
+            mac: vec![2, 0, 0, 0, 0, 9],
+            encrypted,
+            ..Default::default()
+        }],
+        links: vec![EncryptionLink {
+            iface_idx: 0,
+            keys_held: 1,
+            plain_frames_accepted: plain,
+            ..Default::default()
+        }],
+        end_to_end: Some(EndToEndCounters::default()),
+    }
+}
+
+#[test]
+fn security_says_encryption_is_off() {
+    let html = render_encryption(EncryptionStatus::default());
+    assert!(html.contains("does not encrypt"), "{html}");
+    assert!(!html.contains("Not covered"), "{html}");
+}
+
+#[test]
+fn security_says_everything_is_covered() {
+    let html = render_encryption(encrypting(EncryptionMode::Strict, true, 0));
+    assert!(html.contains("Every member is covered"), "{html}");
+    assert!(html.contains("Covered"), "{html}");
+    assert!(!html.contains("Not covered"), "{html}");
+}
+
+/// An inbound plain frame alone leaves the link uncovered.
+#[test]
+fn security_names_the_members_and_links_not_covered() {
+    let html = render_encryption(encrypting(EncryptionMode::Check, false, 3));
+    assert!(html.contains("plain traffic is still allowed"), "{html}");
+    assert!(html.contains("Members not covered"), "{html}");
+    assert!(html.contains("02:00:00:00:00:09"), "{html}");
+    assert!(
+        html.contains("Not covered: plain traffic has passed"),
+        "{html}"
+    );
+}
+
+/// No key yet is not the same claim as covered, or as plain traffic.
+#[test]
+fn security_does_not_call_a_link_without_keys_covered() {
+    let mut status = encrypting(EncryptionMode::Strict, true, 0);
+    status.links[0].keys_held = 0;
+    let html = render_encryption(status);
+    assert!(html.contains("No neighbor keys yet"), "{html}");
+}
+
+/// A node that only encrypts broadcasts must not read as covering its members.
+#[test]
+fn security_says_when_unicast_is_not_sealed_end_to_end() {
+    let mut status = encrypting(EncryptionMode::Check, false, 0);
+    status.members.clear();
+    status.end_to_end = None;
+    let html = render_encryption(status);
+    assert!(
+        html.contains("does not encrypt unicast end to end"),
+        "{html}"
+    );
+    assert!(!html.contains("Every member is covered"), "{html}");
 }
