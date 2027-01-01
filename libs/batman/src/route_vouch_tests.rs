@@ -110,6 +110,19 @@ fn at_most_four_questions_wait() {
     assert!(asked <= 4, "{asked} questions");
 }
 
+/// Once vouched for, 3 is the next hop in use, and the forger marks its next
+/// number too. The refused tunnel is still there to fall back on, so that copy
+/// is asked about as well, or the route goes back into the tunnel every number.
+#[test]
+fn the_next_number_from_the_vouched_hop_is_asked_about_too() {
+    let mut e = forged_at_1();
+    let q = e.take_route_question().unwrap();
+    e.note_route_vouch(LATER, q.neighbor, q.destination, q.seqno);
+    assert_eq!(e.next_hop(LATER, mac(DEST)), Some(mac(3)));
+    hear(&mut e, LATER, 3, &offer(12, 0, EMIT_TTL - 3, FORGED));
+    assert_eq!(e.take_route_question(), Some(question(3, 12)));
+}
+
 // ── what a vouch does (§4, "The asker accepts") ──
 
 /// The fix: once 3 vouches for number 11, its path reads in good order and
