@@ -516,7 +516,6 @@ async fn main() -> anyhow::Result<()> {
     } else if !settings.is_empty() {
         tracing::info!(
             require_auth = ?settings.require_auth,
-            lazy_cert_distribution = ?settings.lazy_cert_distribution,
             identity_installed = settings.identity.is_some(),
             "restored runtime security settings; these take precedence over the \
              startup configuration"
@@ -937,12 +936,9 @@ async fn main() -> anyhow::Result<()> {
         ),
     }
 
-    // The two posture flags, each taking the runtime override when the
-    // operator has set one and otherwise following the config.
+    // The posture flag takes the runtime override when the operator has set
+    // one and otherwise follows the config.
     let require_auth = settings.require_auth.unwrap_or(config.require_auth);
-    let lazy_cert_distribution = settings
-        .lazy_cert_distribution
-        .unwrap_or(config.lazy_cert_distribution);
 
     // This boot's nonce session, drawn from the OS RNG before any credential is
     // restored (the order is not load-bearing; design 51 §4.3). Without it a
@@ -969,21 +965,6 @@ async fn main() -> anyhow::Result<()> {
             "require_auth is set but no [auth] block is configured; this node will \
              stay locked (no routing, no OGM emission) until a certificate is \
              installed via a runtime set-auth"
-        );
-    }
-
-    // Lazy cert distribution: set unconditionally (like `require_auth`
-    // above) so it takes effect immediately if auth is installed via a later
-    // runtime `set-auth`, not just from a startup `[auth]` block. A no-op
-    // until auth is enabled either way. Flag-day only — see
-    // `Config::lazy_cert_distribution`.
-    driver
-        .with_router_mut(|r| r.set_lazy_cert_distribution(lazy_cert_distribution))
-        .await;
-    if lazy_cert_distribution && config.auth.is_none() && settings.identity.is_none() {
-        tracing::warn!(
-            "lazy_cert_distribution is set but no [auth] block is configured; it has \
-             no effect until authentication is enabled (config or runtime set-auth)"
         );
     }
 

@@ -12,6 +12,7 @@ members = [
     "libs/interfaces",
     "libs/batman",
     "libs/wayfinder-auth",
+    "libs/wayfinder-linksec",
     "libs/wayfinder",
     "libs/wayfinder-protos",
     "libs/wayfinder-server",

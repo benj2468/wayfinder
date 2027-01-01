@@ -1166,6 +1166,9 @@ run's headline depends on the OGM schedule it draws. They take `--seeds` and
 - `jammer_map.py` (5 seeds): the strong jammer halves traffic from 47 to 49 of
   154 positions over seeds 0-9 and 46 to 48 over 10-15. The weak jammer's one
   position and the strong one's 875 m reach are the same on all sixteen.
+- `battery_life.py` (10 seeds, each point): a typical sensor lasts 21.4 to 21.5
+  days and spends 95% of its energy listening on every one of seeds 0-19. The
+  sweep points move by up to half a day (10 sensors: 20.7 to 21.2 over 0-9).
 
 `mountain_relay.py` and `satellite_relay.py` take `--export DIR` too, for the
 page's range-and-terrain section; with it they write the JSON and skip their

@@ -5897,6 +5897,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wayfinder-linksec"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "heapless",
+ "interfaces",
+ "wayfinder-auth",
+]
+
+[[package]]
 name = "wayfinder-log"
 version = "0.1.0"
 dependencies = [

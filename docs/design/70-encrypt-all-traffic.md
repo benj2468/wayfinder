@@ -1,7 +1,8 @@
 # 70 — Encrypt all traffic, behind one interface
 
-**Status:** Proposed (revision 3). Merging accepts §9 and puts design 27 back to work, for the
-frames named in §3.3. Revision 1 used the kernel's WireGuard and a second interface, `wfe0`.
+**Status:** Accepted (merged in #601, revision 3, with §9's six decisions; §6's argument in #733).
+Step 2 (§8) is implemented first, in #736. Revision 1 used the kernel's WireGuard and a second
+interface, `wfe0`.
 
 **Scope:** `wayfinder-tap` encrypts unicast end to end, on the interface it already has. Every node,
 boards included, encrypts broadcast and multicast hop by hop, as design 27 specifies.
@@ -492,6 +493,11 @@ UDP port and the Orin kernel change are dropped.
 5. **Off by default** until steps 1 to 5 are in and have run on boards.
 6. **WireGuard gets its own key, signed by the node** (§6), not the certificate's. wf-k9rv checks the
    signing prefix, with the reviewer Ben picks in §6.
+
+All six are accepted, as recommended. For §6's "who checks it": the principal engineer checked the
+written argument against the code in #736's review (the prefix table, each message starting with its
+whole prefix, the TLS 1.3 pin, the strict verify). The outside cryptographer is still owed before a
+stable release.
 
 ## 10. Alternatives
 
