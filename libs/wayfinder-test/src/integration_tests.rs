@@ -6241,6 +6241,31 @@ fn a_fast_unmeasured_link_beats_strong_lora_on_an_open_mesh() {
     assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
 }
 
+/// wf-s4mb: `neighbor_interface`, which a management read serves to mark the
+/// link a neighbour is sent to on, names the one a unicast to it leaves on,
+/// before and after that link changes.
+#[test]
+fn neighbor_interface_names_the_link_a_unicast_leaves_on() {
+    setup();
+    let mut harness = slow_and_fast_pair();
+    harness.advance_trickle(Duration::from_secs(120));
+    let peer = harness.get_machine("machine2").ident;
+    let reported = |harness: &TestHarness| {
+        harness
+            .get_machine("machine1")
+            .router()
+            .neighbor_interface(harness.clock, peer)
+    };
+
+    assert_eq!(reported(&harness), Some(LAN));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"fast"), LAN);
+
+    harness.fail_link("machine2", LAN);
+    harness.advance_trickle(harness.clock + Duration::from_secs(130));
+    assert_eq!(reported(&harness), Some(LORA));
+    assert_eq!(egress_of_a_delivered_unicast(&mut harness, b"slow"), LORA);
+}
+
 /// The other half of wf-k7rq: when the fast link goes quiet, traffic moves to
 /// the slow link that still works, and moves back when the fast one returns.
 #[test]
