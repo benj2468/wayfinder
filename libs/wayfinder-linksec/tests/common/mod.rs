@@ -46,20 +46,27 @@ pub struct Members {
     pub anchor: TrustAnchor,
     pub cache: HashMap<[u8; 6], Neighbor>,
     pub revoked: HashSet<[u8; 8]>,
+    /// The interfaces each cached neighbour's adverts are heard on.
+    pub heard: HashSet<(u8, [u8; 6])>,
     pub agreements: Cell<usize>,
+    pub verifies: Cell<usize>,
 }
 
 impl Membership for Members {
     fn own_cert(&self) -> &MembershipCert {
         &self.cert
     }
-    fn neighbor(&self, mac: Mac) -> Option<Neighbor> {
+    fn neighbor(&self, iface: u8, mac: Mac) -> Option<Neighbor> {
+        if !self.heard.contains(&(iface, mac.0)) {
+            return None;
+        }
         self.cache
             .get(&mac.0)
             .filter(|n| !self.revoked.contains(&n.fingerprint))
             .copied()
     }
     fn verify(&self, cert: &MembershipCert) -> bool {
+        self.verifies.set(self.verifies.get() + 1);
         !self.revoked.contains(&cert.fingerprint())
             && self.anchor.verify_cert(cert, Clocked::At(1_000)).is_ok()
     }
@@ -117,7 +124,9 @@ pub fn node_of(ca: &Authority, id: u8, boot: u64, link: LinkConfig) -> Node {
             anchor: ca.trust_anchor(),
             cache: HashMap::new(),
             revoked: HashSet::new(),
+            heard: HashSet::new(),
             agreements: Cell::new(0),
+            verifies: Cell::new(0),
         },
         sec,
     }
@@ -130,6 +139,12 @@ pub fn node(id: u8) -> Node {
 impl Node {
     /// What hearing `other`'s adverts teaches: its verified certificate.
     pub fn learn(&mut self, other: &Node) {
+        self.learn_on(0, other);
+    }
+
+    /// `learn`, from adverts heard on `iface`.
+    pub fn learn_on(&mut self, iface: u8, other: &Node) {
+        self.members.heard.insert((iface, other.mac.0));
         let cert = other.members.cert;
         let key = self.members.keypair.pairwise_key(&cert.x_pubkey).unwrap();
         self.members.admit(&cert, key);

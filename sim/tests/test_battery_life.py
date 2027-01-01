@@ -29,3 +29,15 @@ def test_battery_life_barely_moves_with_the_advert_schedule():
     slow = median_sensor(run_network(4, 900.0, measure_s=1800.0)).life_days()
     assert slow >= fast
     assert slow / fast < 1.2
+
+
+def test_the_page_quotes_the_median_run_and_the_range_over_seeds():
+    """wf-t3q6: every figure came from one network on seed 0, so the page
+    draws the median of several seeds and quotes their range."""
+    from battery_life import run_study, showcase
+
+    study = run_study(quick=True, seeds=range(3))
+    assert len(study.base_runs) == 3
+    days = sorted(median_sensor(r).life_days() for r in study.base_runs)
+    assert median_sensor(study.base).life_days() == days[1]
+    assert "3 runs" in showcase(study).headlines[0].detail

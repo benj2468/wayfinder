@@ -1171,28 +1171,6 @@ impl Client {
         }
     }
 
-    /// Switch lazy cert distribution on or off at runtime: whether this
-    /// node's OGMs carry an 8-byte cert fingerprint instead of the full
-    /// membership cert. A flag-day, wire-incompatible switch with un-upgraded
-    /// auth nodes — see the design doc before flipping it on a live mesh.
-    ///
-    /// Persisted by a node configured with a runtime state path, in memory
-    /// only otherwise — the node's decision, not the caller's.
-    pub async fn set_lazy_cert_distribution(&mut self, enabled: bool) -> anyhow::Result<()> {
-        match self
-            .request(RequestKind::SetConfig(SetConfigRequest {
-                config: Some(RuntimeConfig {
-                    lazy_cert_distribution: Some(enabled),
-                    ..Default::default()
-                }),
-            }))
-            .await?
-        {
-            ResponseKind::Empty(_) => Ok(()),
-            other => Err(unexpected("SetConfig", &other)),
-        }
-    }
-
     /// Switch the node's fail-closed gate on or off at runtime: whether it
     /// stays inert on the mesh while it holds no membership cert.
     ///

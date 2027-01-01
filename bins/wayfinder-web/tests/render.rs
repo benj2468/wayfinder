@@ -208,7 +208,6 @@ fn seeded_snapshot() -> NodeSnapshot {
             },
         ],
         require_auth: true,
-        lazy_cert_distribution: false,
         // A plain member: no enrollment policy, matching its absent CSR queue.
         // `provider_snapshot` adds both together, the way a real provider has
         // them.
@@ -1387,21 +1386,21 @@ fn security_renders_the_posture_switches_from_the_node() {
         "the fail-closed switch: {html}"
     );
     assert!(
-        html.contains("Send certificate fingerprints"),
-        "the lazy-cert switch: {html}"
+        !html.contains("Send certificate fingerprints"),
+        "lazy certificates are gone (wf-xz06): {html}"
     );
-    // The seed has require_auth on and lazy cert distribution off, so exactly
-    // one of the two switches must read as on. A component that ignored the
-    // snapshot and defaulted both the same way would pass a mere presence check.
+    // The seed has require_auth on, so the switch must read as on. A component
+    // that ignored the snapshot and defaulted it off would pass a mere
+    // presence check.
     assert_eq!(
         html.matches(r#"aria-checked="true""#).count(),
         1,
-        "require_auth is on and lazy cert distribution is off: {html}"
+        "require_auth is on: {html}"
     );
 }
 
-/// Neither posture switch acts on click — both stage a confirmation first,
-/// because either can take this node off the mesh.
+/// The posture switch does not act on click — it stages a confirmation first,
+/// because it can take this node off the mesh.
 #[test]
 fn security_settings_are_not_one_click_from_leaving_the_mesh() {
     let html = render_with(Some(seeded_snapshot()), || view! { <Security /> });
@@ -1463,7 +1462,7 @@ fn security_still_offers_the_posture_switches_when_unauthenticated() {
     assert_eq!(
         html.matches(r#"aria-checked="true""#).count(),
         0,
-        "both switches read off, as the node reports them: {html}"
+        "the switch reads off, as the node reports it: {html}"
     );
 }
 
@@ -1536,8 +1535,8 @@ fn security_shows_a_read_only_viewer_the_posture_it_cannot_change() {
     );
     assert_eq!(
         html.matches("disabled").count(),
-        2,
-        "both switches are inert: {html}"
+        1,
+        "the switch is inert: {html}"
     );
 
     assert!(

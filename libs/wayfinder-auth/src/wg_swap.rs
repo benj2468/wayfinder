@@ -93,13 +93,6 @@ const AFTER_GIVE_UP: Duration = Duration::from_secs(60);
 /// The least time between two answers to one member.
 const ANSWER_SPACING: Duration = Duration::from_secs(10);
 
-/// Verifications allowed per member in each [`VERIFY_WINDOW`]: four forged
-/// messages cost CPU, and the rest of a flood costs a compare.
-const VERIFY_BURST: u8 = 4;
-
-/// The window [`VERIFY_BURST`] is counted over.
-const VERIFY_WINDOW: Duration = Duration::from_secs(1);
-
 /// What happens to user frames when a member does not answer (design 70 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -195,8 +188,6 @@ pub struct SwapStats {
     pub malformed: u64,
     /// Key messages from a MAC with no certificate, or that did not verify.
     pub unverified: u64,
-    /// Key messages dropped unverified, over the limit on verifications.
-    pub unchecked: u64,
     /// Verified requests left unanswered by the budget or spacing.
     pub unanswered: u64,
     /// User frames dropped: no certificate, a full queue, no answer under
@@ -218,8 +209,6 @@ struct Member<F> {
     ed_pubkey: [u8; 32],
     /// The verified key and its signature.
     key: Option<([u8; 32], [u8; 64])>,
-    verify_since: Duration,
-    verifies: u8,
     request: Request,
     requested_at: Duration,
     answered_at: Option<Duration>,
@@ -308,8 +297,6 @@ impl<F, const N: usize> KeySwap<F, N> {
             mac: cert.mac,
             ed_pubkey: cert.ed_pubkey,
             key: None,
-            verify_since: Duration::ZERO,
-            verifies: 0,
             request: Request::Idle,
             requested_at: Duration::ZERO,
             answered_at: None,
@@ -423,14 +410,6 @@ impl<F, const N: usize> KeySwap<F, N> {
         };
         let pair = (key.wg_pubkey, key.signature);
         if m.key != Some(pair) {
-            if now.saturating_sub(m.verify_since) >= VERIFY_WINDOW {
-                m.verify_since = now;
-                m.verifies = 0;
-            }
-            if m.verifies >= VERIFY_BURST {
-                self.stats.unchecked += 1;
-                return out;
-            }
             let cert = VerifiedCert {
                 mac: m.mac,
                 ed_pubkey: m.ed_pubkey,
@@ -438,7 +417,6 @@ impl<F, const N: usize> KeySwap<F, N> {
             };
             let mesh_id = self.own.mesh_id();
             if key.verify(mesh_id, &cert).is_err() {
-                m.verifies += 1;
                 self.stats.unverified += 1;
                 return out;
             }
@@ -826,27 +804,26 @@ mod tests {
         assert!(matches!(a.send(secs(1), mac(9), 2), Outgoing::Dropped));
     }
 
-    /// Forgeries cost at most four verifications per member a second; the
-    /// pair already verified is still accepted, as it is compared, not
-    /// verified.
+    /// A forgery never displaces the held key, however many arrive, and a
+    /// replay of the held pair is compared, not verified. No limit on
+    /// verifications: a member forging another's `src` must not be able to
+    /// stop its key being learned (design 70 §7).
     #[test]
-    fn verifications_are_limited_and_a_verified_pair_is_not_verified_again() {
+    fn forgeries_never_block_a_key_and_a_verified_pair_is_not_verified_again() {
         let mut a = node(2, Mode::Strict, &[3, 4]);
         a.receive(secs(0), mac(3), &ans(3));
         for _ in 0..10 {
             a.receive(secs(5), mac(3), &ans(9));
         }
-        assert_eq!(a.stats().unverified, 4);
-        assert_eq!(a.stats().unchecked, 6);
+        assert_eq!(a.stats().unverified, 10);
+        assert_eq!(a.peer_key(mac(3)), Some(own(3).public_key()));
         assert!(a.receive(secs(5), mac(3), &req(3)).answer.is_some());
 
-        // a member with no key held waits for the next second
-        for _ in 0..4 {
+        // a flood of forgeries in one instant does not stop the real key
+        for _ in 0..10 {
             a.receive(secs(5), mac(4), &ans(9));
         }
         a.receive(secs(5), mac(4), &ans(4));
-        assert_eq!(a.peer_key(mac(4)), None);
-        a.receive(secs(6), mac(4), &ans(4));
         assert_eq!(a.peer_key(mac(4)), Some(own(4).public_key()));
     }
 

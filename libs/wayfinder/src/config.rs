@@ -479,27 +479,6 @@ impl TapConfig {
     }
 }
 
-/// Hop-by-hop encryption settings: [`Config::encryption`].
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct EncryptionConfig {
-    /// Whether plain user data is still accepted.
-    #[serde(default)]
-    pub mode: EncryptionMode,
-}
-
-/// Which plain user data an encrypting node accepts.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum EncryptionMode {
-    /// None.
-    #[default]
-    Strict,
-    /// Plain data from a neighbour that has never sent a sealed frame, while
-    /// upgrading a mesh.
-    Check,
-}
-
 impl From<EncryptionMode> for crate::linksec::Mode {
     fn from(mode: EncryptionMode) -> Self {
         match mode {
@@ -630,7 +609,13 @@ pub struct AuthConfig {
     pub trust_anchor_path: Option<String>,
 }
 
-/// End-to-end encryption settings. `encryption: {}` is enough.
+/// Encryption settings: [`Config::encryption`]. `encryption: {}` is enough.
+///
+/// One key turns on both halves of design 70 §7 with one mode: end to end
+/// for unicast between members (the TAP's sealing), and hop by hop for
+/// broadcast and multicast (the router's link keys). They are not set apart
+/// because a node encrypting only one half still sends the other plain, which
+/// is what `check` already says.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct EncryptionConfig {
@@ -638,24 +623,29 @@ pub struct EncryptionConfig {
     pub mode: EncryptionMode,
 }
 
-/// What happens to user data that cannot be encrypted (design 70 §7).
+/// What happens to user data that cannot be encrypted (design 70 §7), in
+/// both halves.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum EncryptionMode {
     /// It is neither sent nor accepted.
     #[default]
     Strict,
-    /// For upgrading a mesh: it goes plain to members that do not answer, and
-    /// is accepted plain. A member that has encrypted is never sent plain again.
+    /// For upgrading a mesh: end to end, it goes plain to members that do not
+    /// answer, and a member that has encrypted is never sent plain again; hop
+    /// by hop, plain data is accepted from a neighbour that has never sent a
+    /// sealed frame.
     Check,
 }
 
 /// Top-level configuration loaded from the YAML config file.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Config {
-    /// Encrypt unicast between this node and other members end to end, on the
-    /// interface it already has (design 70). Absent, the default, is off.
-    /// Needs a membership certificate and a TAP egress.
+    /// Encrypt user data (design 70 §7): unicast end to end on the interface
+    /// the node already has, and broadcast and multicast hop by hop. Absent,
+    /// the default, is off. Needs a membership certificate, and a TAP egress
+    /// for `strict`. Every node of the mesh needs it: one without it cannot
+    /// read what an encrypting node sends.
     #[serde(default)]
     pub encryption: Option<EncryptionConfig>,
     /// The local host-facing Distribution Mechanism.
@@ -698,27 +688,9 @@ pub struct Config {
     /// the open, unauthenticated mode.
     #[serde(default)]
     pub require_auth: bool,
-    /// Lazy cert distribution: when `true`, this node emits an 8-byte cert
-    /// fingerprint ([`TvlvType::CertFp`](batman::wire::TvlvType::CertFp)) on
-    /// its OGMs instead of the full membership cert, fetching the full cert
-    /// on demand (see
-    /// [`OgmAuth::augment_ogm_lazy`](crate::auth::OgmAuth::augment_ogm_lazy))
-    /// — the dominant control-plane airtime saving on a slow link (e.g.
-    /// LoRa). Defaults to `false` (today's behavior: a full cert on every
-    /// OGM). Wire-incompatible with an un-upgraded auth node, so this is a
-    /// flag-day cutover: upgrade every node on the mesh first, then flip
-    /// this to `true` mesh-wide.
-    #[serde(default)]
-    pub lazy_cert_distribution: bool,
-    /// Encrypt user data hop by hop (design 70 §7). Absent ⇒ off. A node with
-    /// no certificate refuses to start with it set. Every node of the mesh
-    /// needs it: one without it cannot read what an encrypting node sends.
-    #[serde(default)]
-    pub encryption: Option<EncryptionConfig>,
     /// Where this node records the security settings changed at runtime
     /// through the management API, so they are still in force after a restart:
-    /// the fail-closed gate, lazy cert distribution, and an identity installed
-    /// by `SetAuth`.
+    /// the fail-closed gate and an identity installed by `SetAuth`.
     ///
     /// Absent ⇒ runtime changes apply in memory only and are lost on restart
     /// (the historical behavior). Present ⇒ the file is read at startup and
@@ -801,8 +773,6 @@ impl Default for Config {
             auth: None,
             provider: None,
             require_auth: false,
-            lazy_cert_distribution: false,
-            encryption: None,
             runtime_state_path: None,
             require_time_sync: default_require_time_sync(),
             max_clock_error_us: None,
@@ -1104,19 +1074,6 @@ local_egress:
     /// An address may be given without an explicit netmask; the binary falls
     /// back to [`TapConfig::DEFAULT_NETMASK`] in that case.
     #[test]
-    fn encryption_is_off_unless_set_and_strict_unless_told() {
-        let parse = |yaml| serde_yaml::from_str::<Config>(yaml).unwrap().encryption;
-        assert_eq!(parse("{}"), None);
-        let mode = |yaml| parse(yaml).map(|e| e.mode);
-        assert_eq!(mode("encryption: {}"), Some(EncryptionMode::Strict));
-        assert_eq!(
-            mode("encryption: {mode: check}"),
-            Some(EncryptionMode::Check)
-        );
-        assert!(serde_yaml::from_str::<Config>("encryption: {mdoe: check}").is_err());
-    }
-
-    #[test]
     fn tap_config_address_without_netmask_parses() {
         let yaml = "\
 local_egress:
@@ -1279,10 +1236,6 @@ local_egress:
         assert_eq!(from_yaml.require_time_sync, from_default.require_time_sync);
         assert_eq!(from_yaml.require_auth, from_default.require_auth);
         assert_eq!(
-            from_yaml.lazy_cert_distribution,
-            from_default.lazy_cert_distribution
-        );
-        assert_eq!(
             from_yaml.max_clock_error_us,
             from_default.max_clock_error_us
         );
@@ -1313,24 +1266,11 @@ require_auth: true
         assert!(config.require_auth);
     }
 
-    /// `lazy_cert_distribution` defaults to `false` when absent, preserving
-    /// today's behavior (a full cert on every OGM) unless explicitly opted
-    /// into — the wire change is incompatible with un-upgraded auth nodes,
-    /// so it must never turn on silently.
+    /// A config that still names `lazy_cert_distribution`, from before lazy
+    /// certificates were removed (wf-xz06), still starts the node: the key is
+    /// ignored, and the node sends full certificates, which every node accepts.
     #[test]
-    fn lazy_cert_distribution_defaults_to_false() {
-        let yaml = "\
-local_egress:
-  type: Tap
-  device_name: wayfinder0
-";
-        let config: Config = serde_yaml::from_str(yaml).unwrap();
-        assert!(!config.lazy_cert_distribution);
-    }
-
-    /// An explicit `lazy_cert_distribution: true` parses.
-    #[test]
-    fn lazy_cert_distribution_true_parses() {
+    fn a_config_naming_lazy_cert_distribution_still_parses() {
         let yaml = "\
 local_egress:
   type: Tap
@@ -1338,7 +1278,7 @@ local_egress:
 lazy_cert_distribution: true
 ";
         let config: Config = serde_yaml::from_str(yaml).unwrap();
-        assert!(config.lazy_cert_distribution);
+        assert!(!config.require_auth);
     }
 
     /// A link with no `features:` block is fully participating: every

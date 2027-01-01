@@ -345,8 +345,6 @@ pub struct LinkFeaturesData {
 pub struct RuntimeConfigData {
     /// Present to update the Trickle/OGM bounds for one mesh interface.
     pub trickle: Option<TrickleConfigData>,
-    /// Present to switch lazy cert distribution on (`true`) or off (`false`).
-    pub lazy_cert_distribution: Option<bool>,
     /// Present to override the participation features for one mesh interface.
     pub link_features: Option<LinkFeaturesData>,
     /// Present to switch the fail-closed gate on (`true`) or off (`false`):
@@ -818,9 +816,6 @@ pub struct SecurityStatusData {
     /// Whether this node fails closed, staying inert on the mesh while it
     /// holds no membership cert.
     pub require_auth: bool,
-    /// Whether this node's OGMs carry a cert fingerprint rather than the full
-    /// membership cert.
-    pub lazy_cert_distribution: bool,
     /// The enrollment policy in force; `None` on a node that is not running in
     /// provider mode and so has none to report.
     pub enrollment: Option<EnrollmentPolicyStatusData>,
@@ -2452,7 +2447,6 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                     })
                     .collect(),
                 require_auth: s.require_auth,
-                lazy_cert_distribution: s.lazy_cert_distribution,
                 enrollment: s.enrollment.map(|e| EnrollmentPolicyStatus {
                     auto_approve: e.auto_approve,
                     cert_ttl_secs: e.cert_ttl_secs,
@@ -2632,7 +2626,6 @@ pub fn handle_router_write<P: RouterWrites + ?Sized>(
                         min_interval_ms: t.min_interval_ms,
                         max_interval_ms: t.max_interval_ms,
                     }),
-                    lazy_cert_distribution: raw_config.lazy_cert_distribution,
                     link_features: raw_config.link_features.map(|f| LinkFeaturesData {
                         iface_idx: f.iface_idx,
                         tx_ogm: f.tx_ogm,
@@ -3269,8 +3262,7 @@ mod tests {
             {
                 return Err("interface index out of range".into());
             }
-            self.runtime_config_active =
-                config.trickle.is_some() || config.lazy_cert_distribution.is_some();
+            self.runtime_config_active = config.trickle.is_some();
             self.last_set_config = Some(config);
             Ok(())
         }
@@ -3996,7 +3988,6 @@ mod tests {
                         min_interval_ms: 500,
                         max_interval_ms: 4000,
                     }),
-                    lazy_cert_distribution: None,
                     link_features: None,
                     ..Default::default()
                 }),
@@ -4014,29 +4005,6 @@ mod tests {
             RequestKind::SetConfig(SetConfigRequest {
                 config: Some(RuntimeConfig {
                     trickle: None,
-                    lazy_cert_distribution: None,
-                    link_features: None,
-
-                    ..Default::default()
-                }),
-            }),
-        ) {
-            ResponseKind::Empty(_) => {}
-            other => panic!("expected Empty, got {:?}", proto_kind_name(&other)),
-        }
-    }
-
-    /// Setting `lazy_cert_distribution` alone (no trickle field) is forwarded
-    /// to the provider and answered with an empty response, mirroring the
-    /// trickle-only case above.
-    #[test]
-    fn set_config_with_lazy_cert_distribution_forwards_to_provider_and_returns_empty() {
-        match handle(
-            MockProvider::default(),
-            RequestKind::SetConfig(SetConfigRequest {
-                config: Some(RuntimeConfig {
-                    trickle: None,
-                    lazy_cert_distribution: Some(true),
                     link_features: None,
 
                     ..Default::default()
@@ -4366,7 +4334,6 @@ mod tests {
             security_status: SecurityStatusData {
                 auth_enabled: true,
                 require_auth: true,
-                lazy_cert_distribution: true,
                 enrollment: Some(EnrollmentPolicyStatusData {
                     auto_approve: false,
                     cert_ttl_secs: 86_400,
@@ -4383,7 +4350,6 @@ mod tests {
         ) {
             ResponseKind::SecurityStatus(status) => {
                 assert!(status.require_auth);
-                assert!(status.lazy_cert_distribution);
                 let enrollment = status.enrollment.expect("provider reports a policy");
                 assert!(!enrollment.auto_approve);
                 assert_eq!(enrollment.cert_ttl_secs, 86_400);
@@ -4534,7 +4500,6 @@ mod tests {
                         min_interval_ms: 500,
                         max_interval_ms: 4000,
                     }),
-                    lazy_cert_distribution: None,
                     link_features: None,
                     ..Default::default()
                 }),

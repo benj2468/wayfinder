@@ -1,7 +1,8 @@
 # 70 — Encrypt all traffic, behind one interface
 
-**Status:** Proposed (revision 3). Merging accepts §9 and puts design 27 back to work, for the
-frames named in §3.3. Revision 1 used the kernel's WireGuard and a second interface, `wfe0`.
+**Status:** Accepted (merged in #601, revision 3, with §9's six decisions; §6's argument in #733).
+Step 2 (§8) is implemented first, in #736. Revision 1 used the kernel's WireGuard and a second
+interface, `wfe0`.
 
 **Scope:** `wayfinder-tap` encrypts unicast end to end, on the interface it already has. Every node,
 boards included, encrypts broadcast and multicast hop by hop, as design 27 specifies.
@@ -328,8 +329,8 @@ KeyAns    0x11 0 0 0 ‖ wg_pubkey(32) ‖ signature(64)     100 bytes
 - **What triggers a request:** a frame from the host for a member whose key this node does not hold,
   or a handshake from such a member. That handshake is dropped; the peer's WireGuard retries it after
   5 s, by which time the key is usually held.
-- **Requests are limited.** One in flight per member, resent after 1 s, 2 s and 4 s, then given up.
-  After that, at most one a minute to that member while triggers keep coming. A forged handshake can
+- **Requests are limited.** One in flight per member, resent after 1 s, 2 s and 4 s, then given up
+  4 s after the third resend, so 11 s after the first send. After that, at most one a minute to that member while triggers keep coming. A forged handshake can
   therefore cause four requests per member, then one a minute.
 - **Answers are limited,** with §3.3's shape: a budget of one answer for each member the node tracks,
   so that a restarted mesh is answered at once, refilling by one a minute, and at most one answer to
@@ -440,6 +441,12 @@ encryption: {}          # absent = off
 - **`strict`:** user data that is not encrypted is neither sent nor accepted.
 - **`check`:** for upgrading a mesh. A node encrypts to members that answer, sends plain to those that
   do not, and counts and reports what went plain. Once a member has encrypted, it is never sent plain again.
+  "Has encrypted" means its signed key verified at this node. The record is in memory, so it lasts
+  one boot, and holds `N` MACs; once it is full it fails closed, and nothing goes plain to anyone.
+- **Key messages are verified however many arrive.** A `KeyReq` or `KeyAns` is not sealed, so a member
+  can put another member's MAC in `src`. A limit on failed verifications per member would let it stop
+  a node ever learning that member's key, which under `check` sends their traffic plain. A replay of
+  the held pair is compared, not verified, so only a member's forgeries cost a verification.
 - A node with no certificate refuses to start with it on.
 - A `RawL2Egress` node cannot seal end to end, so it cannot take part in a `strict` mesh: its
   unicast is refused there. A mesh with one runs in `check`. A TAP egress has no such limit.
@@ -486,6 +493,11 @@ UDP port and the Orin kernel change are dropped.
 5. **Off by default** until steps 1 to 5 are in and have run on boards.
 6. **WireGuard gets its own key, signed by the node** (§6), not the certificate's. wf-k9rv checks the
    signing prefix, with the reviewer Ben picks in §6.
+
+All six are accepted, as recommended. For §6's "who checks it": the principal engineer checked the
+written argument against the code in #736's review (the prefix table, each message starting with its
+whole prefix, the TLS 1.3 pin, the strict verify). The outside cryptographer is still owed before a
+stable release.
 
 ## 10. Alternatives
 

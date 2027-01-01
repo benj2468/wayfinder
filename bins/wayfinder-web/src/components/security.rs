@@ -57,7 +57,6 @@ use wayfinder_protos::wayfinder::v1alpha::InterfaceThroughput;
 
 use crate::api::request_enrollment;
 use crate::api::reveal_enrollment_token;
-use crate::api::set_lazy_cert_distribution;
 use crate::api::set_require_auth;
 use crate::components::dashboard::use_dashboard;
 use crate::components::widgets::ConfirmDialog;
@@ -111,8 +110,6 @@ fn membership_of(sec: &GetSecurityStatusResponse) -> (bool, u32) {
 enum SecurityAction {
     /// Switch the fail-closed gate on or off.
     RequireAuth(bool),
-    /// Switch lazy cert distribution on or off.
-    LazyCertDistribution(bool),
     /// Ask this provider to admit the node — confirmed only when the node is
     /// already a member of some other mesh, which it would be leaving.
     Join(ProviderTarget),
@@ -212,15 +209,11 @@ pub fn Security() -> impl IntoView {
         }
         let verb = match &kind {
             SecurityAction::RequireAuth(_) => "Changing the fail-closed gate",
-            SecurityAction::LazyCertDistribution(_) => "Changing certificate distribution",
             SecurityAction::Join(_) => unreachable!("joining is dispatched above"),
         };
         leptos::task::spawn_local(async move {
             let result = match kind {
                 SecurityAction::RequireAuth(require) => set_require_auth(require).await,
-                SecurityAction::LazyCertDistribution(enabled) => {
-                    set_lazy_cert_distribution(enabled).await
-                }
                 SecurityAction::Join(_) => unreachable!("joining is dispatched above"),
             };
             if let Err(e) = result {
@@ -392,12 +385,11 @@ pub fn Security() -> impl IntoView {
                     let Some(sec) = security() else {
                         return view! { <Empty message="Waiting for the node…" /> }.into_any();
                     };
-                    // Both are read straight off the last poll, so a change
+                    // Read straight off the last poll, so a change
                     // made elsewhere — another operator, the CLI, the node's own
                     // config — shows up here rather than this tab believing
                     // whatever it last set.
                     let require_auth = sec.require_auth;
-                    let lazy = sec.lazy_cert_distribution;
                     let has_cert = sec.auth_enabled;
                     view! {
                         <PostureSwitch
@@ -426,29 +418,6 @@ pub fn Security() -> impl IntoView {
                                 verb: if next { "Refuse" } else { "Allow" },
                                 destructive: next && !has_cert,
                                 kind: SecurityAction::RequireAuth(next),
-                            }
-                        />
-                        <PostureSwitch
-                            label="Send certificate fingerprints"
-                            help="Announce an 8-byte fingerprint instead of the full certificate, \
-                                  and fetch certificates on demand. The large airtime saving on a \
-                                  slow link."
-                            on=lazy
-                            set_pending=set_pending
-                            action=move |next| Pending {
-                                prompt: if next {
-                                    "Send certificate fingerprints? Every node on this mesh must \
-                                     already be upgraded to understand them. Any node that is not \
-                                     will stop being able to verify this one."
-                                        .to_string()
-                                } else {
-                                    "Send full certificates on every announcement? This is \
-                                     understood by every node, at a cost in airtime on slow links."
-                                        .to_string()
-                                },
-                                verb: if next { "Send fingerprints" } else { "Send full certificates" },
-                                destructive: next,
-                                kind: SecurityAction::LazyCertDistribution(next),
                             }
                         />
                     }

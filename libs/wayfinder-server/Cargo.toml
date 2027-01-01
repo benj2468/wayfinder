@@ -162,3 +162,6 @@ tracing-subscriber.workspace = true
 # than a sample of it. A dev-dependency so the 41 default-message constructors
 # it generates stay out of every firmware build.
 wayfinder-protos = { workspace = true, features = ["test-support"] }
+# `encryption` for the status tests that turn it on (`enable_encryption`). A
+# dev-dependency so no board linking this crate gets the feature from here.
+wayfinder = { workspace = true, features = ["encryption"] }

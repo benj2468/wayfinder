@@ -56,3 +56,5 @@ Not done, and not checked:
 - A sealed frame is 27 bytes longer. The default TAP MTU subtracts it and the multicast merge counts it; an explicit MTU, or a link's frame cap, is not adjusted.
 - `check` mode forgets that a neighbour has sealed once its adverts time out.
 - No `LinkSecClone` alarm. Status and CLI are wf-g3sx.
+
+After #737's review tied a neighbour to its interface (`Membership::neighbor(iface, mac)`), the router keeps a bit per interface for each neighbour its own OGMs arrive on directly (`NeighborKeys::direct_ifaces`, set by `OgmAuth::note_direct_iface`). A bit is not cleared while the neighbour is still heard directly elsewhere (a `shortcut:` in `auth/mod.rs`).
