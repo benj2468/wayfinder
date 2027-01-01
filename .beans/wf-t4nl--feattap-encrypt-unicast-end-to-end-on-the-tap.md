@@ -1,14 +1,14 @@
 ---
 # wf-t4nl
 title: 'feat(tap): encrypt unicast end to end on the tap'
-status: todo
+status: in-progress
 type: feature
 priority: high
 tags:
     - effort::L
     - agent::security
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-31T13:53:57Z
+updated_at: 2027-01-01T15:23:10Z
 parent: wf-w1rg
 blocked_by:
     - wf-k9rv

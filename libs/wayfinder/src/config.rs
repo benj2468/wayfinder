@@ -991,6 +991,20 @@ local_egress:
         assert_eq!(tap.netmask, Some(Ipv4Addr::new(255, 255, 255, 0)));
     }
 
+    /// Encryption is off unless asked for, an empty block is strict, and a
+    /// misspelt setting is refused.
+    #[test]
+    fn encryption_parses() {
+        let parse = |y: &str| serde_yaml::from_str::<Config>(y).map(|c| c.encryption);
+        assert_eq!(parse("links: []").unwrap(), None);
+        let mode = |y: &str| parse(y).unwrap().unwrap().mode;
+        assert_eq!(mode("encryption: {}"), EncryptionMode::Strict);
+        assert_eq!(mode("encryption: {mode: strict}"), EncryptionMode::Strict);
+        assert_eq!(mode("encryption: {mode: check}"), EncryptionMode::Check);
+        assert!(parse("encryption: {mdoe: check}").is_err());
+        assert!(parse("encryption: {mode: off}").is_err());
+    }
+
     /// A raw-L2 egress config round-trips through YAML, and `mac_state_path`
     /// defaults to `None` when omitted.
     #[test]
