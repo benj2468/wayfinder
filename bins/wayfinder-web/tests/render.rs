@@ -2018,7 +2018,7 @@ fn security_says_everything_is_covered() {
     let html = render_encryption(encrypting(EncryptionMode::Strict, true, 0));
     assert!(html.contains(&field("Encryption", "On")), "{html}");
     assert!(!html.contains("plain traffic is still allowed"), "{html}");
-    assert!(html.contains("Every member is covered"), "{html}");
+    assert!(html.contains("Every member has a session"), "{html}");
     assert!(html.contains(">Covered<"), "{html}");
     assert!(!html.contains("Not covered"), "{html}");
 }
@@ -2028,7 +2028,10 @@ fn security_says_everything_is_covered() {
 fn security_names_the_members_and_links_not_covered() {
     let html = render_encryption(encrypting(EncryptionMode::Check, false, 3));
     assert!(html.contains("plain traffic is still allowed"), "{html}");
-    assert!(html.contains("Members not covered"), "{html}");
+    assert!(
+        html.contains(r#"<span class="wf-field-label">No session yet</span>"#),
+        "{html}"
+    );
     assert!(html.contains("02:00:00:00:00:09"), "{html}");
     assert!(
         html.contains("Not covered: plain traffic has passed"),
@@ -2056,5 +2059,26 @@ fn security_says_when_unicast_is_not_sealed_end_to_end() {
         html.contains("does not encrypt unicast end to end"),
         "{html}"
     );
-    assert!(!html.contains("Every member is covered"), "{html}");
+    assert!(!html.contains("Every member has a session"), "{html}");
+}
+
+/// A member with no session yet is not uncovered: under `strict` nothing can
+/// go to it plain, and the counters, not the session list, say what did.
+#[test]
+fn security_does_not_call_a_member_without_a_session_uncovered() {
+    let html = render_encryption(encrypting(EncryptionMode::Strict, false, 0));
+    assert!(html.contains("No session yet"), "{html}");
+    assert!(html.contains("02:00:00:00:00:09"), "{html}");
+    assert!(!html.to_lowercase().contains("not covered"), "{html}");
+}
+
+#[test]
+fn security_says_when_there_are_no_other_members() {
+    let mut status = encrypting(EncryptionMode::Strict, true, 0);
+    status.members.clear();
+    let html = render_encryption(status);
+    assert!(
+        html.contains(&field("Members", "No other members yet")),
+        "{html}"
+    );
 }
