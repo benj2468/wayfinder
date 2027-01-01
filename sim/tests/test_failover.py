@@ -120,6 +120,6 @@ def test_the_rejoin_and_summary_reroute_come_from_the_sweep_not_the_drawn_run():
     drawn = run_failover(SHOWCASE_SEED)
     page = showcase(drawn, [default, ka])
     rejoin = next(h for h in page.headlines if h.label == "to rejoin after a reboot")
-    assert rejoin.value == f"{statistics.median(default.rejoins_s):.1f} s"
+    assert rejoin.value == f"{statistics.median(default.rejoins_s):.2f} s"
     assert f"over {len(seeds)} reboots" in (rejoin.detail or "")
     assert f"in {default.median_s:.1f} s" in page.summary
