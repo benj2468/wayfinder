@@ -26,6 +26,9 @@
 # credential at all: each viewer signs in for a session certificate of their
 # own, and the shared volume goes away with it.
 #
+# Traffic between nodes is not encrypted until you turn it on, after enrolling:
+# see `encryption` in containers/node.yml.
+#
 # Images are pulled from `$WAYFINDER_REGISTRY` (set it in a `.env` beside this
 # file to use a mirror or your own builds), defaulting to ghcr.io, where CI's
 # `deploy` job publishes `nightly` from `main` and a tag per release. A private

@@ -36,6 +36,9 @@ local_egress:
   # auth trailer, and a UDP/IPv4 underlay allowance). Raise it only alongside a
   # tunnel MTU that justifies it.
   mtu: 1191
+# Do not add `encryption:` here (see ./node.yml): it takes 34 bytes off the MTU
+# above, which leaves less than the 1280 its IPv6 address needs, and the node
+# refuses to start.
 server:
   # Same authenticated management API as ./node.yml, reached two ways here:
   # ../docker-compose.vpn.yml publishes this port to the host's 127.0.0.1 for
