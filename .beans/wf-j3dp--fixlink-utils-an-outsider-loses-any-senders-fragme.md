@@ -23,6 +23,7 @@ No alarm fires and nothing is counted, so on the receiver the loss looks like ba
 **Proof of concept:** run against `0482b6d9` (origin/main). Both are host tests that drive the real `build_fragment` → `accept_fragment` path, with no debug flag or test-only constructor. Put the first file at `libs/lora-link/tests/pentest_poc.rs` (the directory does not exist yet) and run `cargo test -p lora-link --test pentest_poc -- --nocapture --test-threads 1`:
 
 ```rust
+//! Proof of concept for wf-j3dp on the raw-LoRa framing.
 use interfaces::link::LinkMetrics;
 use lora_link::*;
 
@@ -114,6 +115,7 @@ test result: ok. 3 passed; 0 failed
 The same reactive forgery works on 802.15.4. Put this at `libs/ieee802154/tests/pentest_poc.rs` and run `cargo test -p ieee802154 --test pentest_poc -- --nocapture`:
 
 ```rust
+//! Proof of concept for wf-j3dp on the 802.15.4 framing.
 use ieee802154::*;
 use interfaces::link::LinkMetrics;
 
@@ -152,7 +154,7 @@ fn reactive_count_reset_kills_the_frame() {
 test reactive_count_reset_kills_the_frame ... ok
 ```
 
-**Why it works:** `Reassembler::accept` (`libs/wayfinder-link-utils/src/lib.rs:268`). The key is only `(src addr, msg_id)`, both plaintext and forgeable. A fragment whose `count` differs from the slot's replaces the slot (`:319-327`, `Some(i) => … self.entries[i] = Reassembly::new(key, hdr.count)`, pinned as intended by `accept_mismatched_count_resets_slot`). A fragment index already held is kept and the new one dropped (`:347-353`, `if entry.have & bit == 0 … else "drop: duplicate fragment index"`). A `count = 1, index = 0` fragment with an empty body passes every check there and completes at once, delivering 0 bytes. `lora-link` (`accept_fragment`, `decode_fragment`) and `ieee802154` (the same pair) add nothing in front of it. The `src_id`-collision note in both crates' `CLAUDE.md` ("costs dropped frames, never misattributed ones") covers an accidental collision between two members. It does not consider an outsider who spoils a chosen sender's frames on purpose, and `net_id` is documented as "a filter, not a security boundary". So this is not an accepted risk I could find.
+**Why it works:** `Reassembler::accept` (`libs/wayfinder-link-utils/src/lib.rs:268`). The key is only `(src addr, msg_id)`, both plaintext and forgeable. A fragment whose `count` differs from the slot's replaces the slot (`:319-327`, `Some(i) => … self.entries[i] = Reassembly::new(key, hdr.count)`, pinned as intended by `accept_mismatched_count_resets_slot`). A fragment index already held is kept and the new one dropped (`:347-353`, `if entry.have & bit == 0 … else "drop: duplicate fragment index"`). A `count = 1, index = 0` fragment with an empty body passes every check there and completes at once, delivering 0 bytes. `lora-link` (`accept_fragment`, `decode_fragment`) and `ieee802154` (the same pair) add nothing in front of it. The `src_id`-collision note in both crates' `CLAUDE.md` ("costs dropped frames, never misattributed ones") covers an accidental collision between two members. It does not consider an outsider who spoils a chosen sender's frames on purpose, and `net_id` is documented as "a filter, not a security boundary". Design 27 §5.9 (`docs/design/27-link-layer-encryption.md:815-817`, `Status: Proposed`, so not an accepted risk) does name fragment injection: it "can spoil one reassembly … a DoS on one frame and is already true of unauthenticated fragmentation". This finding goes beyond that sentence in three ways. It is sustained against a sender the attacker chooses, frame after frame, not one frame. The pre-emptive variant needs no timing at all, because the next `msg_id` is predictable. And nothing counts it, so the loss cannot be told from bad RF. Whether that is still tolerable is the owner's call, but §5.9's "one frame" understates it, and design 27's ICV would only turn the poisoned frame into a failed check: it does not stop the pre-emptive variant from winning the slot.
 
 **Limits:**
 - Shown at the reassembler through each crate's real receive functions, on the host. It is **not** shown over the air, and not on a running node (wl55 or nRF DK): no boards until 2027-01-02.
