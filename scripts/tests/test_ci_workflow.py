@@ -70,6 +70,16 @@ def test_the_python_step_builds_wayfinderctl_before_pytest():
     assert command.index("cargo build -p wayfinder-ctl") < command.index("pytest")
 
 
+def test_the_python_step_runs_pytest_on_every_core_a_module_per_worker():
+    """One process left three of the runner's four cores idle for the whole
+    longest job (wf-fbo2). `loadfile` keeps a module on one worker, so its
+    module-scoped fixtures are built once, as they are in a serial run."""
+    command = re.search(r"ci-cached\.sh python .*? -- (.*)", WORKFLOW)[1]
+    pytest_args = shlex.split(command.split("uv run pytest", 1)[1].rstrip("'"))
+    assert pytest_args[pytest_args.index("-n") + 1] == "auto"
+    assert pytest_args[pytest_args.index("--dist") + 1] == "loadfile"
+
+
 def test_deploys_of_two_commits_do_not_share_a_concurrency_group():
     """GitHub keeps one pending job per group and cancels the others, and
     deploys do not queue in merge order, so a shared group can drop the newer."""
