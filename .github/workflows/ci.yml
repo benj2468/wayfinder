@@ -675,8 +675,9 @@ jobs:
   # The browser sandbox's wasm module (design 42 §3.6), built the way the site
   # workflow publishes it: `just sandbox-wasm` compiles it, holds it to its
   # gzipped size budget, and runs the smoke test and the page's node tests
-  # against it. In the devShell rather than the CI image, which carries neither
-  # `wasm-opt` nor `node`. The recipe is skipped when its inputs match a passing
+  # against it. In a devShell rather than the CI image, which carries neither
+  # `wasm-opt` nor `node`, and in `.#sandbox-wasm` rather than the default
+  # shell, whose hook compiles `wayfinder-py` for nothing here. The recipe is skipped when its inputs match a passing
   # run: the crate graph, the page, the justfile, and the flake, since the
   # toolchain comes from the devShell and not the hashed CI image.
   build-sandbox-wasm:
@@ -686,7 +687,7 @@ jobs:
     env:
       CI_JOB_NAME: build-sandbox-wasm
       # The workflow-wide sccache wrapper lives in the CI image, not the
-      # devShell; empty means no wrapper (cargo, and maturin in the shell hook).
+      # devShell; empty means no wrapper.
       RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -703,7 +704,7 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: >-
-          scripts/ci-cached.sh sandbox --package wayfinder-sandbox --extra www/sim/sandbox --extra justfile --extra flake.nix --extra flake.lock -- nix develop --command just sandbox-wasm
+          scripts/ci-cached.sh sandbox --package wayfinder-sandbox --extra www/sim/sandbox --extra justfile --extra flake.nix --extra flake.lock -- nix develop .#sandbox-wasm --command just sandbox-wasm
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ci-passed

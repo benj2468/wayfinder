@@ -697,6 +697,20 @@
             ];
           };
 
+          # What `just sandbox-wasm` runs, and nothing else: CI's
+          # `build-sandbox-wasm` enters it to skip the default shell's hook,
+          # whose `uv sync` compiles `wayfinder-py` (wf-d0og). The wasm-bindgen
+          # CLI is the default shell's, pinned to the crate's version.
+          devShells.sandbox-wasm = pkgs.mkShell {
+            packages = with pkgs; [
+              rustToolchain
+              wasm-bindgen-cli_0_2_126
+              binaryen
+              nodejs_22
+              just
+            ];
+          };
+
           pre-commit = {
             check.enable = true;
           };
