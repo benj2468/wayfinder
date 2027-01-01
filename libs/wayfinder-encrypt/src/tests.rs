@@ -539,6 +539,39 @@ fn an_index_two_sessions_list_still_opens() {
     }
 }
 
+/// Ethernet pads a payload shorter than 46 bytes, and the router passes the
+/// padding on. Behind the 9-byte unicast header, a keepalive (34 bytes) and
+/// the shortest data message (36) are padded; both must still open.
+#[test]
+fn a_padded_short_message_still_opens() {
+    let mut net = Net::new(Mode::Strict, &[A, B]);
+    net.a_to_b(OTHER, SECRET);
+    let a = net.at(A);
+    let j = net.nodes[a].joined.as_mut().unwrap();
+    let session = j.peers.get_mut(&mac(B)).unwrap().session.as_mut().unwrap();
+    let keepalive = session
+        .tunn
+        .handle_outgoing_packet(Packet::from_bytes(BytesMut::new()), || 0)
+        .unwrap();
+    let mut keepalive = wg_message(mac(B), mac(A), keepalive, &mut session.indices).bytes;
+    assert_eq!(keepalive.len(), 34);
+    keepalive.resize(46 - 9, 0);
+    net.inject(B, &keepalive);
+    assert_eq!(net.stats(B).unopened, 0);
+
+    let mut shortest = net.nodes[a]
+        .from_host(secs(1), &eth(mac(B), mac(A), OTHER, &[]))
+        .mesh
+        .remove(0)
+        .bytes;
+    assert_eq!(shortest.len(), 36);
+    // Whatever the NIC pads with.
+    shortest.push(0xA5);
+    net.inject(B, &shortest);
+    assert_eq!(net.got(B), vec![eth(mac(B), mac(A), OTHER, &[])]);
+    assert_eq!(net.stats(B).unopened, 0);
+}
+
 /// A revoked member leaves the view, and its session goes with it.
 #[test]
 fn revoking_a_member_ends_its_session() {
