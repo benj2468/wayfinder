@@ -385,16 +385,28 @@ def test_a_skippable_step_asks_before_entering_the_dev_shell():
         assert "nix develop" not in before, step.strip()
 
 
-def test_the_sandbox_step_does_not_enter_the_shell_that_builds_wayfinder_py():
+def sandbox_wasm_commands():
+    """Every workflow line that runs `just sandbox-wasm`, with its file."""
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        for line in path.read_text().splitlines():
+            if "just sandbox-wasm" in line and not line.lstrip().startswith("#"):
+                yield path.name, line.split(" -- ", 1)[-1].split("run: ", 1)[-1]
+
+
+def test_the_sandbox_is_never_built_in_the_shell_that_builds_wayfinder_py():
     """The default shell's hook runs `uv sync`, which compiles `wayfinder-py`
     (about two minutes of a three-minute job), and `just sandbox-wasm` reads
     nothing it installs (wf-d0og)."""
-    command = re.search(r"ci-cached\.sh sandbox .*? -- (.*)", WORKFLOW)[1]
-    shell = re.fullmatch(r"nix develop \.#(\S+) --command just sandbox-wasm", command)
-    assert shell, command
+    commands = list(sandbox_wasm_commands())
+    assert {name for name, _ in commands} == {"ci.yml", "site.yml"}, commands
     flake = (ROOT / "flake.nix").read_text()
-    block = re.search(
-        rf"devShells\.{re.escape(shell[1])} = .*?\n          }};", flake, re.DOTALL
-    )
-    assert block, f"no devShells.{shell[1]} in flake.nix"
-    assert "shellHook" not in block[0] and "pytestEnv" not in block[0]
+    for name, command in commands:
+        shell = re.fullmatch(
+            r"nix develop \.#(\S+) --command just sandbox-wasm", command.strip()
+        )
+        assert shell, (name, command)
+        block = re.search(
+            rf"devShells\.{re.escape(shell[1])} = .*?\n          }};", flake, re.DOTALL
+        )
+        assert block, f"no devShells.{shell[1]} in flake.nix"
+        assert "shellHook" not in block[0] and "pytestEnv" not in block[0]
