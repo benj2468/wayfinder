@@ -702,6 +702,20 @@ fn truncated_frames_are_harmless() {
     }
 }
 
+/// A frame still waiting on a handshake may never leave, so it is not yet
+/// among the bytes sealed.
+#[test]
+fn a_frame_waiting_on_a_handshake_is_not_counted_as_sealed() {
+    let mut a = node(A, Mode::Strict, &[A, B]);
+    let mut b = node(B, Mode::Strict, &[A, B]);
+    let frame = eth(mac(B), mac(A), OTHER, SECRET);
+    let req = a.from_host(secs(1), &frame).mesh.remove(0);
+    let ans = b.from_mesh(secs(1), &req).mesh.remove(0);
+    let init = a.from_mesh(secs(1), &ans).mesh.remove(0);
+    assert_eq!(init[14], 1);
+    assert_eq!(a.members()[0].tx_bytes, 0);
+}
+
 /// Per member: nothing is encrypted before a handshake; after one, its time and
 /// the bytes of the frames sealed and opened.
 #[test]

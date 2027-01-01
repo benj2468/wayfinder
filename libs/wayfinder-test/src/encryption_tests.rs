@@ -150,6 +150,28 @@ fn an_outsiders_plain_broadcast_is_refused_in_both_modes_until_it_has_sealed() {
     }
 }
 
+/// machine3 does not encrypt: machine2 counts its plain broadcast on the
+/// interface it came in by, let in under `check` and refused under `strict`.
+#[test]
+fn inbound_plain_user_data_is_counted_on_its_ingress_interface() {
+    for (mode, accepted, refused) in [(Mode::Check, 1, 0), (Mode::Strict, 0, 1)] {
+        setup();
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let mut h = authed_line_of_three(&authority);
+        for (i, name) in ["machine1", "machine2"].iter().enumerate() {
+            encrypt(h.get_machine_mut(name), 10 + i as u8, mode);
+        }
+        send_and_settle(&mut h, "machine3", Mac::BROADCAST, b"plain");
+        let router = h.get_machine("machine2").router();
+        let counts = |i| {
+            let l = router.encryption_link(i);
+            (l.plain_frames_accepted, l.frames_refused)
+        };
+        assert_eq!(counts(0), (0, 0), "{mode:?}");
+        assert_eq!(counts(1), (accepted, refused), "{mode:?}");
+    }
+}
+
 #[test]
 fn check_mode_refuses_plain_from_a_node_that_has_sealed() {
     setup();

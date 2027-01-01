@@ -4945,4 +4945,31 @@ mod encryption_status_tests {
         assert_eq!(status.members, end_to_end.members);
         assert_eq!(status.links.len(), router.num_interfaces());
     }
+
+    #[test]
+    fn the_status_reports_each_links_counts_and_strict_mode() {
+        let mut router: wayfinder::CentralRouter = wayfinder::CentralRouter::new(Mac([2; 6]));
+        router.enable_encryption([7; 32], Mode::Strict);
+        // Traffic is what makes an interface exist.
+        router.record_rx(1, 10, Duration::ZERO);
+        router.record_encryption_refusal(1);
+        router.record_plain_accepted(1);
+        let status = RouterView::new(&router, Duration::ZERO).encryption_status();
+        assert_eq!(status.mode, EncryptionMode::Strict as i32);
+        assert_eq!(
+            status.links,
+            [
+                EncryptionLink {
+                    iface_idx: 0,
+                    ..Default::default()
+                },
+                EncryptionLink {
+                    iface_idx: 1,
+                    frames_refused: 1,
+                    plain_frames_accepted: 1,
+                    ..Default::default()
+                },
+            ]
+        );
+    }
 }
