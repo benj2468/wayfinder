@@ -300,6 +300,13 @@ impersonation: the lock is first-come, so it only ever protected an address that
 already held a certificate. Keep the lock, but do not reason about impersonation
 from it. See `docs/design/implemented/09-mesh-auth-gaps.md` §5.
 
+**Nor is its X25519 key.** `SubmitCsr` is anonymous and every OGM carries a
+node's Ed25519 key, so the request must carry `key_binding_sig`, the named key's
+signature over the pair (`wayfinder_auth::verify_key_binding`, design 75).
+`submit_csr` rejects a request without a valid one before the held store is
+read, `approve_csr` re-verifies the stored row, and `wayfinderctl cert approve`
+checks the file: a binding enforced at one door is not enforced.
+
 **A provider's enrollment posture is one field, spelled so that silence is
 closed.** `ProviderConfig::auto_approve` (`#[serde(default)]` → `false`)
 decides whether a submitted CSR is signed on the spot or parked as pending for

@@ -5368,6 +5368,7 @@ fn renewing_pair(harness: &mut TestHarness) -> (wayfinder_server::CertAuthority,
         &board_kp.derived_mac().0,
         &board_kp.ed_pubkey(),
         &board_kp.x_pubkey(),
+        &board_kp.key_binding_sig(),
         "",
     )
     .expect("the authority is clocked")

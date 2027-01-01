@@ -75,6 +75,12 @@ pub(crate) struct HeldCsr {
     ed_pubkey: [u8; 32],
     /// The node's X25519 public key.
     x_pubkey: [u8; 32],
+    /// The request's key binding (design 75): `ed_pubkey`'s signature over
+    /// the pair, re-verified by `approve_csr`. `None` on a row parked by a
+    /// build before design 75, which `approve_csr` refuses. A `Vec` rather
+    /// than `[u8; 64]` because serde derives arrays only up to 32.
+    #[serde(default)]
+    key_binding_sig: Option<Vec<u8>>,
     /// When the request last changed state (unix seconds): first seen while
     /// pending, re-stamped on approve/deny.  Drives both operator triage (for a
     /// pending entry this is the submission time) and TTL eviction.
@@ -2001,6 +2007,18 @@ fn node_mac_of(bytes: &[u8]) -> Result<Mac, String> {
 /// source rather than making it free. Logging both at `warn!` also made the two
 /// indistinguishable in the record: "somebody probed the enrollment endpoint"
 /// and "an operator's approval hit a corrupt row" read identically.
+/// Why [`CertAuthority`]'s `submit_csr` rejects a request whose key binding
+/// is missing or does not verify (design 75 §4.4). Says what to do, because a
+/// renewing node on an old build logs it at `warn!` on every retry, and that
+/// line is how its operator learns of it (§6).
+const UNSIGNED_CSR: &str = "the request is not signed by the key it names; upgrade the node";
+
+/// Whether `sig` is `ed`'s key binding over `x` (design 75). A stored or
+/// submitted value of any length but 64 is simply not one.
+fn key_binding_verifies(ed: &[u8; 32], x: &[u8; 32], sig: &[u8]) -> bool {
+    <[u8; 64]>::try_from(sig).is_ok_and(|sig| wayfinder_auth::verify_key_binding(ed, x, &sig))
+}
+
 fn check_mac_derives_from(
     mac: Mac,
     ed_pubkey: &[u8; 32],
@@ -2257,6 +2275,7 @@ impl MeshAuthority for CertAuthority {
         node_mac: &[u8],
         ed_pubkey: &[u8],
         x_pubkey: &[u8],
+        key_binding_sig: &[u8],
         token: &str,
     ) -> Result<CsrOutcome, String> {
         // The clock must have been set (via `set_now_unix`), or we'd issue a cert
@@ -2310,6 +2329,22 @@ impl MeshAuthority for CertAuthority {
         // be allowed to clobber a legitimate pending one for that MAC.
         if let Err(why) = check_mac_derives_from(mac, &ed, false) {
             return Ok(CsrOutcome::Rejected(why));
+        }
+        // The caller must hold the Ed25519 key it names (design 75, wf-urxh):
+        // its signature over the pair is the only thing here a stranger who
+        // read the public key off an OGM cannot produce. Without it, the
+        // victim's key with the attacker's X25519 key was signed at once under
+        // `auto_approve`, and squatted the held slot under approval. A
+        // malformed length is an `Err`, as a malformed key is; a missing or
+        // wrong signature is a rejection that leaves the held store alone,
+        // for the reason the comment above gives. `trace!`, because any
+        // anonymous caller reaches it; the keys are not logged.
+        if !key_binding_sig.is_empty() && key_binding_sig.len() != 64 {
+            return Err("key_binding_sig must be exactly 64 bytes".to_string());
+        }
+        if !key_binding_verifies(&ed, &x, key_binding_sig) {
+            tracing::trace!(node_mac = ?mac, "drop: CSR not signed by the key it names");
+            return Ok(CsrOutcome::Rejected(UNSIGNED_CSR.to_string()));
         }
         if self.is_live_session(mac) {
             return Ok(CsrOutcome::Rejected(SESSION_KEY_NOT_ENROLLABLE.to_string()));
@@ -2470,6 +2505,22 @@ impl MeshAuthority for CertAuthority {
         if let Some(idx) = self.log.held().iter().position(|h| h.node_mac == mac.0) {
             // Same identity re-polling: report the request's current disposition.
             if self.log.held()[idx].ed_pubkey == ed && self.log.held()[idx].x_pubkey == x {
+                // A pending row parked before design 75 (or whose stored
+                // binding is corrupt) takes the one this request just proved:
+                // only the holder of `ed` reaches here with this `(ed, x)`, so
+                // the pair is now proven and `approve_csr` can sign it.
+                let row = &self.log.held()[idx];
+                if matches!(row.status, CsrStatus::Pending)
+                    && !row
+                        .key_binding_sig
+                        .as_deref()
+                        .is_some_and(|sig| key_binding_verifies(&ed, &x, sig))
+                {
+                    let (_, persisted) = self.log.mutate_held(|held| {
+                        held[idx].key_binding_sig = Some(key_binding_sig.to_vec());
+                    });
+                    persisted?;
+                }
                 return Ok(match &self.log.held()[idx].status {
                     CsrStatus::Pending => CsrOutcome::Pending,
                     CsrStatus::Approved(cert) => CsrOutcome::Issued(EnrollData {
@@ -2529,6 +2580,7 @@ impl MeshAuthority for CertAuthority {
                 node_mac: mac.0,
                 ed_pubkey: ed,
                 x_pubkey: x,
+                key_binding_sig: Some(key_binding_sig.to_vec()),
                 requested_at,
                 status: CsrStatus::Pending,
             });
@@ -2578,10 +2630,25 @@ impl MeshAuthority for CertAuthority {
             .iter()
             .position(|h| h.node_mac == mac.0 && matches!(h.status, CsrStatus::Pending))
             .ok_or_else(|| alloc::format!("no pending CSR for {:02x?}", mac.0))?;
-        let (ed, x) = (
-            self.log.held()[idx].ed_pubkey,
-            self.log.held()[idx].x_pubkey,
-        );
+        let row = &self.log.held()[idx];
+        let (ed, x) = (row.ed_pubkey, row.x_pubkey);
+        // The key binding, again at approval (design 75 §6): a row parked
+        // before `submit_csr` checked it may be a squat, and one restored from
+        // a snapshot is only as good as the file. An operator-facing `Err`.
+        if !row
+            .key_binding_sig
+            .as_deref()
+            .is_some_and(|sig| key_binding_verifies(&ed, &x, sig))
+        {
+            return Err(alloc::format!(
+                "the pending CSR for {:02x?} is not signed by the key it names (it was \
+                 parked by an older build, or the stored row is corrupt); have the \
+                 node submit again, which records its signature if the row holds its \
+                 own keys. A row that stays refused names keys the node does not hold \
+                 and expires on its own after the pending TTL",
+                mac.0
+            ));
+        }
         // Re-check the binding at approval, not only at submission. The held
         // store is durable and predates this rule, so a row parked by an
         // earlier build — or restored from a snapshot written by one — would
@@ -2829,6 +2896,18 @@ mod tests {
         (kp.ed_pubkey(), kp.x_pubkey())
     }
 
+    /// The key binding (design 75) an honest holder of `ed` and `x` sends:
+    /// the signature of the `node_keys` seed that derives both, or empty when
+    /// no such seed does (a test's hand-built key, which no honest client
+    /// could sign for).
+    fn bind(ed: &[u8], x: &[u8]) -> Vec<u8> {
+        (0..=u8::MAX)
+            .map(|seed| Keypair::from_seed(&[seed; 32]))
+            .find(|kp| kp.ed_pubkey() == ed && kp.x_pubkey() == x)
+            .map(|kp| kp.key_binding_sig().to_vec())
+            .unwrap_or_default()
+    }
+
     /// The MAC that `node_keys(seed)` derives — the only address a CSR under
     /// those keys may name, since the key↔address binding landed.
     ///
@@ -2854,7 +2933,7 @@ mod tests {
         x: &[u8],
         token: &str,
     ) -> Vec<u8> {
-        match ca.submit_csr(mac, ed, x, token).unwrap() {
+        match ca.submit_csr(mac, ed, x, &bind(ed, x), token).unwrap() {
             CsrOutcome::Issued(data) => data.cert,
             other => panic!("expected Issued, got {other:?}"),
         }
@@ -3662,15 +3741,17 @@ mod tests {
         // A well-formed CSR with a bad/missing token is *rejected* (a CSR-domain
         // outcome), not an `Err` (which is for unserviceable requests).
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "wrong").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "wrong")
+                .unwrap(),
             CsrOutcome::Rejected(_)
         ));
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Rejected(_)
         ));
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "s3cret").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "s3cret")
+                .unwrap(),
             CsrOutcome::Issued(_)
         ));
     }
@@ -3679,8 +3760,14 @@ mod tests {
     fn malformed_inputs_are_errors() {
         let mut ca = open_ca(); // past the clock guard, so we test input validation
         let (ed, x) = node_keys(2);
-        assert!(ca.submit_csr(&[0, 0, 0], &ed, &x, "").is_err()); // short MAC
-        assert!(ca.submit_csr(&[0; 6], &ed[..16], &x, "").is_err()); // short ed key
+        assert!(
+            ca.submit_csr(&[0, 0, 0], &ed, &x, &bind(&ed, &x), "")
+                .is_err()
+        ); // short MAC
+        assert!(
+            ca.submit_csr(&[0; 6], &ed[..16], &x, &bind(&ed[..16], &x), "")
+                .is_err()
+        ); // short ed key
     }
 
     /// An X25519 key on a low-order point is refused at every door a key
@@ -3698,7 +3785,7 @@ mod tests {
         let mut ca = open_ca();
         let (ed, x) = node_keys(2);
         let err = ca
-            .submit_csr(&node_mac(2), &ed, &low_order, "")
+            .submit_csr(&node_mac(2), &ed, &low_order, &bind(&ed, &low_order), "")
             .unwrap_err();
         assert!(
             err.contains("x_pubkey"),
@@ -3729,7 +3816,9 @@ mod tests {
     fn issuance_rejected_before_clock_is_set() {
         let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, true);
         let (ed, x) = node_keys(2);
-        let err = ca.submit_csr(&[0; 6], &ed, &x, "").unwrap_err();
+        let err = ca
+            .submit_csr(&[0; 6], &ed, &x, &bind(&ed, &x), "")
+            .unwrap_err();
         assert!(err.contains("no usable clock"), "got: {err}");
         assert!(
             err.contains("NTP") || err.contains("hardware clock"),
@@ -3838,7 +3927,8 @@ mod tests {
     /// with it, for the posture tests below.
     fn submit(ca: &mut CertAuthority, token: &str) -> CsrOutcome {
         let (ed, x) = node_keys(2);
-        ca.submit_csr(&node_mac(2), &ed, &x, token).unwrap()
+        ca.submit_csr(&node_mac(2), &ed, &x, &bind(&ed, &x), token)
+            .unwrap()
     }
 
     /// A config that says nothing about who may join gets the closed posture.
@@ -4015,7 +4105,7 @@ mod tests {
 
         // Fine for a device: this is the lifetime an operator picks for a
         // sensor they are not going to visit again.
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, Some(long))
             .expect("a device may outlive a session");
 
@@ -4043,7 +4133,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, Some(50_000))
             .expect("approve succeeds");
 
@@ -4057,7 +4147,7 @@ mod tests {
 
         // The collected certificate carries it too — the log and the signed
         // bytes must not disagree about when this node stops being a member.
-        let cert = match ca.submit_csr(&mac, &ed, &x, "").unwrap() {
+        let cert = match ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap() {
             CsrOutcome::Issued(d) => d.cert,
             other => panic!("expected Issued, got {other:?}"),
         };
@@ -4082,15 +4172,15 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, Some(50_000))
             .expect("approve succeeds");
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
 
         // Later, still inside the window: the node asks again, as a node whose
         // certificate is approaching expiry does.
         ca.set_now_unix(40_000);
-        let cert = match ca.submit_csr(&mac, &ed, &x, "").unwrap() {
+        let cert = match ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap() {
             CsrOutcome::Issued(d) => d.cert,
             other => panic!("expected Issued, got {other:?}"),
         };
@@ -4114,7 +4204,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, None).expect("approve succeeds");
 
         let issued = ca.list_certs();
@@ -4133,7 +4223,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         let err = ca
             .approve_csr(&mac, Some(MAX_CERT_TTL_SECS + 1))
             .expect_err("a lifetime past the cap is refused");
@@ -4151,7 +4241,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         let err = ca
             .approve_csr(&mac, Some(0))
             .expect_err("a zero-second lifetime is refused");
@@ -4170,7 +4260,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, Some(MAX_CERT_TTL_SECS + 1))
             .expect("the escape covers a per-approval lifetime");
         assert_eq!(
@@ -4219,7 +4309,9 @@ mod tests {
 
         // Seed 2 legitimately owns that address — it derives it — so the
         // derivation guard admits the request and the lock is what answers.
-        let outcome = ca.submit_csr(&node_mac(2), &ed, &x, "").unwrap();
+        let outcome = ca
+            .submit_csr(&node_mac(2), &ed, &x, &bind(&ed, &x), "")
+            .unwrap();
         let CsrOutcome::Rejected(why) = outcome else {
             panic!("a legacy row must still lock its MAC, got {outcome:?}");
         };
@@ -4258,7 +4350,7 @@ mod tests {
             let mac = node_mac(2);
             if !auto_approve {
                 assert!(matches!(
-                    ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                    ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
                     CsrOutcome::Pending
                 ));
                 ca.approve_csr(&mac, None).unwrap();
@@ -4267,7 +4359,9 @@ mod tests {
 
             // The victim's public Ed25519 key and address, the attacker's X25519 key.
             let (_, attacker_x) = node_keys(9);
-            let outcome = ca.submit_csr(&mac, &ed, &attacker_x, "").unwrap();
+            let outcome = ca
+                .submit_csr(&mac, &ed, &attacker_x, &bind(&ed, &attacker_x), "")
+                .unwrap();
             assert!(
                 matches!(outcome, CsrOutcome::Rejected(_)),
                 "auto_approve={auto_approve}: a live holder's X25519 key was swapped: {outcome:?}"
@@ -4282,6 +4376,148 @@ mod tests {
                 MembershipCert::from_bytes(&issued_cert(&mut ca, &mac, &ed, &x, "")).unwrap();
             assert_eq!(cert.x_pubkey, x, "auto_approve={auto_approve}");
         }
+    }
+
+    /// A request naming the victim's Ed25519 key with the attacker's X25519
+    /// key, signed by the attacker, is rejected under both postures, and
+    /// neither issues nor parks anything (design 75 §5.1, wf-urxh). Under
+    /// approval the victim's own signed request then parks as `Pending`: the
+    /// attacker could not squat the slot.
+    #[test]
+    fn a_csr_not_signed_by_the_key_it_names_is_rejected() {
+        for auto_approve in [true, false] {
+            let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, auto_approve);
+            ca.set_now_unix(100);
+            let (ed, x) = node_keys(2);
+            let mac = node_mac(2);
+            let attacker = Keypair::from_seed(&[9; 32]);
+            let attacker_x = attacker.x_pubkey();
+            // Every signature an attacker can make without the victim's seed.
+            let forgeries = [
+                attacker.key_binding_sig().to_vec(),
+                bind(&ed, &x), // the victim's binding, over the victim's own x
+                Vec::new(),    // unsigned, as a pre-design-75 client sends
+            ];
+            for sig in forgeries {
+                let outcome = ca.submit_csr(&mac, &ed, &attacker_x, &sig, "").unwrap();
+                let CsrOutcome::Rejected(why) = outcome else {
+                    panic!(
+                        "auto_approve={auto_approve}: a forged binding was accepted: {outcome:?}"
+                    );
+                };
+                assert!(why.contains("not signed by the key it names"), "{why}");
+                assert!(ca.list_certs().is_empty(), "auto_approve={auto_approve}");
+                assert!(ca.list_pending().is_empty(), "auto_approve={auto_approve}");
+            }
+            if !auto_approve {
+                assert!(matches!(
+                    ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
+                    CsrOutcome::Pending
+                ));
+            }
+        }
+    }
+
+    /// A request with no binding is rejected under both postures (§6's
+    /// decision A), even for the node's own pair.
+    #[test]
+    fn an_unsigned_csr_is_rejected() {
+        for auto_approve in [true, false] {
+            let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, auto_approve);
+            ca.set_now_unix(100);
+            let (ed, x) = node_keys(2);
+            let outcome = ca.submit_csr(&node_mac(2), &ed, &x, &[], "").unwrap();
+            let CsrOutcome::Rejected(why) = outcome else {
+                panic!("auto_approve={auto_approve}: an unsigned CSR was accepted: {outcome:?}");
+            };
+            assert!(why.contains("upgrade the node"), "{why}");
+            assert!(ca.list_pending().is_empty() && ca.list_certs().is_empty());
+        }
+    }
+
+    /// A binding that is not 64 bytes is malformed input, an `Err`, as a
+    /// malformed key is.
+    #[test]
+    fn a_key_binding_of_the_wrong_length_is_an_error() {
+        let mut ca = open_ca();
+        let (ed, x) = node_keys(2);
+        let mut sig = bind(&ed, &x);
+        sig.push(0);
+        assert!(ca.submit_csr(&node_mac(2), &ed, &x, &sig, "").is_err());
+        assert!(ca.list_certs().is_empty());
+    }
+
+    /// Replaying a victim's genuine request (anyone can read its binding off
+    /// `GetSecurityStatus`) certifies exactly the victim's pair and nothing
+    /// else (§5.2).
+    #[test]
+    fn a_replayed_csr_certifies_only_the_victims_own_pair() {
+        let mut ca = open_ca();
+        let (ed, x) = node_keys(2);
+        let cert =
+            MembershipCert::from_bytes(&issued_cert(&mut ca, &node_mac(2), &ed, &x, "")).unwrap();
+        assert_eq!((cert.ed_pubkey, cert.x_pubkey), (ed, x));
+        assert_eq!(ca.list_certs().len(), 1);
+    }
+
+    /// `approve_csr` re-verifies the held row's stored binding, so a row
+    /// parked before design 75 (`None`) or one whose stored signature does not
+    /// verify is refused, and nothing is issued (§6).
+    #[test]
+    fn approving_a_held_csr_re_verifies_its_key_binding() {
+        let (_, attacker_x) = node_keys(9);
+        let corruptions: [fn(&mut HeldCsr, [u8; 32]); 3] = [
+            |row, _| row.key_binding_sig = None,
+            |row, _| row.key_binding_sig = Some(vec![0; 64]),
+            |row, x| row.x_pubkey = x,
+        ];
+        for corrupt in corruptions {
+            let mut ca = approval_ca();
+            let (ed, x) = node_keys(2);
+            assert!(matches!(
+                ca.submit_csr(&node_mac(2), &ed, &x, &bind(&ed, &x), "")
+                    .unwrap(),
+                CsrOutcome::Pending
+            ));
+            let (_, persisted) = ca.log.mutate_held(|held| {
+                for row in held.iter_mut() {
+                    corrupt(row, attacker_x);
+                }
+            });
+            persisted.unwrap();
+
+            let err = ca.approve_csr(&node_mac(2), None).unwrap_err();
+            assert!(err.contains("submit again"), "{err}");
+            assert!(ca.list_certs().is_empty(), "and nothing was issued");
+        }
+    }
+
+    /// An honest node whose row was parked before design 75 (no stored
+    /// binding) heals it by re-polling with a valid binding, so the
+    /// approval error's "have the node submit again" is true. Denying the
+    /// row instead would lock the node out for a further `pending_ttl`.
+    #[test]
+    fn a_signed_re_poll_heals_a_held_row_parked_without_a_binding() {
+        let mut ca = approval_ca();
+        let (ed, x) = node_keys(2);
+        let mac = node_mac(2);
+        assert!(matches!(
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
+            CsrOutcome::Pending
+        ));
+        let (_, persisted) = ca.log.mutate_held(|held| held[0].key_binding_sig = None);
+        persisted.unwrap();
+        assert!(ca.approve_csr(&mac, None).is_err());
+
+        assert!(matches!(
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
+            CsrOutcome::Pending
+        ));
+        ca.approve_csr(&mac, None).unwrap();
+        assert!(matches!(
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
+            CsrOutcome::Issued(_)
+        ));
     }
 
     /// A live holder whose record predates the authority keeping X25519 keys
@@ -4300,7 +4536,7 @@ mod tests {
         persisted.unwrap();
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Rejected(_)
         ));
         assert!(matches!(
@@ -4323,7 +4559,9 @@ mod tests {
         let (ed, x) = node_keys(2);
 
         // The victim's address, claimed under the attacker's keys.
-        let outcome = ca.submit_csr(&node_mac(3), &ed, &x, "").unwrap();
+        let outcome = ca
+            .submit_csr(&node_mac(3), &ed, &x, &bind(&ed, &x), "")
+            .unwrap();
         assert!(
             matches!(outcome, CsrOutcome::Rejected(_)),
             "expected a rejection, got {outcome:?}"
@@ -4333,13 +4571,15 @@ mod tests {
 
         // An address belonging to nobody is refused by the same rule.
         assert!(matches!(
-            ca.submit_csr(&[0, 0, 0, 0, 0, 9], &ed, &x, "").unwrap(),
+            ca.submit_csr(&[0, 0, 0, 0, 0, 9], &ed, &x, &bind(&ed, &x), "")
+                .unwrap(),
             CsrOutcome::Rejected(_)
         ));
 
         // The address the key does derive is issued.
         assert!(matches!(
-            ca.submit_csr(&node_mac(2), &ed, &x, "").unwrap(),
+            ca.submit_csr(&node_mac(2), &ed, &x, &bind(&ed, &x), "")
+                .unwrap(),
             CsrOutcome::Issued(_)
         ));
     }
@@ -4352,7 +4592,9 @@ mod tests {
         ca.set_now_unix(100);
         let (ed, x) = node_keys(2);
 
-        let outcome = ca.submit_csr(&node_mac(3), &ed, &x, "wrong").unwrap();
+        let outcome = ca
+            .submit_csr(&node_mac(3), &ed, &x, &bind(&ed, &x), "wrong")
+            .unwrap();
         match outcome {
             CsrOutcome::Rejected(why) => assert!(
                 why.contains("token"),
@@ -4376,7 +4618,8 @@ mod tests {
         // Park a legitimate request, then corrupt the held row the way a
         // pre-binding build could have written it.
         assert!(matches!(
-            ca.submit_csr(&node_mac(2), &ed, &x, "").unwrap(),
+            ca.submit_csr(&node_mac(2), &ed, &x, &bind(&ed, &x), "")
+                .unwrap(),
             CsrOutcome::Pending
         ));
         let (_, persisted) = ca.log.mutate_held(|held| {
@@ -4400,7 +4643,8 @@ mod tests {
         let mut ca = approval_ca();
         let (ed, x) = node_keys(2);
         assert!(matches!(
-            ca.submit_csr(&node_mac(2), &ed, &x, "").unwrap(),
+            ca.submit_csr(&node_mac(2), &ed, &x, &bind(&ed, &x), "")
+                .unwrap(),
             CsrOutcome::Pending
         ));
         let (_, persisted) = ca.log.mutate_held(|held| {
@@ -4425,7 +4669,7 @@ mod tests {
 
         // First submit parks the CSR: pending, and visible to the operator.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
         assert!(ca.list_certs().is_empty(), "nothing issued while pending");
@@ -4436,7 +4680,7 @@ mod tests {
 
         // Re-polling before approval stays pending (idempotent).
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
 
@@ -4444,7 +4688,7 @@ mod tests {
         // leaves the pending list.
         ca.approve_csr(&mac, None).expect("approve succeeds");
         assert!(ca.list_pending().is_empty(), "no longer awaiting approval");
-        let first = match ca.submit_csr(&mac, &ed, &x, "").unwrap() {
+        let first = match ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap() {
             CsrOutcome::Issued(d) => d.cert,
             other => panic!("expected Issued, got {other:?}"),
         };
@@ -4462,7 +4706,7 @@ mod tests {
         assert_eq!(ca.list_certs().len(), 1);
 
         // A later poll returns the *same* bytes (stable collection).
-        let second = match ca.submit_csr(&mac, &ed, &x, "").unwrap() {
+        let second = match ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap() {
             CsrOutcome::Issued(d) => d.cert,
             other => panic!("expected Issued, got {other:?}"),
         };
@@ -4475,7 +4719,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.deny_csr(&mac).expect("deny succeeds");
         assert!(
             ca.list_pending().is_empty(),
@@ -4483,7 +4727,7 @@ mod tests {
         );
         assert!(
             matches!(
-                ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
                 CsrOutcome::Rejected(_)
             ),
             "a polling node learns it was denied"
@@ -4506,14 +4750,16 @@ mod tests {
         let mac = node_mac(2);
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed1, &x1, "").unwrap(),
+            ca.submit_csr(&mac, &ed1, &x1, &bind(&ed1, &x1), "")
+                .unwrap(),
             CsrOutcome::Pending
         ));
         // A second identity claiming the same still-pending MAC is rejected, not
         // superseded — so the key material an operator reviews cannot be swapped
         // out from under an approval.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed2, &x2, "").unwrap(),
+            ca.submit_csr(&mac, &ed2, &x2, &bind(&ed2, &x2), "")
+                .unwrap(),
             CsrOutcome::Rejected(_)
         ));
         let pending = ca.list_pending();
@@ -4531,17 +4777,20 @@ mod tests {
         let (ed2, x2) = node_keys(3);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed1, &x1, "").unwrap();
+        ca.submit_csr(&mac, &ed1, &x1, &bind(&ed1, &x1), "")
+            .unwrap();
         ca.approve_csr(&mac, None).unwrap();
         // The MAC now has an issued certificate.  A different identity claiming
         // it is rejected rather than re-opening enrollment for that MAC.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed2, &x2, "").unwrap(),
+            ca.submit_csr(&mac, &ed2, &x2, &bind(&ed2, &x2), "")
+                .unwrap(),
             CsrOutcome::Rejected(_)
         ));
         // The original identity still collects its issued cert on the next poll.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed1, &x1, "").unwrap(),
+            ca.submit_csr(&mac, &ed1, &x1, &bind(&ed1, &x1), "")
+                .unwrap(),
             CsrOutcome::Issued(_)
         ));
     }
@@ -4568,7 +4817,8 @@ mod tests {
         let (ed2, x2) = node_keys(3);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed1, &x1, "").unwrap();
+        ca.submit_csr(&mac, &ed1, &x1, &bind(&ed1, &x1), "")
+            .unwrap();
         ca.approve_csr(&mac, None).unwrap();
 
         // Age past the pending TTL: the held Approved entry is gone, but the
@@ -4577,7 +4827,8 @@ mod tests {
         // A different identity reclaiming the MAC is still rejected — the guard
         // now reads `issued`, not just `held`.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed2, &x2, "").unwrap(),
+            ca.submit_csr(&mac, &ed2, &x2, &bind(&ed2, &x2), "")
+                .unwrap(),
             CsrOutcome::Rejected(_)
         ));
         assert!(ca.log.held().is_empty(), "no new pending entry was parked");
@@ -4590,7 +4841,8 @@ mod tests {
         // has no claim on it at any time, expired record or not.
         ca.set_now_unix(100 + 100_001);
         assert!(matches!(
-            ca.submit_csr(&mac, &ed2, &x2, "").unwrap(),
+            ca.submit_csr(&mac, &ed2, &x2, &bind(&ed2, &x2), "")
+                .unwrap(),
             CsrOutcome::Rejected(_)
         ));
 
@@ -4598,7 +4850,8 @@ mod tests {
         // window) is what survives the binding, and is the only shape of
         // "re-keying" left.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed1, &x1, "").unwrap(),
+            ca.submit_csr(&mac, &ed1, &x1, &bind(&ed1, &x1), "")
+                .unwrap(),
             CsrOutcome::Pending
         ));
     }
@@ -4627,7 +4880,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, None).unwrap();
 
         // Age past the pending TTL: the held Approved entry is now stale (it is
@@ -4637,7 +4890,7 @@ mod tests {
         // The holder re-submits with its own (unchanged) key: it must be
         // reissued immediately, and must NOT create a new held/Pending entry.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Issued(_)
         ));
         assert!(
@@ -4676,7 +4929,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, None).unwrap();
 
         // Age past the pending TTL: the held Approved entry ages out, leaving
@@ -4687,7 +4940,7 @@ mod tests {
         // The same identity resubmitting after revocation must be re-parked for
         // approval, not silently re-issued.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
     }
@@ -4712,7 +4965,7 @@ mod tests {
             let (mut ca, secret) = approval_ca_with_viewer();
             let (ed, x) = node_keys(2);
             let mac = node_mac(2);
-            ca.submit_csr(&mac, &ed, &x, "").unwrap();
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
             ca.approve_csr(&mac, None).unwrap();
             if revoke {
                 ca.revoke(&mac).unwrap();
@@ -4779,7 +5032,7 @@ mod tests {
                 RenewalOutcome::Refused(_)
             ));
             assert!(matches!(
-                ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
                 CsrOutcome::Rejected(_)
             ));
             assert_eq!(ca.revoke_user_sessions("ops").unwrap().len(), 1);
@@ -4792,7 +5045,7 @@ mod tests {
         let (mut ca, secret) = approval_ca_with_viewer();
         let (ed, x) = node_keys(7);
         let mac = node_mac(7);
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.authenticate_user("ops", "hunter2", &live_code(&secret, 100), &ed, &x)
             .unwrap();
 
@@ -4810,7 +5063,8 @@ mod tests {
         ca.revoke_user_sessions("ops").unwrap();
 
         assert!(matches!(
-            ca.submit_csr(&node_mac(7), &ed, &x, "").unwrap(),
+            ca.submit_csr(&node_mac(7), &ed, &x, &bind(&ed, &x), "")
+                .unwrap(),
             CsrOutcome::Pending
         ));
     }
@@ -4824,14 +5078,14 @@ mod tests {
         let mut ca = approval_ca();
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, Some(500_000)).unwrap();
         let cert_end = ca.list_certs()[0].not_after;
         assert!(ca.revoke(&mac).unwrap().not_after.get() >= cert_end);
 
         // Past the held request's lifetime, so this is a new one.
         ca.set_now_unix(100_000);
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, None).unwrap();
         assert!(ca.list_certs()[0].not_after < cert_end, "a shorter window");
         assert!(ca.revoke(&mac).unwrap().not_after.get() >= cert_end);
@@ -4859,7 +5113,8 @@ mod tests {
         let mac = node_mac(2);
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed1, &x1, "").unwrap(),
+            ca.submit_csr(&mac, &ed1, &x1, &bind(&ed1, &x1), "")
+                .unwrap(),
             CsrOutcome::Issued(_)
         ));
         ca.revoke(&mac).unwrap();
@@ -4869,7 +5124,9 @@ mod tests {
 
         // The MAC stays bound to the key that derives it, revoked or not — a
         // different key has no claim on it at any time.
-        let outcome = ca.submit_csr(&mac, &ed2, &x2, "").unwrap();
+        let outcome = ca
+            .submit_csr(&mac, &ed2, &x2, &bind(&ed2, &x2), "")
+            .unwrap();
         let CsrOutcome::Rejected(why) = outcome else {
             panic!("a revoked MAC was claimable by a key that never held it: {outcome:?}");
         };
@@ -4918,7 +5175,9 @@ mod tests {
         // address is not this key's to claim at *any* time, so there is no
         // window to be inside.
         ca.set_now_unix(1101); // past the issued row's `not_after` of 1100
-        let outcome = ca.submit_csr(&mac, &ed2, &x2, "").unwrap();
+        let outcome = ca
+            .submit_csr(&mac, &ed2, &x2, &bind(&ed2, &x2), "")
+            .unwrap();
         assert!(
             matches!(outcome, CsrOutcome::Rejected(_)),
             "a stranger claimed a revoked MAC once its issued row expired, got: {outcome:?}"
@@ -4941,14 +5200,14 @@ mod tests {
         let mac = node_mac(2);
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Issued(_)
         ));
         ca.revoke(&mac).unwrap();
 
         assert!(
             matches!(
-                ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
                 CsrOutcome::Pending
             ),
             "a revoked node re-enrolled itself under auto_approve"
@@ -4975,10 +5234,10 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.revoke(&mac).unwrap();
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
 
@@ -4986,7 +5245,7 @@ mod tests {
             .expect("the parked request is approvable");
         assert!(
             matches!(
-                ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
                 CsrOutcome::Issued(_)
             ),
             "an approved re-admission never yielded a certificate"
@@ -5005,14 +5264,14 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.revoke(&mac).unwrap();
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
 
         ca.deny_csr(&mac).expect("the parked request is deniable");
         assert!(
             matches!(
-                ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
                 CsrOutcome::Rejected(_)
             ),
             "a denied re-admission did not report the denial"
@@ -5045,10 +5304,10 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         ca.approve_csr(&mac, None).unwrap();
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Issued(_)
         ));
 
@@ -5057,7 +5316,7 @@ mod tests {
         ca.set_now_unix(100 + 20);
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
     }
@@ -5073,11 +5332,11 @@ mod tests {
         let mac = node_mac(2);
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
         assert_eq!(ca.log.held().len(), 1, "still exactly one held entry");
@@ -5109,7 +5368,8 @@ mod tests {
             let (ed, x) = node_keys(n as u8);
             assert!(
                 matches!(
-                    ca.submit_csr(&held_mac(n), &ed, &x, "").unwrap(),
+                    ca.submit_csr(&held_mac(n), &ed, &x, &bind(&ed, &x), "")
+                        .unwrap(),
                     CsrOutcome::Pending
                 ),
                 "parking request {n} of {MAX_HELD_CSRS}"
@@ -5120,7 +5380,9 @@ mod tests {
         // One more, from a MAC and key the store has never seen: refused, with
         // a reason that names the queue rather than blaming the requester.
         let (ed, x) = node_keys(200);
-        let outcome = ca.submit_csr(&node_mac(200), &ed, &x, "").unwrap();
+        let outcome = ca
+            .submit_csr(&node_mac(200), &ed, &x, &bind(&ed, &x), "")
+            .unwrap();
         match outcome {
             CsrOutcome::Rejected(reason) => {
                 assert!(reason.contains("full"), "got: {reason}");
@@ -5137,13 +5399,15 @@ mod tests {
         // entries, never the collection path a legitimate node is waiting on.
         let (ed0, x0) = node_keys(0);
         assert!(matches!(
-            ca.submit_csr(&held_mac(0), &ed0, &x0, "").unwrap(),
+            ca.submit_csr(&held_mac(0), &ed0, &x0, &bind(&ed0, &x0), "")
+                .unwrap(),
             CsrOutcome::Pending
         ));
         ca.approve_csr(&held_mac(0), None)
             .expect("approve succeeds");
         assert!(matches!(
-            ca.submit_csr(&held_mac(0), &ed0, &x0, "").unwrap(),
+            ca.submit_csr(&held_mac(0), &ed0, &x0, &bind(&ed0, &x0), "")
+                .unwrap(),
             CsrOutcome::Issued(_)
         ));
     }
@@ -5160,7 +5424,8 @@ mod tests {
         for n in 0..MAX_HELD_CSRS {
             let (ed, x) = node_keys(n as u8);
             assert!(matches!(
-                ca.submit_csr(&node_mac(n as u8), &ed, &x, "").unwrap(),
+                ca.submit_csr(&node_mac(n as u8), &ed, &x, &bind(&ed, &x), "")
+                    .unwrap(),
                 CsrOutcome::Pending
             ));
         }
@@ -5175,7 +5440,8 @@ mod tests {
         // A new node is parked rather than told the queue is full.
         let (ed, x) = node_keys(200);
         assert!(matches!(
-            ca.submit_csr(&node_mac(200), &ed, &x, "").unwrap(),
+            ca.submit_csr(&node_mac(200), &ed, &x, &bind(&ed, &x), "")
+                .unwrap(),
             CsrOutcome::Pending
         ));
 
@@ -5183,7 +5449,8 @@ mod tests {
         // own outcome, and a denied key cannot re-open its MAC.
         let (ed0, x0) = node_keys(0);
         assert!(matches!(
-            ca.submit_csr(&node_mac(0), &ed0, &x0, "").unwrap(),
+            ca.submit_csr(&node_mac(0), &ed0, &x0, &bind(&ed0, &x0), "")
+                .unwrap(),
             CsrOutcome::Rejected(_)
         ));
     }
@@ -5194,7 +5461,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
 
-        ca.submit_csr(&mac, &ed, &x, "").unwrap();
+        ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
         assert_eq!(ca.list_pending().len(), 1);
 
         // Advance past the TTL: the stale request drops out of the pending view
@@ -5205,7 +5472,8 @@ mod tests {
         // A fresh identity can now claim the freed MAC.
         let (ed2, x2) = node_keys(3);
         assert!(matches!(
-            ca.submit_csr(&node_mac(3), &ed2, &x2, "").unwrap(),
+            ca.submit_csr(&node_mac(3), &ed2, &x2, &bind(&ed2, &x2), "")
+                .unwrap(),
             CsrOutcome::Pending
         ));
         assert_eq!(ca.log.held().len(), 1, "the timed-out entry was evicted");
@@ -5221,14 +5489,16 @@ mod tests {
 
         // Legitimate node parks a pending CSR.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "s3cret").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "s3cret")
+                .unwrap(),
             CsrOutcome::Pending
         ));
         // An attacker submitting for the same MAC with a bad token is rejected
         // and must not disturb the held request.
         let (ed_atk, x_atk) = node_keys(9);
         assert!(matches!(
-            ca.submit_csr(&mac, &ed_atk, &x_atk, "wrong").unwrap(),
+            ca.submit_csr(&mac, &ed_atk, &x_atk, &bind(&ed_atk, &x_atk), "wrong")
+                .unwrap(),
             CsrOutcome::Rejected(_)
         ));
         let pending = ca.list_pending();
@@ -5613,7 +5883,7 @@ mod tests {
             let mut ca = CertAuthority::from_config(&[1; 32], &cfg).unwrap();
             ca.set_now_unix(100);
             assert!(matches!(
-                ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
                 CsrOutcome::Pending
             ));
         } // Dropped here, simulating a process restart.
@@ -5630,7 +5900,7 @@ mod tests {
         ca.approve_csr(&mac, None)
             .expect("approve succeeds on the reloaded entry");
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Issued(_)
         ));
 
@@ -5647,7 +5917,7 @@ mod tests {
             let cfg = approval_persisted_cfg(&path);
             let mut ca = CertAuthority::from_config(&[1; 32], &cfg).unwrap();
             ca.set_now_unix(100);
-            ca.submit_csr(&mac, &ed, &x, "").unwrap();
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
             ca.deny_csr(&mac).expect("deny succeeds");
         } // Dropped here, simulating a process restart.
 
@@ -5656,7 +5926,7 @@ mod tests {
         ca.set_now_unix(100);
         assert!(
             matches!(
-                ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+                ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
                 CsrOutcome::Rejected(_)
             ),
             "the denial tombstone survives the restart"
@@ -5705,7 +5975,8 @@ mod tests {
             "the v1 snapshot is moved aside once imported"
         );
         let (ed2, x2) = node_keys(3);
-        ca.submit_csr(&node_mac(3), &ed2, &x2, "").unwrap();
+        ca.submit_csr(&node_mac(3), &ed2, &x2, &bind(&ed2, &x2), "")
+            .unwrap();
         drop(ca);
         let ca = CertAuthority::from_config(&[1; 32], &cfg).unwrap();
         // `persisted_cfg` auto-approves, so the new CSR was issued outright.
@@ -5726,7 +5997,7 @@ mod tests {
             let cfg = approval_persisted_cfg(&path);
             let mut ca = CertAuthority::from_config(&[1; 32], &cfg).unwrap();
             ca.set_now_unix(100);
-            ca.submit_csr(&mac, &ed, &x, "").unwrap();
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
             ca.approve_csr(&mac, None).expect("approve succeeds");
             // No collection poll here — the node hasn't picked up its cert
             // when the process "restarts" below.
@@ -5738,7 +6009,7 @@ mod tests {
         // The reloaded held entry is still Approved, so a poll collects the
         // cert immediately with no second approval needed.
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Issued(_)
         ));
         assert_eq!(ca.list_certs().len(), 1, "the issued cert also survived");
@@ -5760,7 +6031,7 @@ mod tests {
             };
             let mut ca = CertAuthority::from_config(&[1; 32], &cfg).unwrap();
             ca.set_now_unix(100);
-            ca.submit_csr(&mac, &ed, &x, "").unwrap();
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap();
 
             // Age past the pending TTL, then touch the store again so
             // eviction actually runs (and persists the now-empty held
@@ -5769,7 +6040,8 @@ mod tests {
             ca.set_now_unix(100 + 20);
             assert!(ca.list_pending().is_empty());
             assert!(matches!(
-                ca.submit_csr(&node_mac(3), &ed2, &x2, "").unwrap(),
+                ca.submit_csr(&node_mac(3), &ed2, &x2, &bind(&ed2, &x2), "")
+                    .unwrap(),
                 CsrOutcome::Pending
             ));
         } // Dropped here, simulating a restart.
@@ -5807,7 +6079,9 @@ mod tests {
 
         // The doomed write surfaces as an error to the caller — an operator
         // must not be told an action durably succeeded when it didn't.
-        let err = ca.submit_csr(&mac, &ed, &x, "").unwrap_err();
+        let err = ca
+            .submit_csr(&mac, &ed, &x, &bind(&ed, &x), "")
+            .unwrap_err();
         assert!(
             err.contains("could not record"),
             "the caller must be told the write did not land, got: {err}"
@@ -5830,7 +6104,9 @@ mod tests {
         // same fail-closed treatment as the first.
         let (ed2, x2) = node_keys(3);
         let mac2 = node_mac(3);
-        let err2 = ca.submit_csr(&mac2, &ed2, &x2, "").unwrap_err();
+        let err2 = ca
+            .submit_csr(&mac2, &ed2, &x2, &bind(&ed2, &x2), "")
+            .unwrap_err();
         assert!(
             err2.contains("could not record"),
             "the caller must be told the write did not land, got: {err2}"
@@ -5862,7 +6138,7 @@ mod tests {
         let mac = node_mac(2);
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
 
@@ -5932,7 +6208,7 @@ mod tests {
         let mac = node_mac(2);
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
 
@@ -6057,7 +6333,7 @@ mod tests {
         .unwrap();
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Pending
         ));
     }
@@ -6078,11 +6354,12 @@ mod tests {
         .unwrap();
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Rejected(_)
         ));
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "hunter2").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "hunter2")
+                .unwrap(),
             CsrOutcome::Issued(_)
         ));
     }
@@ -6096,7 +6373,7 @@ mod tests {
         let (ed, x) = node_keys(2);
         let mac = node_mac(2);
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Rejected(_)
         ));
 
@@ -6107,7 +6384,7 @@ mod tests {
         .unwrap();
 
         assert!(matches!(
-            ca.submit_csr(&mac, &ed, &x, "").unwrap(),
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
             CsrOutcome::Issued(_)
         ));
         assert!(!ca.enrollment_policy().enrollment_token_set);

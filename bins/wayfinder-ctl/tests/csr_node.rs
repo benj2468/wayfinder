@@ -342,6 +342,7 @@ impl AuthorityDataProvider for NodeMock {
         _node_mac: &[u8],
         _ed_pubkey: &[u8],
         _x_pubkey: &[u8],
+        _key_binding_sig: &[u8],
         _enrollment_token: &str,
     ) -> Result<CsrOutcome, String> {
         Err("not a provider".to_string())

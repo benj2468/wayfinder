@@ -33,7 +33,10 @@ async fn snapshot_reads_every_table_from_a_real_node() {
     // real node — not an invented constant.
     assert_eq!(
         info.node_id,
-        wayfinder_auth::derive_mac(&[0x11; 32]).0.to_vec()
+        wayfinder_auth::Keypair::from_seed(&[0x11; 32])
+            .derived_mac()
+            .0
+            .to_vec()
     );
     assert_eq!(info.num_originators, 2);
     assert!(info.auth_locked);

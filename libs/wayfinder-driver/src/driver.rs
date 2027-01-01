@@ -3324,7 +3324,13 @@ mod tests {
         let mut ca = CertAuthority::new(&[9u8; 32], 0xABCD, 10_000, None, true);
         ca.set_now_unix(1_700_000_000);
         let cert = match ca
-            .submit_csr(mac_addr.as_bytes(), &kp.ed_pubkey(), &kp.x_pubkey(), "")
+            .submit_csr(
+                mac_addr.as_bytes(),
+                &kp.ed_pubkey(),
+                &kp.x_pubkey(),
+                &kp.key_binding_sig(),
+                "",
+            )
             .unwrap()
         {
             wayfinder_protos::service::CsrOutcome::Issued(issued) => issued.cert,
@@ -3407,7 +3413,13 @@ mod tests {
         let mut ca = CertAuthority::new(&[9u8; 32], 0xABCD, 10_000, None, true);
         ca.set_now_unix(1_700_000_000);
         let cert = match ca
-            .submit_csr(mac_addr.as_bytes(), &kp.ed_pubkey(), &kp.x_pubkey(), "")
+            .submit_csr(
+                mac_addr.as_bytes(),
+                &kp.ed_pubkey(),
+                &kp.x_pubkey(),
+                &kp.key_binding_sig(),
+                "",
+            )
             .unwrap()
         {
             wayfinder_protos::service::CsrOutcome::Issued(issued) => issued.cert,
@@ -3554,7 +3566,13 @@ mod tests {
         let mut ca = CertAuthority::new(&[9u8; 32], 0xABCD, TTL, Some(TOKEN.into()), true);
         ca.set_now_unix(T0);
         let first = match ca
-            .submit_csr(mac_addr.as_bytes(), &kp.ed_pubkey(), &kp.x_pubkey(), TOKEN)
+            .submit_csr(
+                mac_addr.as_bytes(),
+                &kp.ed_pubkey(),
+                &kp.x_pubkey(),
+                &kp.key_binding_sig(),
+                TOKEN,
+            )
             .unwrap()
         {
             wayfinder_protos::service::CsrOutcome::Issued(issued) => issued,
@@ -3716,7 +3734,13 @@ mod tests {
         let mut ca = CertAuthority::new(&[9u8; 32], 0xABCD, ttl, None, true);
         ca.set_now_unix(issued);
         let cert = match ca
-            .submit_csr(mac_addr.as_bytes(), &kp.ed_pubkey(), &kp.x_pubkey(), "")
+            .submit_csr(
+                mac_addr.as_bytes(),
+                &kp.ed_pubkey(),
+                &kp.x_pubkey(),
+                &kp.key_binding_sig(),
+                "",
+            )
             .unwrap()
         {
             wayfinder_protos::service::CsrOutcome::Issued(issued) => issued.cert,
@@ -4728,6 +4752,7 @@ mod tests {
                 zerocopy::IntoBytes::as_bytes(&mac_addr),
                 &kp.ed_pubkey(),
                 &kp.x_pubkey(),
+                &kp.key_binding_sig(),
                 "",
             )
             .unwrap()
@@ -4798,6 +4823,7 @@ mod tests {
                 zerocopy::IntoBytes::as_bytes(&mac_addr),
                 &kp.ed_pubkey(),
                 &kp.x_pubkey(),
+                &kp.key_binding_sig(),
                 "",
             )
             .unwrap()
@@ -4889,6 +4915,7 @@ mod tests {
                 zerocopy::IntoBytes::as_bytes(&mac_addr),
                 &kp.ed_pubkey(),
                 &kp.x_pubkey(),
+                &kp.key_binding_sig(),
                 "",
             )
             .unwrap()
