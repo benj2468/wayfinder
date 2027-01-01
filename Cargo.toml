@@ -12,6 +12,7 @@ members = [
     "libs/interfaces",
     "libs/batman",
     "libs/wayfinder-auth",
+    "libs/wayfinder-linksec",
     "libs/wayfinder",
     "libs/wayfinder-protos",
     "libs/wayfinder-server",
@@ -103,6 +104,7 @@ wayfinder-auth = { path = "./libs/wayfinder-auth", default-features = false }
 wayfinder-encrypt = { path = "./libs/wayfinder-encrypt" }
 wayfinder-fwupdate = { path = "./libs/wayfinder-fwupdate" }
 wayfinder = { path = "./libs/wayfinder" }
+wayfinder-linksec = { path = "./libs/wayfinder-linksec" }
 wayfinder-protos = { path = "./libs/wayfinder-protos" }
 wayfinder-server = { path = "./libs/wayfinder-server" }
 wayfinder-tls-mgmt = { path = "./libs/wayfinder-tls-mgmt" }

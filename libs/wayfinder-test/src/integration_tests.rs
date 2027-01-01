@@ -6628,3 +6628,6 @@ fn a_node_unlocked_by_policy_is_routed_to_promptly() {
         "time from unlocking to routes both ways: {waits:?}"
     );
 }
+
+#[path = "encryption_tests.rs"]
+mod encryption;

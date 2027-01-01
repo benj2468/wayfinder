@@ -672,7 +672,15 @@ async fn main() -> anyhow::Result<()> {
             // link's carrier once wrapped in BATMAN + link + auth
             // encapsulation; without this, full-size frames would be silently
             // truncated on read or dropped on wrap.
-            let mut mtu = tap.mtu.unwrap_or(wayfinder::config::TapConfig::DEFAULT_MTU);
+            // Unicast is sealed twice until the hop-by-hop half skips frames
+            // already sealed end to end, so the default leaves room for both.
+            let hop = match encryption {
+                Some(_) => wayfinder::linksec::OVERHEAD as u16,
+                None => 0,
+            };
+            let mut mtu = tap
+                .mtu
+                .unwrap_or(wayfinder::config::TapConfig::DEFAULT_MTU - hop);
             if encryption.is_some() {
                 mtu = sealed_mtu(mtu)?;
             }
@@ -1023,6 +1031,23 @@ async fn main() -> anyhow::Result<()> {
              stay locked (no routing, no OGM emission) until a certificate is \
              installed via a runtime set-auth"
         );
+    }
+
+    // Hop-by-hop encryption. The seed is this boot's own randomness, never the
+    // identity seed: a repeated one repeats every key and nonce.
+    if let Some(encryption) = config.encryption {
+        if config.auth.is_none() && settings.identity.is_none() {
+            bail!(
+                "encryption is set but this node has no certificate: add an [auth] block \
+                 or remove encryption"
+            );
+        }
+        driver
+            .with_router_mut(|r| {
+                r.enable_encryption(Keypair::generate_seed(), encryption.mode.into());
+            })
+            .await;
+        tracing::info!(mode = ?encryption.mode, "hop-by-hop encryption enabled");
     }
 
     // Lazy cert distribution: set unconditionally (like `require_auth`

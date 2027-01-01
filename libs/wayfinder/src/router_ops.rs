@@ -59,6 +59,8 @@ use crate::RxOutcome;
 use crate::auth::OgmAuth;
 use crate::features::LinkFeatures;
 use crate::link::LinkSpeed;
+use crate::linksec::Mode;
+use crate::linksec::Opened;
 use crate::load::TxDrop;
 use interfaces::engine::FrameSink;
 
@@ -250,6 +252,46 @@ pub trait RouterOps {
     ///
     /// Same value as [`CentralRouter::self_ident`], which this forwards to.
     fn self_ident(&self) -> Mac;
+
+    /// Forwards to [`CentralRouter::encryption`].
+    fn encryption(&self) -> Option<Mode>;
+
+    /// Forwards to [`CentralRouter::accepts_plain`].
+    fn accepts_plain(&self, src: Mac) -> bool;
+
+    /// Forwards to [`CentralRouter::record_encryption_refusal`].
+    fn record_encryption_refusal(&mut self);
+
+    /// Forwards to [`CentralRouter::seal_hop`].
+    fn seal_hop(
+        &mut self,
+        iface: usize,
+        max_frame: usize,
+        dst: Mac,
+        protocol: u16,
+        payload: &[u8],
+        out: &mut [u8],
+    ) -> Option<usize>;
+
+    /// Forwards to [`CentralRouter::plain_copy_due`].
+    fn plain_copy_due(&mut self, iface: usize, dst: Mac) -> bool;
+
+    /// Forwards to [`CentralRouter::open_hop`].
+    #[allow(clippy::too_many_arguments)]
+    fn open_hop<'a>(
+        &mut self,
+        now: Duration,
+        iface: usize,
+        max_frame: usize,
+        dst: Mac,
+        src: Mac,
+        body: &[u8],
+        scratch: &'a mut [u8],
+        send: &mut dyn FnMut(Mac, &[u8]),
+    ) -> Option<Opened<'a>>;
+
+    /// Forwards to [`CentralRouter::record_rx`].
+    fn record_rx(&mut self, idx: usize, bytes: usize, now: Duration);
 
     /// Record one directed frame dropped for want of a pairwise key with its
     /// next hop.
@@ -696,6 +738,52 @@ impl<
 
     fn self_ident(&self) -> Mac {
         Self::self_ident(self)
+    }
+
+    fn encryption(&self) -> Option<Mode> {
+        Self::encryption(self)
+    }
+
+    fn accepts_plain(&self, src: Mac) -> bool {
+        Self::accepts_plain(self, src)
+    }
+
+    fn record_encryption_refusal(&mut self) {
+        Self::record_encryption_refusal(self);
+    }
+
+    fn seal_hop(
+        &mut self,
+        iface: usize,
+        max_frame: usize,
+        dst: Mac,
+        protocol: u16,
+        payload: &[u8],
+        out: &mut [u8],
+    ) -> Option<usize> {
+        Self::seal_hop(self, iface, max_frame, dst, protocol, payload, out)
+    }
+
+    fn plain_copy_due(&mut self, iface: usize, dst: Mac) -> bool {
+        Self::plain_copy_due(self, iface, dst)
+    }
+
+    fn open_hop<'a>(
+        &mut self,
+        now: Duration,
+        iface: usize,
+        max_frame: usize,
+        dst: Mac,
+        src: Mac,
+        body: &[u8],
+        scratch: &'a mut [u8],
+        send: &mut dyn FnMut(Mac, &[u8]),
+    ) -> Option<Opened<'a>> {
+        Self::open_hop(self, now, iface, max_frame, dst, src, body, scratch, send)
+    }
+
+    fn record_rx(&mut self, idx: usize, bytes: usize, now: Duration) {
+        Self::record_rx(self, idx, bytes, now);
     }
 
     fn record_untaggable_drop(&mut self, now: Duration) {

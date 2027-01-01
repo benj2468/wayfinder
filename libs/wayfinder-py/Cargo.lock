@@ -2290,6 +2290,7 @@ dependencies = [
  "tracing",
  "wayfinder-alarm",
  "wayfinder-auth",
+ "wayfinder-linksec",
  "zerocopy",
 ]
 
@@ -2335,6 +2336,16 @@ dependencies = [
  "wayfinder-auth",
  "wayfinder-storage",
  "zerocopy",
+]
+
+[[package]]
+name = "wayfinder-linksec"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "heapless",
+ "interfaces",
+ "wayfinder-auth",
 ]
 
 [[package]]
