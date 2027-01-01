@@ -6,8 +6,11 @@
 //! members seal for this node, runs the key swap, and keeps track of which
 //! member each IP address belongs to.
 //!
-//! It does no I/O and reads no clock: every call takes `now`, a monotonic time
-//! since any fixed instant, and returns the frames to write.
+//! It does no I/O. Every call takes `now`, a monotonic time since any fixed
+//! instant, and returns the frames to write. The key swap, address claims and
+//! the 180 s session reset follow `now`. WireGuard's own timers, its handshake
+//! timestamps and the handshake limiter's one-second window are
+//! `gotatun-noise`'s, which reads the real clock.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -382,6 +385,11 @@ impl Encryptor {
         }
         // Broadcast and multicast are for the hop-by-hop half (wf-b7rd).
         if is_group(dst) {
+            // The receiver would take it for a sealed one (§3.2).
+            if ethertype == SEALED_ETHERTYPE {
+                self.stats.unsent += 1;
+                return out;
+            }
             out.mesh.push(frame.to_vec());
             return out;
         }
