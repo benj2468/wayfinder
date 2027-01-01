@@ -24,3 +24,26 @@ Done when:
 - revoking a neighbour changes the keys it held
 - forged frames on a LoRa channel cause no more airtime than §3.3 says, in the simulator, and honest nodes still join
 - after two revocations a minute apart on LoRa, every remaining neighbour's broadcasts are readable again without waiting for the budget's refill
+
+## Progress
+
+Done. `CentralRouter` owns the `LinkSec` keys; `wayfinder-driver-core`'s `receive_frame` and `protect_for` open and seal for the host, embedded and tick drivers. `wayfinder-tap` takes `encryption: {mode: strict|check}`. Broadcast, multicast and unicast are sealed on each hop, and routing messages are unchanged.
+
+| Done when | state |
+|---|---|
+| relayed broadcast unreadable, delivered once | met (`wayfinder-test`, `encryption_tests.rs`) |
+| outsider's or another mesh's broadcast refused at the first hop | met; wf-bc5t completed |
+| silent mesh sends nothing extra; crowded LoRa airtime | met and measured (`sim/tests/test_encryption.py`): 157.1 s either way silent; 543 s plain, 568 s sealed in use |
+| revoking a neighbour changes the keys it held | met |
+| forged frames within §3.3's airtime, and honest nodes still join | **half met**: airtime holds (123.6 s quiet, 139.1 s attacked, 16.8 s allowed across four nodes); joining on a contended channel does not, with or without an attacker: wf-1q5e |
+| two revocations a minute apart on LoRa | met in the collision-free harness only; wf-1q5e applies on a real channel |
+
+Left: wf-1q5e, which needs a decision on the budget of design 70 §3.3.
+
+Not done, and not checked:
+
+- The board-sized router grows 1,992 B (19,360 B), and the embedded driver by two frame buffers, whether or not encryption is on. Board footprint and stack budgets were not run; no board has run this. Boards have no setting yet (wf-q8hw).
+- Every unicast is sealed, also one whose inner type is `0x88B6`: the exemption belongs with end-to-end sealing (wf-t4nl).
+- A sealed frame is 27 bytes longer. The default TAP MTU subtracts it and the multicast merge counts it; an explicit MTU, or a link's frame cap, is not adjusted.
+- `check` mode forgets that a neighbour has sealed once its adverts time out.
+- No `LinkSecClone` alarm. Status and CLI are wf-g3sx.
