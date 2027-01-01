@@ -420,3 +420,16 @@ fn a_shorter_path_of_an_older_number_that_says_nothing_still_wins_at_tq_0() {
     hear_held(&mut e, NOW, 40, &offer(11, 0, 40, IN_ORDER));
     assert_eq!(e.next_hop(NOW, mac(DEST)), Some(mac(50)));
 }
+
+/// A longer path of an older number that says nothing does not put a path in
+/// good order back under the guess: only a shorter one can be design 66's pair.
+/// Read by the guess, the path in good order here would lose to a shorter one
+/// of its number that says nothing.
+#[test]
+fn a_longer_path_of_an_older_number_that_says_nothing_leaves_good_order_alone() {
+    let mut e = node(100, NOW);
+    hear_held(&mut e, NOW, 5, &offer(10, 0, 35, UNSAID));
+    hear_held(&mut e, NOW, 40, &offer(11, 0, 40, IN_ORDER));
+    hear_held(&mut e, NOW, 50, &offer(11, 0, 45, UNSAID));
+    assert_eq!(e.next_hop(NOW, mac(DEST)), Some(mac(40)));
+}
