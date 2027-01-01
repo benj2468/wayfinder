@@ -517,7 +517,8 @@ pub fn Security() -> impl IntoView {
     }
 }
 
-/// What the node encrypts, and which members and links are not covered.
+/// What the node encrypts, which members it has no session with yet, and
+/// which links have carried plain traffic.
 fn encryption_report(s: &NodeSnapshot) -> AnyView {
     let enc = &s.encryption;
     let mode = enc.mode();
@@ -550,10 +551,12 @@ fn encryption_report(s: &NodeSnapshot) -> AnyView {
                 .filter(|m| !m.encrypted)
                 .map(|m| format::id(&m.mac))
                 .collect();
+            // A session starts with the first unicast, so a member without one
+            // has had nothing sent to it plain; only the link counters say that.
             if open.is_empty() {
-                view! { <Field label="Members" value="Every member is covered" /> }.into_any()
+                view! { <Field label="Members" value="Every member has a session" /> }.into_any()
             } else {
-                view! { <Field label="Members not covered" value=open.join(", ") mono=true /> }
+                view! { <Field label="No session yet" value=open.join(", ") mono=true /> }
                     .into_any()
             }
         }
