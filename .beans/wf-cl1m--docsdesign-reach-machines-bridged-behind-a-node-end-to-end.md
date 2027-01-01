@@ -19,13 +19,19 @@ The design must say: how a node announces a machine behind it and how that annou
 
 ## Summary of Changes
 
-`docs/design/78-machines-behind-a-bridged-port.md`, status Proposed: it awaits Ben's review, and
-merging accepts its §8. No code. Building it is wf-f9l1.
+Two designs, both status Proposed; merging accepts each one's decisions. No code.
 
-It answers the bean: no separate announcement (a sealed frame claims, a broadcast hints), only a
-certificate with a new bridge flag may claim, first claim holds and ends after 10 minutes of silence,
-32 claims for each bridge node and 1,024 in all, and no new message. A machine's MACs are sealed
-inside the frame (14 bytes more than a node's own), and machines' addresses have a table of their own.
+- `docs/design/79-machines-behind-a-node.md` (plain mesh): a machine table in `CentralRouter`,
+  learned from traffic, so a machine's unicast is addressed to the node it is behind; an unknown
+  unicast is flooded, rate limited; a bridge node names itself in its machines' frames
+  (`UnicastFrom`). Building it is wf-41bd.
+- `docs/design/78-machines-behind-a-bridged-port.md` (encryption on top): seal the whole Ethernet
+  frame, let only the encryptor teach the table a remote machine, a bridge certificate flag, first
+  claim holds. Building it is wf-f9l1.
 
-Found on the way (read from the code, not run): such a machine's unicast does not arrive today even
-in plain. See design 78 §1.
+It answers the bean: no announcement (traffic teaches), only a flagged bridge node may claim on an
+encrypted mesh, first claim holds and ends after 300 s without a frame from the machine, 1,024
+machines and 32 for each node, no idle airtime.
+
+Found on the way, and confirmed by a `wayfinder-test` run: such a machine's unicast does not arrive
+today even on a plain mesh (design 79 §1).
