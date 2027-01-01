@@ -1,14 +1,14 @@
 ---
 # wf-h7sq
 title: 'feat(tap): do not repeat the mac addresses in a sealed frame'
-status: todo
+status: in-progress
 type: feature
 priority: normal
 tags:
     - effort::M
     - agent::security
 created_at: 2026-12-27T00:55:00Z
-updated_at: 2026-12-31T13:53:58Z
+updated_at: 2027-01-01T16:09:11Z
 parent: wf-w1rg
 blocked_by:
     - wf-t4nl

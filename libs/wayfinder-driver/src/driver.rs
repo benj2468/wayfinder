@@ -5063,6 +5063,60 @@ mod tests {
     #[derive(Clone, Default)]
     struct OneFrameIo(Arc<std::sync::atomic::AtomicBool>);
 
+    /// A host device whose one frame is a payload for `to`, not an Ethernet
+    /// frame: what the sealing wrapper hands the driver.
+    struct AddressedIo(Mac, std::sync::Mutex<Option<Vec<u8>>>);
+
+    #[async_trait::async_trait]
+    impl FrameIo for AddressedIo {
+        async fn recv(&self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+        async fn recv_to(&self, buf: &mut [u8]) -> std::io::Result<(usize, Option<Mac>)> {
+            let frame = self.1.lock().unwrap().take();
+            match frame {
+                Some(f) => {
+                    buf[..f.len()].copy_from_slice(&f);
+                    Ok((f.len(), Some(self.0)))
+                }
+                None => std::future::pending().await,
+            }
+        }
+        async fn send(&self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+    }
+
+    /// An addressed payload is unicast to its node as it is, through the
+    /// boxed carrier a node holds its host device behind.
+    #[tokio::test]
+    async fn an_addressed_host_payload_goes_to_that_node() {
+        let payload = vec![0x5a; 40];
+        let to = Mac([2, 0, 0, 0, 0, 7]);
+        let local: Box<dyn FrameIo> = Box::new(AddressedIo(
+            to,
+            std::sync::Mutex::new(Some(payload.clone())),
+        ));
+        let mut buf = [0u8; 64];
+        let (len, dst) = local.recv_to(&mut buf).await.unwrap();
+        assert_eq!(dst, Some(to));
+
+        let mut router = CentralRouter::new(Mac([2, 0, 0, 0, 0, 1]));
+        let mut tx = [0u8; 256];
+        let mesh = plan_host_frame(
+            Duration::ZERO,
+            &mut router,
+            &mut McastSnooper::new(),
+            &buf[..len],
+            dst,
+            &[],
+            &mut tx,
+        );
+        assert_eq!(mesh.len(), 1);
+        assert_eq!(mesh[0].dst, to);
+        assert!(mesh[0].payload.ends_with(&payload));
+    }
+
     #[async_trait::async_trait]
     impl FrameIo for OneFrameIo {
         async fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> {

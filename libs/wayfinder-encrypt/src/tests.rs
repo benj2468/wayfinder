@@ -1,5 +1,5 @@
 //! Nodes wired back to back: what one writes to the mesh is delivered to the
-//! node its destination MAC names, which is all a relay does to it.
+//! node it is addressed to, which is all a relay does to it.
 
 use std::collections::VecDeque;
 use std::net::Ipv6Addr;
@@ -8,6 +8,8 @@ use std::sync::Arc;
 use wayfinder_auth::Authority;
 use wayfinder_auth::Clocked;
 use wayfinder_auth::Keypair;
+
+use interfaces::frame::SEALED_DATA_PREFIX;
 
 use super::*;
 
@@ -66,6 +68,16 @@ fn eth(dst: Mac, src: Mac, ethertype: u16, payload: &[u8]) -> Vec<u8> {
     f
 }
 
+/// Who a frame for the mesh is addressed to: what a BATMAN header would name.
+fn to(f: &ToMesh) -> Mac {
+    f.to.unwrap_or_else(|| Mac(f.bytes[..6].try_into().unwrap()))
+}
+
+/// A frame's message type: WireGuard's 1 to 4, or a key swap's.
+fn kind(f: &ToMesh) -> u8 {
+    f.bytes[if f.to.is_some() { 2 } else { 14 }]
+}
+
 fn ipv4(src: [u8; 4], dst: [u8; 4]) -> Vec<u8> {
     let mut p = vec![0x45, 0, 0, 36, 0, 0, 0, 0, 64, 17, 0, 0];
     p.extend(src);
@@ -117,8 +129,8 @@ struct Net {
     seeds: Vec<u8>,
     nodes: Vec<Encryptor>,
     host: Vec<Vec<Vec<u8>>>,
-    wire: Vec<Vec<u8>>,
-    queue: VecDeque<Vec<u8>>,
+    wire: Vec<ToMesh>,
+    queue: VecDeque<ToMesh>,
     now: Duration,
 }
 
@@ -151,9 +163,9 @@ impl Net {
             self.wire.push(frame.clone());
             for i in 0..self.nodes.len() {
                 let m = mac(self.seeds[i]);
-                let broadcast = frame[0] & 1 == 1 && frame[6..12] != m.0;
-                if broadcast || frame[..6] == m.0 {
-                    let out = self.nodes[i].from_mesh(self.now, &frame);
+                let group = frame.to.is_none() && frame.bytes[0] & 1 == 1;
+                if (group && frame.bytes[6..12] != m.0) || to(&frame) == m {
+                    let out = self.nodes[i].from_mesh(self.now, &frame.bytes);
                     self.take(i, out);
                 }
             }
@@ -193,7 +205,7 @@ impl Net {
     fn readable(&self, what: &[u8]) -> bool {
         self.wire
             .iter()
-            .any(|f| f.windows(what.len()).any(|w| w == what))
+            .any(|f| f.bytes.windows(what.len()).any(|w| w == what))
     }
 
     fn a_to_b(&mut self, ethertype: u16, payload: &[u8]) -> Vec<Vec<u8>> {
@@ -226,22 +238,31 @@ fn any_protocol_crosses_without_the_relay_reading_it() {
         assert_eq!(net.got(B), [sent], "ethertype {ethertype:#06x}");
     }
     assert!(!net.readable(SECRET));
-    assert!(
-        net.wire
-            .iter()
-            .all(|f| f[12..14] == SEALED_ETHERTYPE.to_be_bytes())
-    );
+    // User frames go as data messages, which name neither end.
+    for f in &net.wire {
+        if kind(f) == 4 {
+            assert_eq!(f.to.map(|m| m == mac(A) || m == mac(B)), Some(true));
+            assert!(f.bytes.starts_with(&SEALED_DATA_PREFIX));
+            for end in [mac(A), mac(B)] {
+                assert!(!f.bytes.windows(6).any(|w| w == end.0));
+            }
+        } else {
+            assert_eq!(f.to, None);
+            assert_eq!(f.bytes[12..14], SEALED_ETHERTYPE.to_be_bytes());
+        }
+    }
 }
 
-/// A sealed frame is 34 bytes longer than the frame it carries.
+/// A sealed frame is 22 bytes longer than the frame it carries.
 #[test]
-fn sealing_adds_34_bytes() {
+fn sealing_adds_22_bytes() {
     let mut net = Net::new(Mode::Strict, &[A, B]);
     net.a_to_b(OTHER, SECRET);
     let n = net.wire.len();
     assert_eq!(net.a_to_b(OTHER, &[7; 100]).len(), 1);
     assert_eq!(net.wire[n..].len(), 1);
-    assert_eq!(net.wire[n].len(), 14 + 100 + usize::from(OVERHEAD));
+    assert_eq!(OVERHEAD, 22);
+    assert_eq!(net.wire[n].bytes.len(), 14 + 100 + 22);
 }
 
 /// The keys are swapped once, before the first handshake.
@@ -250,23 +271,62 @@ fn keys_are_swapped_once_before_the_first_handshake() {
     let mut net = Net::new(Mode::Strict, &[A, B]);
     net.a_to_b(OTHER, SECRET);
     net.a_to_b(OTHER, SECRET);
-    let firsts: Vec<u8> = net.wire.iter().map(|f| f[14]).collect();
+    let firsts: Vec<u8> = net.wire.iter().map(kind).collect();
     // KeyReq, KeyAns, then WireGuard's initiation (1) and response (2).
     assert_eq!(firsts[..4], [0x10, 0x11, 1, 2]);
     assert_eq!(firsts.iter().filter(|b| **b >= 0x10).count(), 2);
+    // The initiator confirms the session with an empty data message.
+    assert!(
+        net.wire
+            .iter()
+            .any(|f| kind(f) == 4 && f.bytes.len() == 2 + 32)
+    );
+    assert_eq!(net.stats(A).unopened + net.stats(B).unopened, 0);
+}
+
+/// A data message is only itself without the MACs: with them it is refused, and
+/// so is one whose receiver index is no session's.
+#[test]
+fn only_a_data_message_of_a_session_is_opened() {
+    let mut net = Net::new(Mode::Strict, &[A, B]);
+    net.a_to_b(OTHER, SECRET);
+    let i = net.at(A);
+    let sealed = net.nodes[i]
+        .from_host(secs(1), &eth(mac(B), mac(A), OTHER, SECRET))
+        .mesh
+        .remove(0)
+        .bytes;
+
+    net.inject(B, &eth(mac(B), mac(A), SEALED_ETHERTYPE, &sealed[2..]));
+    let mut other_index = sealed.clone();
+    other_index[6] ^= 1;
+    net.inject(B, &other_index);
+    for n in SEALED_DATA_PREFIX.len()..10 {
+        net.inject(B, &sealed[..n]);
+    }
+    assert!(net.got(B).is_empty());
+    assert_eq!(net.stats(B).unopened, 6);
+
+    net.inject(B, &sealed);
+    assert_eq!(net.got(B).len(), 1);
 }
 
 /// A WireGuard initiation from B to A with a good `mac1`, made by a pair of
-/// throwaway nodes: A's key is the same in every node built from its seed.
-fn init_from_b() -> Vec<u8> {
+/// throwaway nodes: A's key is the same in every node built from its seed. Also
+/// returns the B that made it.
+fn init_from_b_and_b() -> (Vec<u8>, Encryptor) {
     let mut b = node(B, Mode::Strict, &[A, B]);
     let mut a = node(A, Mode::Strict, &[A, B]);
     let frame = eth(mac(A), mac(B), OTHER, SECRET);
     let req = b.from_host(secs(1), &frame).mesh.remove(0);
-    let ans = a.from_mesh(secs(1), &req).mesh.remove(0);
-    let init = b.from_mesh(secs(1), &ans).mesh.remove(0);
-    assert_eq!(init[14], 1);
-    init
+    let ans = a.from_mesh(secs(1), &req.bytes).mesh.remove(0);
+    let init = b.from_mesh(secs(1), &ans.bytes).mesh.remove(0);
+    assert_eq!(kind(&init), 1);
+    (init.bytes, b)
+}
+
+fn init_from_b() -> Vec<u8> {
+    init_from_b_and_b().0
 }
 
 /// A handshake from a member whose key is not held asks for the key and goes
@@ -277,7 +337,7 @@ fn a_handshake_without_a_verified_key_never_starts() {
     let out = a.from_mesh(secs(1), &init_from_b());
     assert!(out.host.is_empty());
     assert_eq!(out.mesh.len(), 1);
-    assert_eq!(out.mesh[0][14], 0x10, "only a KeyReq");
+    assert_eq!(kind(&out.mesh[0]), 0x10, "only a KeyReq");
 }
 
 /// Anyone can write a member's MAC on a frame. WireGuard's `mac1` is checked
@@ -295,7 +355,7 @@ fn an_initiation_with_a_bad_mac1_is_ignored() {
     // It used none of the member's allowance, and left no session behind.
     let out = a.from_mesh(secs(1), &init_from_b());
     assert_eq!(out.mesh.len(), 1);
-    assert_eq!(out.mesh[0][14], 0x10);
+    assert_eq!(kind(&out.mesh[0]), 0x10);
 }
 
 /// Past the allowance for one source, an initiation earns a cookie reply and
@@ -309,12 +369,15 @@ fn a_flood_of_initiations_earns_cookie_replies() {
     // B's response to A's own handshake, just now, used one.
     for _ in 1..HANDSHAKE_LIMIT {
         let out = net.nodes[i].from_mesh(secs(1), &init);
-        assert!(out.mesh.iter().all(|f| f[14] != 3));
+        assert!(out.mesh.iter().all(|f| kind(f) != 3));
     }
-    let out = net.nodes[i].from_mesh(secs(1), &init_from_b());
+    let (init, mut b) = init_from_b_and_b();
+    let out = net.nodes[i].from_mesh(secs(1), &init);
     assert_eq!(out.mesh.len(), 1);
-    assert_eq!(out.mesh[0][14], 3, "a cookie reply, not a response");
-    assert_eq!(out.mesh[0][..6], mac(B).0);
+    assert_eq!(kind(&out.mesh[0]), 3, "a cookie reply, not a response");
+    assert_eq!(to(&out.mesh[0]), mac(B));
+    b.from_mesh(secs(1), &out.mesh[0].bytes);
+    assert_eq!(b.stats().unopened, 0, "the initiator takes the cookie");
 
     // The limiter counts real seconds, whether or not a session exists.
     std::thread::sleep(Duration::from_millis(1100));
@@ -322,7 +385,7 @@ fn a_flood_of_initiations_earns_cookie_replies() {
     net.nodes[i].sync(&view(A, &[B]));
     net.nodes[i].tick(secs(3));
     let out = net.nodes[i].from_mesh(secs(3), &init_from_b());
-    assert!(out.mesh.iter().all(|f| f[14] != 3));
+    assert!(out.mesh.iter().all(|f| kind(f) != 3));
 }
 
 #[test]
@@ -353,7 +416,7 @@ fn nothing_leaves_plain_in_strict() {
     assert_eq!(out.mesh.len(), 1);
     for t in 2..20 {
         for f in net.nodes[i].tick(secs(t)).mesh {
-            assert_eq!(f[14], 0x10, "only KeyReqs");
+            assert_eq!(kind(&f), 0x10, "only KeyReqs");
         }
     }
     assert_eq!(net.nodes[i].swap_frames_dropped(), before + 1);
@@ -378,7 +441,8 @@ fn check_sends_plain_to_a_member_that_does_not_answer() {
     net.nodes[i].from_host(secs(1), &frame);
     let sent: Vec<_> = (2..20)
         .flat_map(|t| net.nodes[i].tick(secs(t)).mesh)
-        .filter(|f| f[12..14] == OTHER.to_be_bytes())
+        .filter(|f| f.bytes[12..14] == OTHER.to_be_bytes())
+        .map(|f| f.bytes)
         .collect();
     assert_eq!(sent, [frame]);
     assert_eq!(net.stats(A).plain_out, 1);
@@ -408,9 +472,9 @@ fn broadcast_passes_unchanged() {
     assert_eq!(net.got(B), [frame]);
 }
 
-/// A relay can rewrite the plain MACs, which WireGuard does not cover.
+/// A data message opens only at the node whose session it belongs to.
 #[test]
-fn a_sealed_frame_for_another_node_or_from_another_peer_is_dropped() {
+fn a_sealed_frame_delivered_to_another_member_does_not_open() {
     let mut net = Net::new(Mode::Strict, &[A, B, C]);
     net.a_to_b(OTHER, SECRET);
     // Seal without delivering.
@@ -418,23 +482,18 @@ fn a_sealed_frame_for_another_node_or_from_another_peer_is_dropped() {
     let sealed = net.nodes[i]
         .from_host(secs(1), &eth(mac(B), mac(A), OTHER, SECRET))
         .mesh
-        .remove(0);
+        .remove(0)
+        .bytes;
 
-    let mut other_dst = sealed.clone();
-    other_dst[..6].copy_from_slice(&[2, 9, 9, 9, 9, 9]);
-    net.inject(B, &other_dst);
-    assert_eq!(net.stats(B).wrong_dst, 1);
+    net.inject(C, &sealed);
+    assert!(net.got(C).is_empty());
+    assert_eq!(net.stats(C).unopened, 1);
 
-    // C is a member, but this is not C's session.
-    let mut other_src = sealed.clone();
-    other_src[6..12].copy_from_slice(&mac(C).0);
-    net.inject(B, &other_src);
-    // Nobody's MAC.
-    let mut unknown_src = sealed.clone();
-    unknown_src[6..12].copy_from_slice(&[2, 9, 9, 9, 9, 9]);
-    net.inject(B, &unknown_src);
-    assert!(net.got(B).is_empty());
-    assert_eq!(net.stats(B).unopened, 2);
+    // A handshake message still names its destination.
+    let mut init = init_from_b();
+    init[..6].copy_from_slice(&[2, 9, 9, 9, 9, 9]);
+    net.inject(A, &init);
+    assert_eq!(net.stats(A).wrong_dst, 1);
 
     net.inject(B, &sealed);
     assert_eq!(net.got(B).len(), 1);
@@ -449,7 +508,8 @@ fn revoking_a_member_ends_its_session() {
     let late = net.nodes[i]
         .from_host(secs(1), &eth(mac(A), mac(B), OTHER, SECRET))
         .mesh
-        .remove(0);
+        .remove(0)
+        .bytes;
 
     net.sync(A, &[]);
     net.inject(A, &late);
@@ -470,8 +530,8 @@ fn a_member_whose_clock_went_back_recovers() {
         let frame = eth(mac(A), mac(B), OTHER, SECRET);
         let mut a = node(A, Mode::Strict, &[A, B]);
         let req = early.from_host(secs(1), &frame).mesh.remove(0);
-        let ans = a.from_mesh(secs(1), &req).mesh.remove(0);
-        early.from_mesh(secs(1), &ans).mesh.remove(0)
+        let ans = a.from_mesh(secs(1), &req.bytes).mesh.remove(0);
+        early.from_mesh(secs(1), &ans.bytes).mesh.remove(0).bytes
     };
     assert_eq!(old_init[14], 1);
     // B's later handshake, which A accepts.
@@ -482,8 +542,12 @@ fn a_member_whose_clock_went_back_recovers() {
     let mut restarted = node(B, Mode::Strict, &[A, B]);
     let req = restarted.from_host(secs(2), &later).mesh.remove(0);
     let i = net.at(A);
-    let ans = net.nodes[i].from_mesh(secs(2), &req).mesh.remove(0);
-    let init = restarted.from_mesh(secs(2), &ans).mesh.remove(0);
+    let ans = net.nodes[i].from_mesh(secs(2), &req.bytes).mesh.remove(0);
+    let init = restarted
+        .from_mesh(secs(2), &ans.bytes)
+        .mesh
+        .remove(0)
+        .bytes;
     assert!(!net.nodes[i].from_mesh(secs(2), &init).mesh.is_empty());
 
     // The earlier date is refused while the session is remembered.
@@ -493,7 +557,7 @@ fn a_member_whose_clock_went_back_recovers() {
     net.nodes[i].tick(secs(183));
     let answer = net.nodes[i].from_mesh(secs(183), &old_init).mesh;
     assert_eq!(answer.len(), 1, "answered after the reset");
-    assert_eq!(answer[0][14], 2);
+    assert_eq!(kind(&answer[0]), 2);
 }
 
 fn alarms_of(f: impl FnOnce()) -> usize {
@@ -693,6 +757,7 @@ fn truncated_frames_are_harmless() {
         ),
         eth(mac(A), mac(B), SEALED_ETHERTYPE, &[1, 0, 0, 0, 5]),
         eth(mac(A), mac(B), SEALED_ETHERTYPE, &[4, 0, 0, 0, 5]),
+        [&SEALED_DATA_PREFIX[..], &[5; 40]].concat(),
     ];
     for f in frames {
         for n in 0..=f.len() {
