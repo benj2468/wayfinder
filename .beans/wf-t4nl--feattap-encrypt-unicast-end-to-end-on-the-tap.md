@@ -34,23 +34,23 @@ Done when:
 
 ## Summary of Changes
 
-- `libs/wayfinder-encrypt` (new, host only, no I/O or clock): seals and opens unicast with `gotatun-noise`, drives wf-70hk's `KeySwap`, resets a session with no handshake for 180 s, keeps the address claims and answers lookups for computed addresses. Fuzz target `sealed_frame`.
+- `libs/wayfinder-encrypt` (new, host only, no I/O; `gotatun-noise` reads the real clock for its own timers): seals and opens unicast with `gotatun-noise`, drives wf-70hk's `KeySwap`, resets a session with no handshake for 180 s, keeps the address claims and answers lookups for computed addresses. Fuzz target `sealed_frame`.
 - `wayfinder-tap`: the TAP wrapper, a 1 s look at the router, `encryption: {}` / `mode: check`, the MTU lowered by 34, and the computed address on the TAP.
 - `OgmAuth::advertised_members`, `RouterHandle::inspect`, `Config::encryption`.
-- `nix/tests/encryption.nix`, added to CI's driver builds.
+- `nix/tests/encryption.nix`. CI does not build or run it yet: wf-28lj (infra) wires it in.
 
 Checked:
 
-- Three real `wayfinder-tap` nodes (debug build, raw-L2 links, network namespaces) on an aarch64 host, an Apple silicon Mac under VMware, so a virtualized CPU and not emulation: IPv4, computed IPv6 and a non-IP frame crossed the relay, none readable there (9 readable frames without encryption), and revoking a node ended its session.
+- Three real `wayfinder-tap` nodes (debug build, raw-L2 links, network namespaces) on an aarch64 host, an Apple silicon Mac under VMware, so a virtualized CPU and not emulation: IPv4, computed IPv6 and a non-IP frame crossed the relay, none readable there (9 readable frames without encryption), and revoking a node ended its session. This run predates the handshake limiter, and was not repeated after it.
 - The crate's tests, built for x86-64 (musl), pass under `qemu-x86_64 -cpu qemu64`, which has no SSE4.1. The whole node was not built for x86 that way.
 
 Not done or different:
 
-- The NixOS test evaluates but has never been built or run.
+- The NixOS test evaluates but has never been built or run, locally or in CI (wf-28lj).
 - A member whose clock went back is tested in the crate, not with real nodes.
 - Broadcast and multicast are plain until wf-b7rd, so their claims are unauthenticated (wf-79bt).
 - Address refusals raise the `IdentityConflict` alarm rather than a new kind.
 - At most 128 members have sessions (design 70 §6), though a host's router knows 1024.
 - The counters are on `Encryptor` only; the management API is wf-g3sx.
 
-After review: incoming handshakes now pass WireGuard's `RateLimiter` (`mac1`, then a cookie past 10 a second from one source MAC) before any key exchange or session.
+After review: incoming handshakes now pass WireGuard's `RateLimiter` (`mac1`, then a cookie past 10 a second from one source MAC) before any key exchange or session. A host frame of the sealed type (`0x88B6`) to a group address is now dropped, as a unicast one was.
