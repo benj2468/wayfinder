@@ -26,3 +26,4 @@ Done when every message type survives the round trip and the parser has a fuzz t
 - `FrameIo::recv_to` lets the host device name the node a payload is for. The traffic classifier treats a sealed data message as normal instead of reading a counter as its EtherType.
 - Fuzz target `sealed_frame` now feeds changed and truncated real data messages. `cargo fuzz run sealed_frame` for 45 s: 3857 runs, no crash.
 - `nix/tests/encryption.nix` was not run.
+- Review: one index table is shared by all sessions, and a data message is tried under every session that lists its index, since a session also keeps freed ones.

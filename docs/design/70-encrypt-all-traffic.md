@@ -228,7 +228,7 @@ An operator who wants the second uses the computed address, as Tailscale's users
 |---|---|---|
 | unicast | 22 a frame, whatever the number of hops | in use |
 | first contact, unicast | the key swap (§6), two messages of 100 bytes, once for each pair of nodes per boot. Then 314 for each pair, again about every 2 minutes while they talk | in use |
-| a receiver with nothing to send back | one 46-byte frame after 10 s | in use |
+| a receiver with nothing to send back | one 34-byte frame after 10 s | in use |
 | broadcast, multicast | 27 a frame. A 70-byte ARP: +31% on LoRa, +30% on 802.15.4 | in use |
 | first contact, broadcast | about 290 for each pair of neighbours per boot, 590 if certificates are missing | first broadcast |
 | idle | 0 | |

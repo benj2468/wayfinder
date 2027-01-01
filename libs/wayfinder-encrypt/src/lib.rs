@@ -159,6 +159,8 @@ pub struct Stats {
 /// This node's end of every session.
 struct Device {
     secret: StaticSecret,
+    /// Shared by every session, so that no two hold one index at once.
+    indices: IndexTable,
     /// WireGuard's handshake defences (`mac1`, cookies).
     limiter: Arc<RateLimiter>,
 }
@@ -183,7 +185,7 @@ impl Session {
                 PublicKey::from(key),
                 None,
                 None,
-                IndexTable::from_os_rng(),
+                own.indices.clone(),
                 own.limiter.clone(),
             ),
             key,
@@ -344,6 +346,7 @@ impl Encryptor {
                     identity: identity.clone(),
                     device: Device {
                         secret,
+                        indices: IndexTable::from_os_rng(),
                         limiter: Arc::new(limiter),
                     },
                     swap: Box::new(KeySwap::new(key, self.mode, self.answer_refill)),
@@ -500,31 +503,32 @@ impl Encryptor {
         }
     }
 
-    /// A sealed data message: the session its index belongs to says who sent
-    /// it.
+    /// A sealed data message: the session it opens under says who sent it.
     fn open_data(&mut self, now: Duration, message: &[u8], out: &mut Out) {
-        let sender = self
-            .joined
-            .as_ref()
-            .zip(receiver_index(message))
-            .and_then(|(j, index)| {
-                j.peers
-                    .iter()
-                    .find(|(_, p)| {
-                        p.session
-                            .as_ref()
-                            .is_some_and(|s| s.indices.contains(&index))
-                    })
-                    .map(|(mac, _)| *mac)
-            });
-        match sender.map(|src| (src, self.open(now, src, message, out))) {
-            Some((src, Ok(Some(inner)))) => self.deliver(now, src, inner, out),
-            Some((_, Ok(None))) => {}
-            Some((_, Err(()))) | None => {
-                self.stats.unopened += 1;
-                tracing::trace!("drop: data message did not open");
+        // A session also lists indices its tunnel has freed, which another may
+        // since have taken: try every one that lists this one.
+        let senders: Vec<Mac> = match (&self.joined, receiver_index(message)) {
+            (Some(j), Some(index)) => j
+                .peers
+                .iter()
+                .filter(|(_, p)| {
+                    p.session
+                        .as_ref()
+                        .is_some_and(|s| s.indices.contains(&index))
+                })
+                .map(|(mac, _)| *mac)
+                .collect(),
+            _ => Vec::new(),
+        };
+        for src in senders {
+            match self.open(now, src, message, out) {
+                Ok(Some(inner)) => return self.deliver(now, src, inner, out),
+                Ok(None) => return,
+                Err(()) => {}
             }
         }
+        self.stats.unopened += 1;
+        tracing::trace!("drop: data message did not open");
     }
 
     /// What the router delivered to this node: a sealed data message, or an
