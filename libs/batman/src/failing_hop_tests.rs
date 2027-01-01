@@ -62,6 +62,7 @@ fn node(paths: &[NeighborStats]) -> Engine {
         paths: paths.iter().cloned().collect(),
         last_echoed: 0,
         idle_rounds: crate::NEVER_USED,
+        senders: 0,
     };
     engine.originator_table.insert(mac(DEST), record).unwrap();
     engine.refresh_selection(NOW, mac(DEST));

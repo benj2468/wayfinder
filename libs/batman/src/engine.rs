@@ -342,8 +342,15 @@ impl<
     /// or one it relays, which keeps the route when the table is full
     /// ([`OriginatorRecord::idle_rounds`]). Does nothing for an unknown one.
     pub fn note_used(&mut self, destination: Mac) {
+        self.note_used_by(destination, self.self_ident);
+    }
+
+    /// [`note_used`](Self::note_used) for a packet `from` handed over, which
+    /// also counts among the route's senders ([`OriginatorRecord::senders`]).
+    fn note_used_by(&mut self, destination: Mac, from: Mac) {
         if let Some(record) = self.originator_table.get_mut(&destination) {
             record.idle_rounds = 0;
+            record.senders |= crate::sender_bit(from);
         }
     }
 
@@ -364,7 +371,7 @@ impl<
         destination: Mac,
         from: Mac,
     ) -> Option<Mac> {
-        self.note_used(destination);
+        self.note_used_by(destination, from);
         let record = self.originator_table.get(&destination)?;
         let best = self.select_path(now, record, None)?.neighbor_ident;
         if best != from {
@@ -2442,7 +2449,9 @@ impl<
             // A silent originator goes first, however busy: it may be dead, and
             // `path_stale` is about to drop it. Then the one that has gone
             // longest without carrying traffic, so a live route in use is not
-            // given up for one nobody sends to. Among equals it is the least recently heard,
+            // given up for one nobody sends to. Then the one fewer neighbours
+            // send through, so one busy member cannot buy every tie (wf-l485).
+            // Among equals it is the least recently heard,
             // which is the *largest* elapsed, not the smallest stamp -- see
             // `note_proven` and `interfaces::time`.
             let seed_ms = self.seed_interval_ms();
@@ -2454,6 +2463,7 @@ impl<
                         (
                             Self::silent(now_ms, r, seed_ms),
                             r.idle_rounds,
+                            core::cmp::Reverse(crate::sender_count(r.senders)),
                             now_ms.elapsed_since(r.last_heard),
                         )
                     })
@@ -2490,6 +2500,7 @@ impl<
                 paths: heapless::Vec::new(),
                 last_echoed: 0,
                 idle_rounds: crate::NEVER_USED,
+                senders: 0,
             };
             // Past capacity the same originators are evicted and re-learned
             // every round, which must not be an `info!` line per OGM.
@@ -2595,6 +2606,7 @@ impl<
         let is_new_seqno = admission.advanced();
         if is_new_seqno {
             record.idle_rounds = record.idle_rounds.saturating_add(1);
+            record.senders <<= 4;
         }
         if admission.high_water_written() {
             let restarted = (is_new_orig && restored.is_none())
