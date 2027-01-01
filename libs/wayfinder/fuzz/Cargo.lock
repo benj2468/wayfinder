@@ -754,6 +754,7 @@ dependencies = [
  "tracing",
  "wayfinder-alarm",
  "wayfinder-auth",
+ "wayfinder-linksec",
  "zerocopy",
 ]
 
@@ -788,6 +789,16 @@ dependencies = [
  "interfaces",
  "libfuzzer-sys",
  "wayfinder",
+ "wayfinder-auth",
+]
+
+[[package]]
+name = "wayfinder-linksec"
+version = "0.1.0"
+dependencies = [
+ "blake2",
+ "heapless",
+ "interfaces",
  "wayfinder-auth",
 ]
 

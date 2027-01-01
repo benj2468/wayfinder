@@ -384,12 +384,22 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// Plus 256 for the route status of each path and the one last sent for each
 /// originator (design 73 §7): a byte that alignment makes four, on each of four
 /// paths, 16 B per originator slot.
+/// Plus, with the `encryption` feature only, 2,000 for hop-by-hop encryption's
+/// keys (design 70 §3.3): the sender keys and budgets, and a peer and a
+/// neighbour key for each of 8 neighbour-key slots.
+/// Plus, also with the feature only, 96 for the refused, sent-plain and
+/// accepted-plain counts of each of 8 securable interfaces (wf-g3sx).
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
+    let bound = if cfg!(feature = "encryption") {
+        19_464
+    } else {
+        17_368
+    };
     assert!(
-        size <= 17_368,
-        "a board-sized router is {size} B, up from 17,368 B; if that growth is \
+        size <= bound,
+        "a board-sized router is {size} B, over {bound} B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

@@ -1760,6 +1760,9 @@ message WayfinderRequest {
 
     // Read how much of this node's tracked traffic arrived.
     GetDeliveryStatusRequest get_delivery_status = 50;
+
+    // What this node encrypts, and what it refused or sent plain.
+    GetEncryptionStatusRequest get_encryption_status = 51;
   }
 }
 
@@ -3430,5 +3433,109 @@ message WayfinderResponse {
 
     // Response to GetDeliveryStatusRequest.
     DeliveryStatus delivery_status = 39;
+
+    // Response to GetEncryptionStatusRequest.
+    EncryptionStatus encryption_status = 40;
   }
+}
+
+// Asks what this node encrypts.  The answer never holds a key.
+message GetEncryptionStatusRequest {}
+
+// Which plain user data an encrypting node accepts.
+enum EncryptionMode {
+  // The node encrypts nothing.
+  ENCRYPTION_MODE_UNSPECIFIED = 0;
+
+  // User data that cannot be encrypted is neither sent nor accepted.
+  ENCRYPTION_MODE_STRICT = 1;
+
+  // For upgrading a mesh: plain data still passes to and from members not
+  // known to encrypt.
+  ENCRYPTION_MODE_CHECK = 2;
+}
+
+// What this node encrypts.  The link counts and most end-to-end counts are
+// since the node started, and survive a change of identity.  The member byte
+// counts and swap_frames_dropped reset when the identity changes.
+message EncryptionStatus {
+  // How the node is set.
+  EncryptionMode mode = 1;
+
+  // The members unicast is sealed for end to end.  Empty on a node with no TAP.
+  repeated EncryptionMember members = 2;
+
+  // Hop-by-hop encryption, one entry per interface.  Empty when off.
+  repeated EncryptionLink links = 3;
+
+  // What the end-to-end half sent plain or refused.  Absent on a node that does
+  // not seal end to end.
+  EndToEndCounters end_to_end = 4;
+}
+
+// End-to-end encryption with one member.
+message EncryptionMember {
+  // The member's 6-byte MAC.
+  bytes mac = 1;
+
+  // Whether there is a session with it, so that its unicast is encrypted.
+  bool encrypted = 2;
+
+  // How long ago the last handshake with it completed.  Absent if none has.
+  // Up to a second old.
+  optional uint64 last_handshake_age_ms = 3;
+
+  // Bytes of host frames sealed for it.  One waiting on a handshake is not
+  // counted until it is sealed.  Resets when the member leaves the mesh.
+  uint64 tx_bytes = 4;
+
+  // Bytes of host frames it sealed that opened here.  Resets when the member
+  // leaves the mesh.
+  uint64 rx_bytes = 5;
+}
+
+// Hop-by-hop encryption on one interface.
+message EncryptionLink {
+  // Index of the interface, as in InterfaceThroughput.iface_idx.
+  uint32 iface_idx = 1;
+
+  // Neighbour keys held for this interface.
+  uint32 keys_held = 2;
+
+  // Frames refused on it for how they were, or were not, encrypted.  Saturates.
+  uint32 frames_refused = 3;
+
+  // Frames also sent plain on it, in check mode.  Saturates.
+  uint32 plain_frames_sent = 4;
+
+  // Plain user-data frames let in on it, in check mode, duplicates of a flood
+  // included.  Saturates.
+  uint32 plain_frames_accepted = 5;
+}
+
+// What the end-to-end half of a node sent plain or refused.
+message EndToEndCounters {
+  // Unicast frames sent plain, in check mode.
+  uint64 plain_out = 1;
+
+  // Plain unicast frames accepted, in check mode.
+  uint64 plain_in = 2;
+
+  // Frames from the host that could not be sealed and were dropped.
+  uint64 unsent = 3;
+
+  // Plain unicast frames from the mesh refused, in strict mode.
+  uint64 plain_refused = 4;
+
+  // Sealed frames addressed to another node.
+  uint64 wrong_dst = 5;
+
+  // Sealed frames that did not open under the session of their source.
+  uint64 unopened = 6;
+
+  // Frames refused because an address in them belongs to another member.
+  uint64 address_refused = 7;
+
+  // Host frames dropped while a member's key was being fetched.
+  uint64 swap_frames_dropped = 8;
 }

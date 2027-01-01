@@ -479,6 +479,15 @@ impl TapConfig {
     }
 }
 
+impl From<EncryptionMode> for crate::linksec::Mode {
+    fn from(mode: EncryptionMode) -> Self {
+        match mode {
+            EncryptionMode::Strict => Self::Strict,
+            EncryptionMode::Check => Self::Check,
+        }
+    }
+}
+
 /// Bytes of encapsulation added to a host L3 payload before it leaves this node
 /// over a mesh link, used only to derive [`TapConfig::DEFAULT_MTU`].
 ///
@@ -600,7 +609,13 @@ pub struct AuthConfig {
     pub trust_anchor_path: Option<String>,
 }
 
-/// End-to-end encryption settings. `encryption: {}` is enough.
+/// Encryption settings: [`Config::encryption`]. `encryption: {}` is enough.
+///
+/// One key turns on both halves of design 70 §7 with one mode: end to end
+/// for unicast between members (the TAP's sealing), and hop by hop for
+/// broadcast and multicast (the router's link keys). They are not set apart
+/// because a node encrypting only one half still sends the other plain, which
+/// is what `check` already says.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct EncryptionConfig {
@@ -608,24 +623,29 @@ pub struct EncryptionConfig {
     pub mode: EncryptionMode,
 }
 
-/// What happens to user data that cannot be encrypted (design 70 §7).
+/// What happens to user data that cannot be encrypted (design 70 §7), in
+/// both halves.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum EncryptionMode {
     /// It is neither sent nor accepted.
     #[default]
     Strict,
-    /// For upgrading a mesh: it goes plain to members that do not answer, and
-    /// is accepted plain. A member that has encrypted is never sent plain again.
+    /// For upgrading a mesh: end to end, it goes plain to members that do not
+    /// answer, and a member that has encrypted is never sent plain again; hop
+    /// by hop, plain data is accepted from a neighbour that has never sent a
+    /// sealed frame.
     Check,
 }
 
 /// Top-level configuration loaded from the YAML config file.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Config {
-    /// Encrypt unicast between this node and other members end to end, on the
-    /// interface it already has (design 70). Absent, the default, is off.
-    /// Needs a membership certificate and a TAP egress.
+    /// Encrypt user data (design 70 §7): unicast end to end on the interface
+    /// the node already has, and broadcast and multicast hop by hop. Absent,
+    /// the default, is off. Needs a membership certificate, and a TAP egress
+    /// for `strict`. Every node of the mesh needs it: one without it cannot
+    /// read what an encrypting node sends.
     #[serde(default)]
     pub encryption: Option<EncryptionConfig>,
     /// The local host-facing Distribution Mechanism.

@@ -16,6 +16,7 @@ use wayfinder::CentralRouter;
 use wayfinder::EgressInterface;
 use wayfinder::auth::OgmAuth;
 use wayfinder::interfaces::frame::Mac;
+use wayfinder::linksec::Mode;
 use wayfinder::ping::ProbeState;
 use wayfinder::wayfinder_auth::Clocked;
 use wayfinder::wayfinder_auth::Keypair;
@@ -61,6 +62,9 @@ use wayfinder_protos::service::RoutingEntryData;
 use wayfinder_protos::service::RuntimeConfigData;
 use wayfinder_protos::service::SecurityStatusData;
 use wayfinder_protos::service::TableOccupancyData;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionLink;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMode;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
 
@@ -576,6 +580,8 @@ pub struct RouterView<
     /// status and gets its time from elsewhere — reports the state it is
     /// actually in rather than a fabricated failure.
     clock_trusted: bool,
+    /// The end-to-end half's report, from a node that has one.
+    end_to_end: Option<EncryptionStatus>,
     /// The enrollment policy in force, as the authority last published it, or
     /// `None` on a node that runs no authority at all.
     enrollment: Option<EnrollmentPolicyStatusData>,
@@ -661,11 +667,20 @@ impl<
         RouterView {
             router,
             now,
+            end_to_end: None,
             clock_trusted: true,
             enrollment: None,
             identity_seed: None,
             renewal_provider: None,
         }
+    }
+
+    /// Add the end-to-end half's report to `encryption_status`: the members
+    /// and counters, which live outside the router.
+    #[must_use]
+    pub fn with_end_to_end(mut self, status: Option<EncryptionStatus>) -> Self {
+        self.end_to_end = status;
+        self
     }
 
     /// Report whether this node's clock is disciplined enough to make a
@@ -953,6 +968,30 @@ impl<
                 iface_name: self.interface_name(e.iface_idx),
             })
             .collect()
+    }
+
+    fn encryption_status(&self) -> EncryptionStatus {
+        let mut status = self.end_to_end.clone().unwrap_or_default();
+        let Some(mode) = self.router.encryption() else {
+            return status;
+        };
+        status.mode = match mode {
+            Mode::Strict => EncryptionMode::Strict,
+            Mode::Check => EncryptionMode::Check,
+        } as i32;
+        status.links = (0..self.router.num_interfaces())
+            .map(|idx| {
+                let link = self.router.encryption_link(idx);
+                EncryptionLink {
+                    iface_idx: idx as u32,
+                    keys_held: link.keys_held,
+                    frames_refused: link.frames_refused,
+                    plain_frames_sent: link.plain_frames_sent,
+                    plain_frames_accepted: link.plain_frames_accepted,
+                }
+            })
+            .collect();
+        status
     }
 
     fn throughput(&self) -> Vec<InterfaceThroughputData> {
@@ -1431,6 +1470,10 @@ impl<
 
     fn ogm_schedule(&self) -> Vec<OgmScheduleEntryData> {
         self.view().ogm_schedule()
+    }
+
+    fn encryption_status(&self) -> EncryptionStatus {
+        self.view().encryption_status()
     }
 
     fn throughput(&self) -> Vec<InterfaceThroughputData> {
@@ -4838,6 +4881,72 @@ mod tests {
             )
             .reveal_enrollment_token(),
             Ok(EnrollmentAdmission::Open)
+        );
+    }
+}
+
+#[cfg(test)]
+mod encryption_status_tests {
+    use core::time::Duration;
+
+    use wayfinder::interfaces::frame::Mac;
+    use wayfinder_protos::wayfinder::v1alpha::EncryptionMember;
+
+    use super::*;
+
+    #[test]
+    fn a_node_that_encrypts_nothing_reports_nothing() {
+        let router: wayfinder::CentralRouter = wayfinder::CentralRouter::new(Mac([2; 6]));
+        let status = RouterView::new(&router, Duration::ZERO).encryption_status();
+        assert_eq!(status, EncryptionStatus::default());
+    }
+
+    #[test]
+    fn the_status_joins_the_routers_links_to_the_end_to_end_half() {
+        let mut router: wayfinder::CentralRouter = wayfinder::CentralRouter::new(Mac([2; 6]));
+        router.enable_encryption([7; 32], Mode::Check);
+        let end_to_end = EncryptionStatus {
+            members: alloc::vec![EncryptionMember {
+                mac: alloc::vec![3; 6],
+                encrypted: true,
+                last_handshake_age_ms: Some(5),
+                tx_bytes: 1,
+                rx_bytes: 2,
+            }],
+            ..Default::default()
+        };
+        let status = RouterView::new(&router, Duration::ZERO)
+            .with_end_to_end(Some(end_to_end.clone()))
+            .encryption_status();
+        assert_eq!(status.mode, EncryptionMode::Check as i32);
+        assert_eq!(status.members, end_to_end.members);
+        assert_eq!(status.links.len(), router.num_interfaces());
+    }
+
+    #[test]
+    fn the_status_reports_each_links_counts_and_strict_mode() {
+        let mut router: wayfinder::CentralRouter = wayfinder::CentralRouter::new(Mac([2; 6]));
+        router.enable_encryption([7; 32], Mode::Strict);
+        // Traffic is what makes an interface exist.
+        router.record_rx(1, 10, Duration::ZERO);
+        router.record_encryption_refusal(1);
+        router.record_plain_accepted(1);
+        let status = RouterView::new(&router, Duration::ZERO).encryption_status();
+        assert_eq!(status.mode, EncryptionMode::Strict as i32);
+        assert_eq!(
+            status.links,
+            [
+                EncryptionLink {
+                    iface_idx: 0,
+                    ..Default::default()
+                },
+                EncryptionLink {
+                    iface_idx: 1,
+                    frames_refused: 1,
+                    plain_frames_accepted: 1,
+                    ..Default::default()
+                },
+            ]
         );
     }
 }

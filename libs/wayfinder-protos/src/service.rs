@@ -20,6 +20,7 @@ use crate::wayfinder::v1alpha::DeliveryFirstHop;
 use crate::wayfinder::v1alpha::DeliverySource;
 use crate::wayfinder::v1alpha::DeliveryStatus;
 use crate::wayfinder::v1alpha::Empty;
+use crate::wayfinder::v1alpha::EncryptionStatus;
 use crate::wayfinder::v1alpha::EnrollmentPolicy;
 use crate::wayfinder::v1alpha::EnrollmentPolicyStatus;
 use crate::wayfinder::v1alpha::ErrorResponse;
@@ -1131,6 +1132,12 @@ pub trait RouterReads {
     /// Snapshot of the per-interface smoothed throughput (bytes/sec and
     /// frames/sec in each direction), evaluated as of the moment of the call.
     fn throughput(&self) -> Vec<InterfaceThroughputData>;
+    /// What this node encrypts, and what it refused or sent plain.  The wire
+    /// type itself, which has no field that could carry a key.  Defaults to a
+    /// node that encrypts nothing.
+    fn encryption_status(&self) -> EncryptionStatus {
+        EncryptionStatus::default()
+    }
     /// Aggregate node health and topology metrics, derived from live router
     /// state at the moment of the call.
     fn node_metrics(&self) -> NodeMetricsData;
@@ -2343,6 +2350,9 @@ pub fn handle_router_read<P: RouterReads + ?Sized>(
                 })
                 .collect();
             ResponseKind::OgmSchedule(OgmSchedule { entries })
+        }
+        Some(RequestKind::GetEncryptionStatus(_)) => {
+            ResponseKind::EncryptionStatus(provider.encryption_status())
         }
         Some(RequestKind::GetThroughput(_)) => {
             let mut total_rx_bps = 0.0;
@@ -4980,6 +4990,7 @@ mod tests {
             ResponseKind::LinkQualityTable(_) => "LinkQualityTable",
             ResponseKind::LinkFeaturesTable(_) => "LinkFeaturesTable",
             ResponseKind::DeliveryStatus(_) => "DeliveryStatus",
+            ResponseKind::EncryptionStatus(_) => "EncryptionStatus",
             ResponseKind::KeepaliveTable(_) => "KeepaliveTable",
             ResponseKind::ResolveRoute(_) => "ResolveRoute",
             ResponseKind::Ping(_) => "Ping",
@@ -5544,5 +5555,40 @@ mod tests {
     #[test]
     fn without_authority_an_empty_request_is_still_empty() {
         assert_eq!(fallback_message(None), "empty request");
+    }
+}
+
+#[cfg(test)]
+mod encryption_schema_tests {
+    const PROTO: &str = include_str!("../protos/wayfinder/v1alpha/wayfinder.proto");
+
+    /// The status never carries a key: a member's MAC is the only field of it
+    /// that can hold arbitrary bytes.
+    #[test]
+    fn no_field_of_the_encryption_status_can_carry_a_key() {
+        for message in [
+            "EncryptionStatus",
+            "EncryptionMember",
+            "EncryptionLink",
+            "EndToEndCounters",
+        ] {
+            let (_, body) = PROTO
+                .split_once(&alloc::format!("\nmessage {message} {{\n"))
+                .unwrap_or_else(|| panic!("no message {message}"));
+            let (body, _) = body.split_once("\n}").expect("unterminated");
+            for line in body.lines().map(str::trim) {
+                let words: alloc::vec::Vec<&str> = line.split_whitespace().collect();
+                if line.starts_with("//") || words.is_empty() {
+                    continue;
+                }
+                assert!(
+                    !line.contains("string ") && !line.starts_with("map<"),
+                    "{message}: {line}"
+                );
+                if words.contains(&"bytes") {
+                    assert_eq!(words[..2], ["bytes", "mac"], "{message}: {line}");
+                }
+            }
+        }
     }
 }

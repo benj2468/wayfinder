@@ -82,9 +82,11 @@ use wayfinder::batman::wire::write_mcast;
 use wayfinder::class::Classified;
 use wayfinder::class::TrafficClass;
 use wayfinder::interfaces::frame::LinkFrame;
+use wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN;
 use wayfinder::interfaces::frame::Mac;
 use wayfinder::link::FanOut;
 use wayfinder::link::Received;
+use wayfinder::linksec;
 use wayfinder::load::TxDrop;
 use wayfinder::router_ops::OgmAuthOps;
 use wayfinder::router_ops::RouterAuthOps;
@@ -727,13 +729,19 @@ const LINK_FRAME_HEADER_LEN: usize = 2 * core::mem::size_of::<Mac>() + 2;
 /// Whether a merged multicast payload of `payload_len` bytes fits a link that
 /// carries frames up to `max_frame_len`, once the link header and — on an
 /// authenticated node — the signature trailer are added.
-fn merged_frame_fits(payload_len: usize, authenticated: bool, max_frame_len: usize) -> bool {
+fn merged_frame_fits(
+    payload_len: usize,
+    authenticated: bool,
+    encrypted: bool,
+    max_frame_len: usize,
+) -> bool {
     let trailer = if authenticated {
         wayfinder::auth::FANOUT_TRAILER_LEN
     } else {
         0
     };
-    LINK_FRAME_HEADER_LEN + payload_len + trailer <= max_frame_len
+    let overhead = if encrypted { linksec::OVERHEAD } else { 0 };
+    LINK_FRAME_HEADER_LEN + payload_len + trailer + overhead <= max_frame_len
 }
 
 /// Emit the collected destination groups, collapsing onto a shared medium where
@@ -882,7 +890,8 @@ fn flush_mcast_groups<R: RouterOps>(
         // loses every group it covers. Abandoned rather than sent, so the
         // directed copies below go out instead — each of them smaller, and
         // each one the link was always going to be asked to carry.
-        if !merged_frame_fits(len, router.auth().is_some(), max_frame_len) {
+        let encrypted = router.encryption().is_some();
+        if !merged_frame_fits(len, router.auth().is_some(), encrypted, max_frame_len) {
             trace!(
                 iface = idx,
                 dests = union.len(),
@@ -1414,6 +1423,157 @@ pub fn poll_due_renewal<R: RouterAuthOps>(
     }
 }
 
+/// Whether `payload` of a `protocol` frame carries a user's data, which is what
+/// hop-by-hop encryption covers (design 70 §3.1, §3.3). Routing messages, and
+/// the node's own control exchanges, stay readable.
+fn carries_user_data(protocol: u16, payload: &[u8]) -> bool {
+    protocol == DEFAULT_BATMAN_ETHER_TYPE
+        && matches!(
+            payload.first().copied().and_then(BatmanPacketType::from_u8),
+            Some(
+                BatmanPacketType::Bcast
+                    | BatmanPacketType::Mcast
+                    | BatmanPacketType::Unicast
+                    | BatmanPacketType::UnicastTracked
+                    | BatmanPacketType::UnicastTrackedOpen
+            )
+        )
+}
+
+/// The largest frame link `idx` carries, as the key exchange needs it.
+fn max_frame(fan_out: &[Option<FanOut>], idx: usize) -> usize {
+    ogm_limit(fan_out, idx, MAX_LINK_FRAME_LEN - LINK_FRAME_HEADER_LEN) + LINK_FRAME_HEADER_LEN
+}
+
+/// The one ingress path: [`handle_mesh_frame`] behind hop-by-hop encryption.
+///
+/// With encryption off it is [`handle_mesh_frame`]. With it on, a sealed frame
+/// is opened into `rx_scratch` and handled as the frame inside, a key message
+/// is consumed (any answer is staged back out `idx`), and plain user data the
+/// mode does not admit is dropped. Every shell receives through this;
+/// [`handle_mesh_frame`] alone enforces nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn receive_frame<R: RouterOps>(
+    now: Duration,
+    router: &mut R,
+    idx: usize,
+    frame: &LinkFrame,
+    metrics: LinkMetrics,
+    rx_scratch: &mut [u8],
+    tx_buffer: &mut [u8],
+    fan_out: &[Option<FanOut>],
+    sink: &mut impl MeshSink,
+) {
+    if router.encryption().is_none() {
+        handle_mesh_frame(now, router, idx, frame, metrics, tx_buffer, fan_out, sink);
+        return;
+    }
+    let (dst, src, protocol) = (frame.dst, frame.src, frame.protocol.get());
+    if protocol != linksec::PROTOCOL {
+        if carries_user_data(protocol, &frame.payload) {
+            if !router.accepts_plain(src) {
+                trace!(?src, "drop: plain user data");
+                router.record_encryption_refusal(idx);
+                router.record_rx(idx, LINK_FRAME_HEADER_LEN + frame.payload.len(), now);
+                return;
+            }
+            router.record_plain_accepted(idx);
+        }
+        handle_mesh_frame(now, router, idx, frame, metrics, tx_buffer, fan_out, sink);
+        return;
+    }
+
+    // The frame inside is rebuilt in place: the plaintext starts where its
+    // protocol field goes, after the two addresses.
+    const ADDRESSES: usize = LINK_FRAME_HEADER_LEN - 2;
+    let opened = (dst.is_multicast() || dst == router.self_ident())
+        .then(|| rx_scratch.get_mut(ADDRESSES..))
+        .flatten()
+        .and_then(|scratch| {
+            let mut send = |to: Mac, body: &[u8]| {
+                // A key message the sink refuses is asked for again by the
+                // next frame under that key.
+                let _ = sink.emit(OutgoingFrame {
+                    dst: to,
+                    protocol: linksec::PROTOCOL,
+                    payload: body,
+                    egress: Egress::Iface(idx),
+                });
+            };
+            router.open_hop(
+                now,
+                idx,
+                max_frame(fan_out, idx),
+                dst,
+                src,
+                &frame.payload,
+                scratch,
+                &mut send,
+            )
+        })
+        // Design 27 inside design 27, which no node sends.
+        .filter(|opened| opened.inner_proto != linksec::PROTOCOL)
+        .map(|opened| opened.payload.len());
+
+    let opened = opened.and_then(|len| {
+        let addresses = rx_scratch.first_chunk_mut::<ADDRESSES>()?;
+        addresses[..size_of::<Mac>()].copy_from_slice(dst.as_bytes());
+        addresses[size_of::<Mac>()..].copy_from_slice(src.as_bytes());
+        LinkFrame::ref_from_bytes(rx_scratch.get(..LINK_FRAME_HEADER_LEN + len)?).ok()
+    });
+    match opened {
+        Some(inner) => {
+            handle_mesh_frame(now, router, idx, inner, metrics, tx_buffer, fan_out, sink);
+        }
+        None => router.record_rx(idx, LINK_FRAME_HEADER_LEN + frame.payload.len(), now),
+    }
+}
+
+/// The one egress path after [`plan_dispatch`]: what to put on interface `idx`
+/// for a planned frame, as `(protocol, body)`. Called once for each target,
+/// since each interface has its own key and counter.
+///
+/// Routing messages, and everything with encryption off, come back unchanged.
+/// User data comes back sealed in `out`, or `None` if it cannot be, and is then
+/// not sent at all.
+#[allow(clippy::too_many_arguments)]
+pub fn protect_for<'a, R: RouterOps>(
+    router: &mut R,
+    idx: usize,
+    dst: Mac,
+    protocol: u16,
+    payload: &'a [u8],
+    fan_out: &[Option<FanOut>],
+    out: &'a mut [u8],
+) -> Option<(u16, &'a [u8])> {
+    if router.encryption().is_none() || !carries_user_data(protocol, payload) {
+        return Some((protocol, payload));
+    }
+    let Some(len) = router.seal_hop(idx, max_frame(fan_out, idx), dst, protocol, payload, out)
+    else {
+        trace!(?dst, iface = idx, "drop: user data that cannot be sealed");
+        router.record_encryption_refusal(idx);
+        return None;
+    };
+    Some((linksec::PROTOCOL, out.get(..len)?))
+}
+
+/// Whether [`protect_for`]'s frame for interface `idx` must be followed by the
+/// same `(protocol, payload)` unsealed: `check` mode, for a neighbour that does
+/// not encrypt yet. A shell asks once for each target, after sending the sealed
+/// frame.
+pub fn plain_copy_due<R: RouterOps>(
+    router: &mut R,
+    idx: usize,
+    dst: Mac,
+    protocol: u16,
+    payload: &[u8],
+) -> bool {
+    router.encryption().is_some()
+        && carries_user_data(protocol, payload)
+        && router.plain_copy_due(idx, dst)
+}
+
 /// Plan one mesh link's `recv` outcome into `sink`: a received frame, or a drop
 /// on error.
 ///
@@ -1426,11 +1586,13 @@ pub fn poll_due_renewal<R: RouterAuthOps>(
 /// `recv`, and this is a per-frame path reachable by ambient conditions. On a
 /// board with no debug probe the bounded `GetLogs` ring is the only way to see
 /// anything at all, and a `warn!` here would evict everything else in it.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_link_result<R: RouterOps>(
     now: Duration,
     router: &mut R,
     idx: usize,
     result: Result<Received<'_>, LinkError>,
+    rx_scratch: &mut [u8],
     tx_buffer: &mut [u8],
     fan_out: &[Option<FanOut>],
     sink: &mut impl MeshSink,
@@ -1438,12 +1600,13 @@ pub fn handle_link_result<R: RouterOps>(
     match result {
         Ok(received) => {
             trace!(iface = idx, "rx frame from interface");
-            handle_mesh_frame(
+            receive_frame(
                 now,
                 router,
                 idx,
                 received.frame,
                 received.metrics,
+                rx_scratch,
                 tx_buffer,
                 fan_out,
                 sink,
@@ -2778,6 +2941,7 @@ mod tests {
                 frame,
                 metrics: LinkMetrics::default(),
             }),
+            &mut [0u8; 256],
             &mut tx,
             &[],
             &mut sink,
@@ -2802,6 +2966,7 @@ mod tests {
             &mut router,
             0,
             Err(interfaces::link::LinkError::Io),
+            &mut [0u8; 256],
             &mut tx,
             &[],
             &mut sink,
@@ -2833,6 +2998,7 @@ mod tests {
                     &mut router,
                     1,
                     Err(interfaces::link::LinkError::Io),
+                    &mut [0u8; 256],
                     &mut tx,
                     &[],
                     &mut sink,
@@ -2956,6 +3122,7 @@ mod tests {
                 &mut router,
                 1,
                 Err(interfaces::link::LinkError::MalformedFrame),
+                &mut [0u8; 256],
                 &mut tx,
                 &[],
                 &mut sink,
@@ -3422,6 +3589,7 @@ mod tests {
                         node,
                         0,
                         Ok(received),
+                        &mut [0u8; 256],
                         &mut [0u8; 256],
                         &[None],
                         &mut sink,
@@ -4657,15 +4825,21 @@ mod tests {
     fn a_merged_frame_reserves_the_signature_trailer_only_with_auth() {
         let payload = 400;
         let exact = LINK_FRAME_HEADER_LEN + payload;
-        assert!(merged_frame_fits(payload, false, exact));
-        assert!(!merged_frame_fits(payload, false, exact - 1));
-        assert!(!merged_frame_fits(payload, true, exact));
+        assert!(merged_frame_fits(payload, false, false, exact));
+        assert!(!merged_frame_fits(payload, false, false, exact - 1));
+        assert!(!merged_frame_fits(payload, true, false, exact));
         assert!(!merged_frame_fits(
             payload,
             true,
+            false,
             exact + DIRECTED_TRAILER_LEN
         ));
-        assert!(merged_frame_fits(payload, true, exact + FANOUT_TRAILER_LEN));
+        assert!(merged_frame_fits(
+            payload,
+            true,
+            false,
+            exact + FANOUT_TRAILER_LEN
+        ));
     }
 
     /// A `Unicast` carried under a *group* link-layer dst still has to prove

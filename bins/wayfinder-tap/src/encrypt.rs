@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::Notify;
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio::time::MissedTickBehavior;
 use wayfinder::interfaces::frame::Mac;
@@ -20,6 +21,9 @@ use wayfinder_driver::FrameIo;
 use wayfinder_encrypt::Encryptor;
 use wayfinder_encrypt::MeshView;
 use wayfinder_encrypt::OwnIdentity;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMember;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
+use wayfinder_protos::wayfinder::v1alpha::EndToEndCounters;
 
 /// How often the engine's timers run.
 const TICK_EVERY: Duration = Duration::from_millis(250);
@@ -133,11 +137,45 @@ impl<F: FrameIo> FrameIo for Encrypted<F> {
     }
 }
 
+/// The end-to-end half of `GetEncryptionStatus` at `now`.
+fn report(engine: &Encryptor, now: Duration) -> EncryptionStatus {
+    let s = engine.stats();
+    EncryptionStatus {
+        members: engine
+            .members()
+            .into_iter()
+            .map(|m| EncryptionMember {
+                mac: m.mac.0.to_vec(),
+                encrypted: m.encrypted,
+                last_handshake_age_ms: m.last_handshake.map(|at| {
+                    u64::try_from(now.saturating_sub(at).as_millis()).unwrap_or(u64::MAX)
+                }),
+                tx_bytes: m.tx_bytes,
+                rx_bytes: m.rx_bytes,
+            })
+            .collect(),
+        end_to_end: Some(EndToEndCounters {
+            plain_out: s.plain_out,
+            plain_in: s.plain_in,
+            unsent: s.unsent,
+            plain_refused: s.plain_refused,
+            wrong_dst: s.wrong_dst,
+            unopened: s.unopened,
+            address_refused: s.address_refused,
+            swap_frames_dropped: engine.swap_frames_dropped(),
+        }),
+        // The mode and the links are the router's to say.
+        ..Default::default()
+    }
+}
+
 /// Follow the mesh and run the engine's timers for as long as the node runs.
-/// `read` copies what the engine needs out of the router.
+/// `read` copies what the engine needs out of the router; `status` is given the
+/// engine's report once a second.
 pub async fn run<F: Future<Output = MeshView>>(
     shared: Arc<Shared>,
     mut read: impl FnMut() -> F,
+    status: watch::Sender<EncryptionStatus>,
 ) -> Infallible {
     let mut ticks = tokio::time::interval(TICK_EVERY);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -150,10 +188,15 @@ pub async fn run<F: Future<Output = MeshView>>(
         };
         n = n.wrapping_add(1);
         let mut state = shared.lock();
+        let synced = view.is_some();
         if let Some(view) = view {
             state.engine.sync(&view);
         }
-        let out = state.engine.tick(shared.start.elapsed());
+        let now = shared.start.elapsed();
+        let out = state.engine.tick(now);
+        if synced {
+            status.send_replace(report(&state.engine, now));
+        }
         shared.queue(&mut state, out.mesh);
     }
 }

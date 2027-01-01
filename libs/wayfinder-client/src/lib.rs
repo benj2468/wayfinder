@@ -70,11 +70,13 @@ use wayfinder_protos::wayfinder::v1alpha::CreateUserInviteResponse;
 use wayfinder_protos::wayfinder::v1alpha::CreateUserRequest;
 use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::DenyCsrRequest;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
 use wayfinder_protos::wayfinder::v1alpha::EnrollmentPolicy;
 use wayfinder_protos::wayfinder::v1alpha::FinishFirmwareUpdateRequest;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
 use wayfinder_protos::wayfinder::v1alpha::GetAlarmsRequest;
 use wayfinder_protos::wayfinder::v1alpha::GetDeliveryStatusRequest;
+use wayfinder_protos::wayfinder::v1alpha::GetEncryptionStatusRequest;
 use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusRequest;
 use wayfinder_protos::wayfinder::v1alpha::GetFirmwareStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::GetKeepAliveTableRequest;
@@ -790,6 +792,19 @@ impl Client {
         {
             ResponseKind::Throughput(throughput) => Ok(throughput),
             other => Err(unexpected("Throughput", &other)),
+        }
+    }
+
+    /// Query what the node encrypts, and what it refused or sent plain.
+    pub async fn encryption_status(&mut self) -> anyhow::Result<EncryptionStatus> {
+        match self
+            .request(RequestKind::GetEncryptionStatus(
+                GetEncryptionStatusRequest {},
+            ))
+            .await?
+        {
+            ResponseKind::EncryptionStatus(status) => Ok(status),
+            other => Err(unexpected("EncryptionStatus", &other)),
         }
     }
 
@@ -1760,6 +1775,7 @@ fn unexpected(want: &str, got: &ResponseKind) -> anyhow::Error {
         ResponseKind::OgmSchedule(_) => "OgmSchedule",
         ResponseKind::Throughput(_) => "Throughput",
         ResponseKind::Metrics(_) => "Metrics",
+        ResponseKind::EncryptionStatus(_) => "EncryptionStatus",
         ResponseKind::Error(_) => "Error",
         ResponseKind::Empty(_) => "Empty",
         ResponseKind::TrustAnchor(_) => "TrustAnchor",

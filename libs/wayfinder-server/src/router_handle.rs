@@ -55,6 +55,7 @@ use wayfinder::CentralRouter;
 use wayfinder_protos::service::EnrollmentPolicyStatusData;
 use wayfinder_protos::service::RenewalProviderData;
 use wayfinder_protos::service::handle_router_read;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
 use wayfinder_protos::wayfinder::v1alpha::WayfinderRequest;
 use wayfinder_protos::wayfinder::v1alpha::WayfinderResponse;
 
@@ -186,6 +187,9 @@ pub struct RouterHandle<
     /// answer for a node whose time comes from elsewhere, and is what
     /// `RouterView` defaults to.
     clock_trusted: Option<watch::Receiver<bool>>,
+    /// The end-to-end half of `GetEncryptionStatus`, as the task that seals
+    /// last published it. Absent where nothing seals end to end.
+    end_to_end: Option<watch::Receiver<EncryptionStatus>>,
 }
 
 impl<
@@ -250,6 +254,7 @@ impl<
             start,
             enrollment: None,
             clock_trusted: None,
+            end_to_end: None,
         }
     }
 
@@ -306,6 +311,13 @@ impl<
         self
     }
 
+    /// Report the end-to-end half of `GetEncryptionStatus` from `rx`.
+    #[must_use]
+    pub fn with_end_to_end(mut self, rx: Option<watch::Receiver<EncryptionStatus>>) -> Self {
+        self.end_to_end = rx;
+        self
+    }
+
     /// The shared state, for a test that needs to hold a guard against this
     /// handle or write through it.
     ///
@@ -357,10 +369,12 @@ impl<
         // instant it was queued.
         let enrollment = self.enrollment_policy();
         let clock_trusted = self.clock_trusted();
+        let end_to_end = self.end_to_end.as_ref().map(|rx| rx.borrow().clone());
         let guard = self.inner.read().await;
         let now = self.now();
         let view = RouterView::new(&guard.router, now)
             .with_clock_trusted(clock_trusted)
+            .with_end_to_end(end_to_end)
             .with_enrollment_policy(enrollment)
             .with_identity(guard.identity_seed)
             // The token-less half: this answer is polled.

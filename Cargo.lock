@@ -5808,6 +5808,7 @@ dependencies = [
  "tracing-test",
  "wayfinder-alarm",
  "wayfinder-auth",
+ "wayfinder-linksec",
  "zerocopy",
 ]
 
@@ -6180,6 +6181,7 @@ dependencies = [
  "wayfinder-driver",
  "wayfinder-encrypt",
  "wayfinder-log",
+ "wayfinder-protos",
  "wayfinder-server",
  "wayfinder-storage",
  "wayfinder-version",

@@ -17,6 +17,8 @@ interfaces.workspace = true
 zerocopy.workspace = true
 batman.workspace = true
 wayfinder-auth.workspace = true
+# Hop-by-hop encryption; the router owns its keys (design 70 §3.3).
+wayfinder-linksec.workspace = true
 # The node's alarm board, for the one condition this crate detects that an
 # operator has to be told about: two identity keys claiming one mesh address.
 # `wayfinder-alarm` is unconditionally `no_std`-capable — it declares no
@@ -57,7 +59,11 @@ wayfinder-auth = { workspace = true, features = ["std"] }
 default = ["alloc"]
 
 alloc = ["dep:serde"]
+# Hop-by-hop encryption (design 70 §3.3). Off, the router holds no keys, links
+# no cipher and cannot have it turned on, so a board pays nothing until it has a
+# setting for it (wf-q8hw).
+encryption = []
 # Pulls in `std`, enabling the `dynosaur`-generated `DynLinkT` boxed wrapper for
 # dynamic dispatch (its constructors reference `std`).  The bare `LinkT` trait
 # is available without this; embedded callers leave it off.
-std = ["alloc", "dep:dynosaur"]
+std = ["alloc", "encryption", "dep:dynosaur"]

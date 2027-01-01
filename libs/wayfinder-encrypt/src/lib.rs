@@ -134,6 +134,22 @@ pub struct Stats {
     pub address_refused: u64,
 }
 
+/// End-to-end encryption with one member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemberStatus {
+    /// The member.
+    pub mac: Mac,
+    /// Whether a session with it is established.
+    pub encrypted: bool,
+    /// When the last handshake with it completed, on the caller's `now`.
+    pub last_handshake: Option<Duration>,
+    /// Bytes of host frames sealed for it. One waiting on a handshake is not
+    /// counted until it is sealed.
+    pub tx_bytes: u64,
+    /// Bytes of host frames it sealed that opened here.
+    pub rx_bytes: u64,
+}
+
 /// This node's end of every session.
 struct Device {
     secret: StaticSecret,
@@ -171,6 +187,10 @@ struct Peer {
     ed_pubkey: [u8; 32],
     address: Ipv6Addr,
     session: Option<Session>,
+    /// Kept when the session is reset, as the counts are.
+    last_handshake: Option<Duration>,
+    tx_bytes: u64,
+    rx_bytes: u64,
 }
 
 impl Peer {
@@ -220,6 +240,17 @@ fn wg_bytes(packet: WgKind) -> BytesMut {
     BytesMut::from(&Packet::from(packet)[..])
 }
 
+/// Count the host frame inside `wg`, if `wg` is a data packet that carries one.
+/// A frame waiting on a handshake is counted when it is sealed, since the wait
+/// can end with it dropped.
+fn count_sealed(tx_bytes: &mut u64, wg: &[u8]) {
+    // Type 4 is data: 32 bytes around the EtherType and payload, which the two
+    // MACs (12) complete to the host's frame. Empty is a keepalive.
+    if wg.first() == Some(&4) && wg.len() > 32 {
+        *tx_bytes += (wg.len() - 32 + 12) as u64;
+    }
+}
+
 /// Seal `frame`, a whole Ethernet frame for `dst`, under its session.
 fn seal(
     peer: &mut Peer,
@@ -239,7 +270,9 @@ fn seal(
         .tunn
         .handle_outgoing_packet(inner, || len)
     {
-        out.mesh.push(sealed(dst, own, &wg_bytes(p)));
+        let wg = wg_bytes(p);
+        count_sealed(&mut peer.tx_bytes, &wg);
+        out.mesh.push(sealed(dst, own, &wg));
     }
 }
 
@@ -337,6 +370,9 @@ impl Encryptor {
                     ed_pubkey: cert.ed_pubkey,
                     address: computed_address(&cert.ed_pubkey),
                     session: None,
+                    last_handshake: None,
+                    tx_bytes: 0,
+                    rx_bytes: 0,
                 },
             );
         }
@@ -554,10 +590,13 @@ impl Encryptor {
             // Only the handshake is answered, so one was accepted.
             TunnResult::WriteToNetwork(reply) => {
                 session.handshake_at = Some(now);
+                peer.last_handshake = Some(now);
                 out.mesh.push(sealed(src, own, &wg_bytes(reply)));
                 // No padding here either.
                 for p in session.tunn.get_queued_packets(|| 0) {
-                    out.mesh.push(sealed(src, own, &wg_bytes(p)));
+                    let wg = wg_bytes(p);
+                    count_sealed(&mut peer.tx_bytes, &wg);
+                    out.mesh.push(sealed(src, own, &wg));
                 }
                 Ok(None)
             }
@@ -568,6 +607,7 @@ impl Encryptor {
                 let mut frame = own.0.to_vec();
                 frame.extend(src.0);
                 frame.extend(&p[..]);
+                peer.rx_bytes += frame.len() as u64;
                 Ok(Some(frame))
             }
         }
@@ -616,6 +656,24 @@ impl Encryptor {
             self.plain(frame, &mut out);
         }
         out
+    }
+
+    /// Every member sealed for, by MAC.
+    pub fn members(&self) -> Vec<MemberStatus> {
+        let mut members: Vec<MemberStatus> = self
+            .joined
+            .iter()
+            .flat_map(|j| &j.peers)
+            .map(|(mac, p)| MemberStatus {
+                mac: *mac,
+                encrypted: p.session.as_ref().is_some_and(|s| s.handshake_at.is_some()),
+                last_handshake: p.last_handshake,
+                tx_bytes: p.tx_bytes,
+                rx_bytes: p.rx_bytes,
+            })
+            .collect();
+        members.sort_by_key(|m| m.mac.0);
+        members
     }
 
     /// What was sent plain or refused so far.

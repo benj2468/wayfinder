@@ -671,7 +671,15 @@ async fn main() -> anyhow::Result<()> {
             // link's carrier once wrapped in BATMAN + link + auth
             // encapsulation; without this, full-size frames would be silently
             // truncated on read or dropped on wrap.
-            let mut mtu = tap.mtu.unwrap_or(wayfinder::config::TapConfig::DEFAULT_MTU);
+            // Unicast is sealed twice until the hop-by-hop half skips frames
+            // already sealed end to end, so the default leaves room for both.
+            let hop = match encryption {
+                Some(_) => wayfinder::linksec::OVERHEAD as u16,
+                None => 0,
+            };
+            let mut mtu = tap
+                .mtu
+                .unwrap_or(wayfinder::config::TapConfig::DEFAULT_MTU - hop);
             if encryption.is_some() {
                 mtu = sealed_mtu(mtu)?;
             }
@@ -1019,6 +1027,23 @@ async fn main() -> anyhow::Result<()> {
              stay locked (no routing, no OGM emission) until a certificate is \
              installed via a runtime set-auth"
         );
+    }
+
+    // Hop-by-hop encryption. The seed is this boot's own randomness, never the
+    // identity seed: a repeated one repeats every key and nonce.
+    if let Some(encryption) = config.encryption {
+        if config.auth.is_none() && settings.identity.is_none() {
+            bail!(
+                "encryption is set but this node has no certificate: add an [auth] block \
+                 or remove encryption"
+            );
+        }
+        driver
+            .with_router_mut(|r| {
+                r.enable_encryption(Keypair::generate_seed(), encryption.mode.into());
+            })
+            .await;
+        tracing::info!(mode = ?encryption.mode, "hop-by-hop encryption enabled");
     }
 
     // Opt-in mesh authentication: load this node's identity, certificate, and
@@ -1426,7 +1451,10 @@ async fn main() -> anyhow::Result<()> {
 
     // Follows the router, so started once the driver can hand out a read
     // handle to it. Until its first look, no unicast passes.
+    let mut end_to_end = None;
     if let Some(shared) = sealing {
+        let (status_tx, status_rx) = tokio::sync::watch::channel(Default::default());
+        end_to_end = Some(status_rx);
         let router = driver.router_handle();
         let own = Mac(mac_addr);
         join_set.spawn(async move {
@@ -1453,7 +1481,7 @@ async fn main() -> anyhow::Result<()> {
                     encrypt::view(own, seed, mesh, originators)
                 }
             };
-            match encrypt::run(shared, read).await {}
+            match encrypt::run(shared, read, status_tx).await {}
         });
     }
 
@@ -1470,7 +1498,7 @@ async fn main() -> anyhow::Result<()> {
             vpn,
             authority,
         } = pending;
-        let router_handle = driver.router_handle();
+        let router_handle = driver.router_handle().with_end_to_end(end_to_end);
         join_set.spawn(async move {
             serve_tls_server_with_vpn(
                 listener,

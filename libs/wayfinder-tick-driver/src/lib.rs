@@ -47,7 +47,7 @@ use wayfinder::wayfinder_auth::MembershipCert;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
 use wayfinder_driver_core::OutgoingFrame;
-use wayfinder_driver_core::handle_mesh_frame;
+use wayfinder_driver_core::plain_copy_due;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_challenges;
 use wayfinder_driver_core::poll_due_deliveries;
@@ -56,6 +56,8 @@ use wayfinder_driver_core::poll_due_ogms;
 use wayfinder_driver_core::poll_due_pings;
 use wayfinder_driver_core::poll_due_refloods;
 use wayfinder_driver_core::poll_due_renewal;
+use wayfinder_driver_core::protect_for;
+use wayfinder_driver_core::receive_frame;
 use zerocopy::FromBytes;
 use zerocopy::IntoBytes;
 
@@ -175,6 +177,8 @@ pub struct Driver {
     router: Router,
     mac: Mac,
     tx_buffer: [u8; MAX_LINK_FRAME_LEN],
+    /// Where an encrypted frame is opened.
+    rx_scratch: [u8; MAX_LINK_FRAME_LEN],
     rx_queue: VecDeque<QueuedRx>,
     local_tx_queue: VecDeque<(Mac, Vec<u8>)>,
     /// One outgoing queue per interface index.
@@ -287,6 +291,7 @@ impl Driver {
             router,
             mac,
             tx_buffer: [0u8; MAX_LINK_FRAME_LEN],
+            rx_scratch: [0u8; MAX_LINK_FRAME_LEN],
             rx_queue: VecDeque::new(),
             local_tx_queue: VecDeque::new(),
             egress: (0..n).map(|_| VecDeque::new()).collect(),
@@ -441,12 +446,13 @@ impl Driver {
 
         while let Some(queued) = self.rx_queue.pop_front() {
             if let Ok(frame) = LinkFrame::ref_from_bytes(&queued.frame) {
-                handle_mesh_frame(
+                receive_frame(
                     now,
                     &mut self.router,
                     queued.idx,
                     frame,
                     queued.metrics,
+                    &mut self.rx_scratch,
                     &mut self.tx_buffer,
                     &self.fan_out,
                     &mut stage,
@@ -625,8 +631,28 @@ impl Driver {
         let send_len = plan.payload().len();
         staged.payload.truncate(send_len);
 
+        let mut sealed = [0u8; MAX_LINK_FRAME_LEN];
         for idx in targets.iter() {
-            self.send_on(idx, staged.dst, staged.protocol, &staged.payload, now);
+            if let Some((protocol, payload)) = protect_for(
+                &mut self.router,
+                idx,
+                staged.dst,
+                staged.protocol,
+                &staged.payload,
+                &self.fan_out,
+                &mut sealed,
+            ) {
+                self.send_on(idx, staged.dst, protocol, payload, now);
+            }
+            if plain_copy_due(
+                &mut self.router,
+                idx,
+                staged.dst,
+                staged.protocol,
+                &staged.payload,
+            ) {
+                self.send_on(idx, staged.dst, staged.protocol, &staged.payload, now);
+            }
         }
     }
 
