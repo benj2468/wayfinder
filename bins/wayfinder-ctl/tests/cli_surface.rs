@@ -206,31 +206,11 @@ fn auth_set_requires_a_seed() {
 }
 
 #[test]
-fn auth_status_and_lazy_certs_parse() {
+fn auth_status_parses() {
     assert!(matches!(
         parse(&["auth", "status"]),
         Command::Auth(AuthCommand::Status)
     ));
-    assert!(matches!(
-        parse(&["auth", "lazy-certs", "--enabled", "true"]),
-        Command::Auth(AuthCommand::LazyCerts { enabled: true })
-    ));
-}
-
-/// `--enabled` takes a value in both directions, and requires one.
-///
-/// The `false` case is the whole reason this argument changed: declared as a
-/// bare `bool`, clap derived it as a presence flag, so the switch could be
-/// thrown on and never off. A bare `--enabled` is now an error rather than
-/// silently meaning `true`.
-#[test]
-fn lazy_certs_can_be_switched_off_as_well_as_on() {
-    assert!(matches!(
-        parse(&["auth", "lazy-certs", "--enabled", "false"]),
-        Command::Auth(AuthCommand::LazyCerts { enabled: false })
-    ));
-    assert!(!accepts(&["auth", "lazy-certs", "--enabled"]));
-    assert!(!accepts(&["auth", "lazy-certs"]));
 }
 
 #[test]
@@ -427,6 +407,8 @@ fn retired_spellings_are_rejected() {
             "2",
         ][..],
         &["set-lazy-cert-distribution", "--enabled", "true"][..],
+        // Lazy certificates are gone (wf-xz06).
+        &["auth", "lazy-certs", "--enabled", "true"][..],
         &["set-auth", "/s", "/c", "/a"][..],
         &["list-certs"][..],
         &["revoke", "--mac", "02:00:00:00:00:09"][..],

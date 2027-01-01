@@ -1,0 +1,38 @@
+[package]
+name = "wayfinder-linksec-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.interfaces]
+path = "../../interfaces"
+
+[dependencies.wayfinder-auth]
+path = "../../wayfinder-auth"
+
+[dependencies.wayfinder-linksec]
+path = ".."
+
+# Use independent workspace for fuzzers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "data_frame"
+path = "fuzz_targets/data_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control_message"
+path = "fuzz_targets/control_message.rs"
+test = false
+doc = false
+bench = false

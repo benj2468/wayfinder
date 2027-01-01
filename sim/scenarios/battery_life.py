@@ -28,12 +28,17 @@ curve is an upper bound on what the feature would be worth, not a measured
 result. The sleeping-leaf figure is the same: a sensor that never routes,
 waking only to send, priced from its own transmissions.
 
-Run: `uv run --group sim python sim/scenarios/battery_life.py [--export DIR]`
+Every point is run on `--seeds` seeds, each its own sensor placement and OGM
+schedule, and the page draws the run with the median sensor life at each. Over
+seeds 0-19 the headlines did not move at the precision quoted: a typical sensor
+lasted 21.4 to 21.5 days and spent 95% of its energy listening. The sweep points
+move by up to half a day (10 sensors: 20.7 to 21.2 days over seeds 0-9).
+
+Run: `uv run --group sim python sim/scenarios/battery_life.py [--seeds N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
 import random
 import sys
@@ -46,7 +51,15 @@ from wayfinder_sim.medium import EnergyModel, RadioStats
 from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.scenario import Simulation
-from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
+from wayfinder_sim.showcase import (
+    Chart,
+    Headline,
+    Series,
+    Showcase,
+    spread,
+    write_showcase,
+)
+from wayfinder_sim.sweep import arguments, median_by, run_over
 from wayfinder_sim.topology import shared_lan
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -70,6 +83,7 @@ SENSOR_COUNTS = (2, 4, 6, 8, 10)
 DEFAULT_I_MAX_S = 300.0
 LISTEN_MW = (17.0, 5.0, 1.0, 0.3, 0.1)
 MEASURE_S = 3600.0
+SEEDS = 10
 
 
 @dataclass(frozen=True)
@@ -173,18 +187,45 @@ def leaf_power_mw(node: NodeEnergy) -> float:
 
 @dataclass(frozen=True)
 class Study:
+    """Each point's median run over the seeds, and every seed's default
+    network for the headlines' range."""
+
     base: list[NodeEnergy]
     by_schedule: dict[float, list[NodeEnergy]]
     by_count: dict[int, list[NodeEnergy]]
+    base_runs: list[list[NodeEnergy]]
 
 
-def run_study(quick: bool = False) -> Study:
+def _one_run(point: tuple[int, float, int]) -> list[list[NodeEnergy]]:
+    """`run_network` for one (sensors, i_max_s, seed), as `run_over` collects it."""
+    sensors, i_max_s, seed = point
+    return [run_network(sensors, i_max_s, seed=seed)]
+
+
+def run_study(
+    quick: bool = False, *, seeds: Sequence[int] = range(SEEDS), jobs: int = 1
+) -> Study:
     schedules = ADVERT_I_MAX_S[:2] if quick else ADVERT_I_MAX_S
     counts = SENSOR_COUNTS[:3] if quick else SENSOR_COUNTS
+    points = [(SENSORS, DEFAULT_I_MAX_S)]
+    points += [(SENSORS, float(i)) for i in schedules]
+    points += [(n, DEFAULT_I_MAX_S) for n in counts]
+    points = list(dict.fromkeys(points))
+    runs, _ = run_over(
+        _one_run, [(n, i, s) for n, i in points for s in seeds], jobs=jobs
+    )
+    per = len(seeds)
+    by_point = {p: runs[k * per : (k + 1) * per] for k, p in enumerate(points)}
+
+    def median(point: tuple[int, float]) -> list[NodeEnergy]:
+        return median_by(by_point[point], lambda r: median_sensor(r).life_days())
+
+    base = (SENSORS, DEFAULT_I_MAX_S)
     return Study(
-        base=run_network(),
-        by_schedule={i: run_network(SENSORS, i) for i in schedules},
-        by_count={n: run_network(n, DEFAULT_I_MAX_S) for n in counts},
+        base=median(base),
+        by_schedule={i: median((SENSORS, float(i))) for i in schedules},
+        by_count={n: median((n, DEFAULT_I_MAX_S)) for n in counts},
+        base_runs=by_point[base],
     )
 
 
@@ -232,6 +273,9 @@ def showcase(study: Study) -> Showcase:
     )
     schedules = sorted(study.by_schedule)
     counts = sorted(study.by_count)
+    runs = len(study.base_runs)
+    days = spread((median_sensor(r).life_days() for r in study.base_runs), ".1f")
+    shares = spread(listen_share(median_sensor(r)) for r in study.base_runs)
     return Showcase(
         slug="battery-life",
         title="Battery life of a mesh node",
@@ -242,12 +286,13 @@ def showcase(study: Study) -> Showcase:
             Headline(
                 f"{med.life_days():.0f} days",
                 f"for a typical sensor on {PRIMARY}",
-                f"{med.power_mw():.1f} mW average, routing for its neighbours",
+                f"{med.power_mw():.1f} mW average, routing for its neighbours; "
+                f"{days} days over {runs} runs",
             ),
             Headline(
                 f"{listen_share(med):.0%}",
                 "of the energy is spent listening",
-                "the receiver stays open to hear every routing advert",
+                f"the receiver stays open to hear every routing advert; {shares} over {runs} runs",
             ),
             Headline(
                 f"{leaf_years:.0f} years",
@@ -271,7 +316,9 @@ def showcase(study: Study) -> Showcase:
             f"receive or listening). Batteries: {PRIMARY} ≈ {BATTERIES_MWH[PRIMARY] / 1000:.0f} Wh. The "
             "listening-power and sleeping-leaf figures re-price measured activity and are upper bounds: "
             "wayfinder does not doze its receiver today, and a dozing receiver would miss frames this "
-            "model does not account for."
+            "model does not account for. "
+            f"Every point is run on {runs} seeds, each with its own sensor placement and OGM "
+            "schedule; the page shows the run with the median typical-sensor life at each."
         ),
         charts=[
             Chart(
@@ -372,20 +419,19 @@ def showcase(study: Study) -> Showcase:
             "tx_mw": RADIO.tx_mw,
             "rx_mw": RADIO.rx_mw,
             "battery_mwh": BATTERIES_MWH,
+            "seeds": runs,
         },
     )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
+    # No --mac-offset: a seed already draws its own OGM schedule and sensor sites.
+    parser = arguments(__doc__, seeds=SEEDS, mac_offset=False)
     parser.add_argument("--quick", action="store_true", help="fewer sweep points")
     args = parser.parse_args(argv)
     wf.init_tracing()
 
-    study = run_study(quick=args.quick)
+    study = run_study(quick=args.quick, seeds=range(args.seeds), jobs=args.jobs)
     print_summary(study)
     if args.export:
         print(f"wrote {write_showcase(showcase(study), args.export)}")
