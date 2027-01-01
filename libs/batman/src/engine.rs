@@ -1078,6 +1078,32 @@ impl<
         }
     }
 
+    /// The next route question to send, marked sent (design 73 §4).
+    pub fn take_route_question(&mut self) -> Option<crate::RouteQuestion> {
+        None
+    }
+
+    /// Whether a route question is waiting to be sent.
+    pub fn route_question_due(&self) -> bool {
+        false
+    }
+
+    /// Credit `neighbor`'s vouch for `destination`'s number `seqno`.
+    pub fn note_route_vouch(
+        &mut self,
+        _now: core::time::Duration,
+        _neighbor: Mac,
+        _destination: Mac,
+        _seqno: u32,
+    ) -> bool {
+        false
+    }
+
+    /// Whether this node vouches to `asker` for its route to `destination`.
+    pub fn vouches(&self, _now: core::time::Duration, _asker: Mac, _destination: Mac) -> bool {
+        false
+    }
+
     /// Whether `neighbor` should carry traffic only for want of a better one:
     /// it has missed its keep-alives, or is [refused](Self::note_refused).
     ///

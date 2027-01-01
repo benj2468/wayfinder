@@ -39,6 +39,8 @@ mod path_slot_tests;
 #[cfg(test)]
 mod route_status_tests;
 #[cfg(test)]
+mod route_vouch_tests;
+#[cfg(test)]
 mod silence_tests;
 #[cfg(test)]
 mod symmetry_tests;
@@ -146,6 +148,25 @@ pub const MAX_MISSED_KEEPALIVES: u32 = 3;
 /// next hop and the traffic aimed at it, so it should lapse well before the
 /// path it guards does. See `docs/design/implemented/09-mesh-auth-gaps.md` §4.
 pub const MAX_MISSED_PROOFS: u32 = 3;
+
+/// How many route questions (design 73 §4) wait at once, asked or not, and how
+/// many vouches are remembered. A question that finds the queue full is not
+/// asked, which leaves the mark believed, as before step 2.
+pub const MAX_ROUTE_QUESTIONS: usize = 4;
+
+/// A question to `neighbor`: did it pass on `destination`'s number `seqno` in
+/// good order? Asked only by a node whose next hop to `destination` is
+/// refused, about a copy from a proven neighbour that says the route was given
+/// up (design 73 §4). Also what a vouch answers, field for field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteQuestion {
+    /// The neighbour asked, and the only one whose vouch counts.
+    pub neighbor: Mac,
+    /// The originator the route leads to.
+    pub destination: Mac,
+    /// The number of `destination`'s advert the copy carried.
+    pub seqno: u32,
+}
 
 /// How many of its own emissions on an interface a node goes without an echo
 /// from a neighbour before it stops counting that neighbour as hearing it there
@@ -1239,6 +1260,13 @@ pub struct BatmanEngine<
     /// does not have, so requiring it there would break every route rather
     /// than securing anything.
     pub(crate) require_proof: bool,
+    /// Design 73 §4: the questions this node has to ask, or has asked and not
+    /// had answered, each with whether it has left. Only an asked question
+    /// lets a vouch in.
+    pub(crate) route_questions: heapless::Vec<(RouteQuestion, bool), MAX_ROUTE_QUESTIONS>,
+    /// The numbers neighbours have vouched for: a further copy of one from
+    /// that neighbour is read in good order, whatever status it says.
+    pub(crate) route_vouched: heapless::Deque<RouteQuestion, MAX_ROUTE_QUESTIONS>,
     /// Per-interface fixed-cadence keep-alive emission schedules, indexed by
     /// interface index. `None` (the default for every slot) means that
     /// interface never transmits keep-alives — opt-in per
@@ -1336,6 +1364,8 @@ impl<
             table_full: None,
             challenged: FnvIndexMap::new(),
             require_proof: false,
+            route_questions: heapless::Vec::new(),
+            route_vouched: heapless::Deque::new(),
             keepalive_timers: HVec::new(),
             topology_changed: false,
             symmetry: symmetry::LinkSymmetry::new(),

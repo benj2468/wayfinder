@@ -24,24 +24,24 @@ use crate::wire::ETH_P_BATMAN;
 use crate::wire::stamp_route_via;
 
 /// The destination every test routes toward.
-const DEST: u8 = 9;
+pub(crate) const DEST: u8 = 9;
 /// Status 1: the route's state is not said.
-const UNSAID: u8 = 1;
+pub(crate) const UNSAID: u8 = 1;
 /// Status 2: the route is in good order.
-const IN_ORDER: u8 = 2;
+pub(crate) const IN_ORDER: u8 = 2;
 
-fn mac(n: u8) -> Mac {
+pub(crate) fn mac(n: u8) -> Mac {
     Mac([0, 0, 0, 0, 0, n])
 }
 
 /// The mark node `n` writes on a route it gives up.
-fn mark(n: u8) -> u8 {
+pub(crate) fn mark(n: u8) -> u8 {
     0x80 | (n & 0x7f)
 }
 
 /// An advert of `DEST`'s number `seqno`, as a relay passes it on, with `status`
 /// in its `RouteVia` record.
-fn offer(seqno: u32, tq: u8, ttl: u8, status: u8) -> Vec<u8> {
+pub(crate) fn offer(seqno: u32, tq: u8, ttl: u8, status: u8) -> Vec<u8> {
     let mut tail = [0u8; 32];
     let len = stamp_route_via(&[], &mut tail, mac(200), status).unwrap();
     let ogm = BatmanOgmPacket {
@@ -60,7 +60,7 @@ fn offer(seqno: u32, tq: u8, ttl: u8, status: u8) -> Vec<u8> {
 
 /// An engine for node `n` that requires proof, with every neighbour the tests
 /// use proven but itself. It holds eight proofs, so the list is kept to eight.
-fn node(n: u8, now: Duration) -> BatmanEngine<8> {
+pub(crate) fn node(n: u8, now: Duration) -> BatmanEngine<8> {
     let mut e = BatmanEngine::new(mac(n));
     e.set_require_proof(true);
     let peers: &[u8] = match n {
@@ -76,7 +76,12 @@ fn node(n: u8, now: Duration) -> BatmanEngine<8> {
 
 /// Hand `e` the advert `body` from `via`; returns the re-flood it sends, once
 /// the router's hold is over, if any.
-fn hear(e: &mut BatmanEngine<8>, now: Duration, via: u8, body: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn hear(
+    e: &mut BatmanEngine<8>,
+    now: Duration,
+    via: u8,
+    body: &[u8],
+) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(mac(0xff).as_bytes());
     bytes.extend_from_slice(mac(via).as_bytes());
@@ -97,7 +102,7 @@ fn hear(e: &mut BatmanEngine<8>, now: Duration, via: u8, body: &[u8]) -> Option<
 }
 
 /// The status in an advert's `RouteVia` record, walking its tail.
-fn status_of(advert: &[u8]) -> u8 {
+pub(crate) fn status_of(advert: &[u8]) -> u8 {
     let mut at = core::mem::size_of::<BatmanOgmPacket>();
     while let Some(&[kind, version, hi, lo]) = advert.get(at..at + 4) {
         if kind == 0x84 {
@@ -113,15 +118,15 @@ fn tq_of(advert: &[u8]) -> u8 {
 }
 
 /// `e`, having used neighbour 2 for number 10, now refuses it.
-fn refusing_2(n: u8, now: Duration) -> BatmanEngine<8> {
+pub(crate) fn refusing_2(n: u8, now: Duration) -> BatmanEngine<8> {
     let mut e = node(n, now);
     hear(&mut e, now, 2, &offer(10, 200, EMIT_TTL - 1, IN_ORDER));
     e.note_refused(now, mac(2), true);
     e
 }
 
-const LATER: Duration = Duration::from_secs(101);
-const NOW: Duration = Duration::from_secs(100);
+pub(crate) const LATER: Duration = Duration::from_secs(101);
+pub(crate) const NOW: Duration = Duration::from_secs(100);
 
 // ── who writes it (§3.2) ──
 
