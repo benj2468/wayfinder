@@ -1454,9 +1454,16 @@ pub trait AuthorityDataProvider {
         node_mac: &[u8],
         ed_pubkey: &[u8],
         x_pubkey: &[u8],
+        key_binding_sig: &[u8],
         enrollment_token: &str,
     ) -> Result<CsrOutcome, String> {
-        let _ = (node_mac, ed_pubkey, x_pubkey, enrollment_token);
+        let _ = (
+            node_mac,
+            ed_pubkey,
+            x_pubkey,
+            key_binding_sig,
+            enrollment_token,
+        );
         Err(NOT_A_PROVIDER.into())
     }
 
@@ -2703,6 +2710,7 @@ pub fn handle_authority<P: AuthorityDataProvider>(
             &req.node_mac,
             &req.ed_pubkey,
             &req.x_pubkey,
+            &req.key_binding_sig,
             &req.enrollment_token,
         ) {
             Ok(outcome) => {

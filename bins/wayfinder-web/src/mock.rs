@@ -862,12 +862,19 @@ impl AuthorityDataProvider for Mock {
         node_mac: &[u8],
         ed_pubkey: &[u8],
         x_pubkey: &[u8],
+        key_binding_sig: &[u8],
         enrollment_token: &str,
     ) -> Result<wayfinder_protos::service::CsrOutcome, String> {
         self.ca
             .as_mut()
             .ok_or_else(|| "node is not a certificate-authority provider".to_string())?
-            .submit_csr(node_mac, ed_pubkey, x_pubkey, enrollment_token)
+            .submit_csr(
+                node_mac,
+                ed_pubkey,
+                x_pubkey,
+                key_binding_sig,
+                enrollment_token,
+            )
     }
     fn authenticate_user(
         &mut self,

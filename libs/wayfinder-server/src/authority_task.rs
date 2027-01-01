@@ -466,10 +466,16 @@ impl AuthorityDataProvider for AuthorityAdapter<'_> {
         node_mac: &[u8],
         ed_pubkey: &[u8],
         x_pubkey: &[u8],
+        key_binding_sig: &[u8],
         enrollment_token: &str,
     ) -> Result<CsrOutcome, String> {
-        self.ca
-            .submit_csr(node_mac, ed_pubkey, x_pubkey, enrollment_token)
+        self.ca.submit_csr(
+            node_mac,
+            ed_pubkey,
+            x_pubkey,
+            key_binding_sig,
+            enrollment_token,
+        )
     }
 
     fn authenticate_user(
@@ -1001,14 +1007,14 @@ mod tests {
     /// key↔address binding landed (design 09 §5). `seed` is what makes one
     /// request distinguishable from another.
     fn submit_csr(seed: u8) -> WayfinderRequest {
-        let ed = [seed; 32];
+        let kp = wayfinder_auth::Keypair::from_seed(&[seed; 32]);
         WayfinderRequest {
             request: Some(ReqKind::SubmitCsr(Box::new(SubmitCsrRequest {
-                node_mac: wayfinder_auth::derive_mac(&ed).0.to_vec(),
-                ed_pubkey: ed.to_vec(),
-                x_pubkey: [2u8; 32].to_vec(),
+                node_mac: kp.derived_mac().0.to_vec(),
+                ed_pubkey: kp.ed_pubkey().to_vec(),
+                x_pubkey: kp.x_pubkey().to_vec(),
                 enrollment_token: String::new(),
-                key_binding_sig: Vec::new(),
+                key_binding_sig: kp.key_binding_sig().to_vec(),
             }))),
         }
     }
@@ -1035,15 +1041,17 @@ mod tests {
     #[tokio::test]
     async fn an_authority_with_no_usable_clock_refuses_to_issue() {
         let mut ca = authority();
+        let kp = wayfinder_auth::Keypair::from_seed(&[1u8; 32]);
 
         // Clock never set: this is the shape of the bug.
         let mut adapter = AuthorityAdapter::new(&mut ca, facts(true));
         assert!(
             adapter
                 .submit_csr(
-                    &wayfinder_auth::derive_mac(&[1u8; 32]).0,
-                    &[1u8; 32],
-                    &[2u8; 32],
+                    &kp.derived_mac().0,
+                    &kp.ed_pubkey(),
+                    &kp.x_pubkey(),
+                    &kp.key_binding_sig(),
                     ""
                 )
                 .is_err(),
@@ -1057,9 +1065,10 @@ mod tests {
         let mut adapter = AuthorityAdapter::new(&mut ca, facts(true));
         let outcome = adapter
             .submit_csr(
-                &wayfinder_auth::derive_mac(&[1u8; 32]).0,
-                &[1u8; 32],
-                &[2u8; 32],
+                &kp.derived_mac().0,
+                &kp.ed_pubkey(),
+                &kp.x_pubkey(),
+                &kp.key_binding_sig(),
                 "",
             )
             .expect("a clocked authority issues");
@@ -1608,12 +1617,15 @@ mod tests {
     #[tokio::test]
     async fn a_mesh_renewal_is_served_off_the_router_loop() {
         let mut ca = clocked_authority();
-        let ed = [7u8; 32];
-        let x = [8u8; 32];
+        let kp = wayfinder_auth::Keypair::from_seed(&[7u8; 32]);
+        let (ed, x) = (kp.ed_pubkey(), kp.x_pubkey());
         let node = wayfinder_auth::derive_mac(&ed).0;
         // Certified first: `renew_holder` re-issues a holder and refuses
         // everyone else, so a live record is the precondition.
-        let CsrOutcome::Issued(_) = ca.submit_csr(&node, &ed, &x, "").unwrap() else {
+        let CsrOutcome::Issued(_) = ca
+            .submit_csr(&node, &ed, &x, &kp.key_binding_sig(), "")
+            .unwrap()
+        else {
             panic!("the authority auto-approves");
         };
         let authority = TestAuthority::start(ca);

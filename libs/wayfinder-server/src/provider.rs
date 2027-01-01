@@ -57,11 +57,17 @@ pub trait MeshAuthority {
     /// A bad token, or an operator denial, resolves to [`CsrOutcome::Rejected`].
     /// The `Err` variant is reserved for the request being unserviceable (clock
     /// unset, malformed input) rather than a policy rejection.
+    ///
+    /// `key_binding_sig` is the holder's signature by `ed_pubkey` over the
+    /// pair (`wayfinder_auth::verify_key_binding`, design 75). A request whose
+    /// signature is missing or does not verify is [`CsrOutcome::Rejected`],
+    /// and one that is not 64 bytes long is an `Err`.
     fn submit_csr(
         &mut self,
         node_mac: &[u8],
         ed_pubkey: &[u8],
         x_pubkey: &[u8],
+        key_binding_sig: &[u8],
         token: &str,
     ) -> Result<CsrOutcome, String>;
 

@@ -919,12 +919,13 @@ mod tests {
 
         // A well-formed request, so the admin/viewer clash is what gets blamed
         // rather than the key↔address binding.
+        let node = Keypair::from_seed(&[2u8; 32]);
         let request = SubmitCsrRequest {
-            node_mac: wayfinder_auth::derive_mac(&[0u8; 32]).0.to_vec(),
-            ed_pubkey: vec![0u8; 32],
-            x_pubkey: vec![0u8; 32],
+            node_mac: node.derived_mac().0.to_vec(),
+            ed_pubkey: node.ed_pubkey().to_vec(),
+            x_pubkey: node.x_pubkey().to_vec(),
             enrollment_token: String::new(),
-            key_binding_sig: Vec::new(),
+            key_binding_sig: node.key_binding_sig().to_vec(),
         };
         let req_path = dir.path().join("req.json");
         std::fs::write(&req_path, serde_json::to_vec(&request).unwrap()).unwrap();
@@ -1046,6 +1047,53 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("derives"), "got: {err}");
         assert!(!out_cert.exists(), "nothing may be written for a refusal");
+    }
+
+    /// `approve` refuses a request file that its named Ed25519 key did not
+    /// sign (design 75 §4.4): unsigned, as an older `csr request` wrote it,
+    /// or carrying an attacker's X25519 key under the victim's binding. It is
+    /// the offline door into the same act as `SubmitCsr`, so it checks too.
+    #[test]
+    fn approve_refuses_a_request_not_signed_by_the_key_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca_seed_path = dir.path().join("ca.seed");
+        write_secret(&ca_seed_path, &[1u8; 32]).unwrap();
+        let victim = Keypair::from_seed(&[2u8; 32]);
+        let attacker = Keypair::from_seed(&[9u8; 32]);
+
+        let requests = [
+            (victim.x_pubkey(), Vec::new()),
+            (attacker.x_pubkey(), victim.key_binding_sig().to_vec()),
+            (attacker.x_pubkey(), attacker.key_binding_sig().to_vec()),
+        ];
+        for (x, sig) in requests {
+            let request = SubmitCsrRequest {
+                node_mac: victim.derived_mac().0.to_vec(),
+                ed_pubkey: victim.ed_pubkey().to_vec(),
+                x_pubkey: x.to_vec(),
+                enrollment_token: String::new(),
+                key_binding_sig: sig,
+            };
+            let req_path = dir.path().join("req.json");
+            std::fs::write(&req_path, serde_json::to_vec(&request).unwrap()).unwrap();
+            let out_cert = dir.path().join("out.cert");
+            let err = approve(
+                &ca_seed_path,
+                42,
+                &req_path,
+                0,
+                1000,
+                &out_cert,
+                false,
+                false,
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("not signed by the key it names"),
+                "got: {err}"
+            );
+            assert!(!out_cert.exists(), "nothing may be written for a refusal");
+        }
     }
 
     /// A CSR file with a malformed (wrong-length) field is rejected with a

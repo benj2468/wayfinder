@@ -278,10 +278,16 @@ impl AuthorityDataProvider for ProviderMock {
         node_mac: &[u8],
         ed_pubkey: &[u8],
         x_pubkey: &[u8],
+        key_binding_sig: &[u8],
         enrollment_token: &str,
     ) -> Result<CsrOutcome, String> {
-        self.ca
-            .submit_csr(node_mac, ed_pubkey, x_pubkey, enrollment_token)
+        self.ca.submit_csr(
+            node_mac,
+            ed_pubkey,
+            x_pubkey,
+            key_binding_sig,
+            enrollment_token,
+        )
     }
     fn revoke_node(&mut self, node_mac: &[u8]) -> Result<(), String> {
         self.ca.revoke(node_mac).map(|_| ())
