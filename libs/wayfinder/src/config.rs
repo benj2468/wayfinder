@@ -479,6 +479,36 @@ impl TapConfig {
     }
 }
 
+/// Hop-by-hop encryption settings: [`Config::encryption`].
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EncryptionConfig {
+    /// Whether plain user data is still accepted.
+    #[serde(default)]
+    pub mode: EncryptionMode,
+}
+
+/// Which plain user data an encrypting node accepts.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EncryptionMode {
+    /// None.
+    #[default]
+    Strict,
+    /// Plain data from a neighbour that has never sent a sealed frame, while
+    /// upgrading a mesh.
+    Check,
+}
+
+impl From<EncryptionMode> for crate::linksec::Mode {
+    fn from(mode: EncryptionMode) -> Self {
+        match mode {
+            EncryptionMode::Strict => Self::Strict,
+            EncryptionMode::Check => Self::Check,
+        }
+    }
+}
+
 /// Bytes of encapsulation added to a host L3 payload before it leaves this node
 /// over a mesh link, used only to derive [`TapConfig::DEFAULT_MTU`].
 ///
@@ -655,6 +685,11 @@ pub struct Config {
     /// this to `true` mesh-wide.
     #[serde(default)]
     pub lazy_cert_distribution: bool,
+    /// Encrypt user data hop by hop (design 70 §7). Absent ⇒ off. A node with
+    /// no certificate refuses to start with it set. Every node of the mesh
+    /// needs it: one without it cannot read what an encrypting node sends.
+    #[serde(default)]
+    pub encryption: Option<EncryptionConfig>,
     /// Where this node records the security settings changed at runtime
     /// through the management API, so they are still in force after a restart:
     /// the fail-closed gate, lazy cert distribution, and an identity installed
@@ -741,6 +776,7 @@ impl Default for Config {
             provider: None,
             require_auth: false,
             lazy_cert_distribution: false,
+            encryption: None,
             runtime_state_path: None,
             require_time_sync: default_require_time_sync(),
             max_clock_error_us: None,
@@ -1027,6 +1063,19 @@ local_egress:
 
     /// An address may be given without an explicit netmask; the binary falls
     /// back to [`TapConfig::DEFAULT_NETMASK`] in that case.
+    #[test]
+    fn encryption_is_off_unless_set_and_strict_unless_told() {
+        let parse = |yaml| serde_yaml::from_str::<Config>(yaml).unwrap().encryption;
+        assert_eq!(parse("{}"), None);
+        let mode = |yaml| parse(yaml).map(|e| e.mode);
+        assert_eq!(mode("encryption: {}"), Some(EncryptionMode::Strict));
+        assert_eq!(
+            mode("encryption: {mode: check}"),
+            Some(EncryptionMode::Check)
+        );
+        assert!(serde_yaml::from_str::<Config>("encryption: {mdoe: check}").is_err());
+    }
+
     #[test]
     fn tap_config_address_without_netmask_parses() {
         let yaml = "\
