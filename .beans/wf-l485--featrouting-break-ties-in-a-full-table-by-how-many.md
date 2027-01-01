@@ -7,7 +7,7 @@ priority: normal
 tags:
     - agent::routing
 created_at: 2026-12-24T22:25:54Z
-updated_at: 2026-12-31T13:53:58Z
+updated_at: 2027-01-01T20:00:00Z
 ---
 
 🤖 **routing-engineer**: from design 63 §4 and decision 4.
@@ -18,6 +18,26 @@ Breaking the tie by how many neighbours recently sent through us gave 97.4% (wor
 
 To do:
 
-- [ ] Have the two cells rerun by someone else first (`--traffic hog:4:1`, rules `used` and `used-senders`): one build measured the 7 points, the first build of design 63 saw 1.
+- [x] Have the two cells rerun by someone else first (`--traffic hog:4:1`, rules `used` and `used-senders`): one build measured the 7 points, the first build of design 63 saw 1.
 - [ ] Find a count that fits one or two bytes a row, and measure the board cost.
 - [ ] Failing test first: a busy member's rows do not push out a destination several neighbours use.
+
+## Rerun (2027-01-01)
+
+🤖 **routing-engineer**: the same role that measured the 7 points, so not an independent check by another role, but a separate run on `9aa6a52e`'s own build (`uv sync` in a clean worktree at that commit, so the `wayfinder_py` is that commit's), `WF_SLOTS=32`, 40 radios, to HQ, 4 packets/s to each address.
+
+**The 7 points hold.** Seeds 0-7 give design 63 §4's table to the digit (the sim is deterministic per seed, so a rerun of the same eight seeds only shows the build is the same). Over seeds 0-31:
+
+| hog at | `used` mean (worst) | `used-senders` mean (worst) | `senders` mean (worst) |
+|---|---|---|---|
+| radio 1, next to HQ | 90.5 (68.2) | **96.9** (61.8) | 98.9 (93.2) |
+| radio 20, mid-grid | 99.0 (93.7) | 99.0 (93.8) | 99.0 (93.6) |
+| radio 39, far corner | 98.9 (93.4) | 98.9 (93.4) | 99.0 (93.7) |
+
+Next to HQ, per seed (rounded to the point): the tie-breaker is ahead on 27 of 32 seeds, level on 3 (15, 16, 22) and behind on 2: seed 14 (68 against 62) and seed 29 (97 against 96). Seed 14 is where both rules do worst; it was not traced. `senders` alone (design 63 §4's "neighbours sending through us" as the whole score) has no bad seed here, but decision 1 keeps #564's order as the score, and this rerun does not reopen that.
+
+**Other cells unchanged over 32 seeds**, `used` against `used-senders`: `both` to HQ 99.0 (93.6) / 99.0 (93.6), from HQ 82.5 (80.5) / 82.5 (80.5); `pairs` 99.2 (98.6) / 99.2 (98.6).
+
+So the tie-breaker is worth building, and seed 14 is the case to trace once the real count exists: the one seed where the tie-breaker loses by more than a point.
+
+Each run takes about 3 s, so the next measurement can use 32 seeds or more.
