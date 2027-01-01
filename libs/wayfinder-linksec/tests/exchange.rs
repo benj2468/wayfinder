@@ -149,11 +149,12 @@ fn a_revoked_or_wrong_mesh_certificate_is_refused_before_any_x25519() {
     let before = a.members.agreements.get();
     assert_eq!(a.hear(&req[0], 0).0, Err(Refusal::Untrusted));
     assert_eq!(a.members.agreements.get(), before);
-    // B is revoked.
+    // B is revoked. A period later, so the check is not refused by the budget
+    // the stranger spent.
     a.members.cache.clear();
     a.members.revoked.insert(b.members.cert.fingerprint());
-    let (_, req) = b.hear(&f, 0);
-    let (got, out) = a.hear(&req[0], 0);
+    let (_, req) = b.hear(&f, 300_000);
+    let (got, out) = a.hear(&req[0], 300_000);
     assert_eq!(got, Err(Refusal::Untrusted));
     assert!(out.is_empty());
     assert_eq!(a.members.agreements.get(), before);

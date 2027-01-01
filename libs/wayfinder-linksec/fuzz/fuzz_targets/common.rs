@@ -25,7 +25,7 @@ impl Membership for Anyone {
     fn own_cert(&self) -> &MembershipCert {
         &self.0
     }
-    fn neighbor(&self, _mac: Mac) -> Option<Neighbor> {
+    fn neighbor(&self, _iface: u8, _mac: Mac) -> Option<Neighbor> {
         Some(Neighbor {
             fingerprint: [0; 8],
             key: [0; 32],

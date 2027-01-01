@@ -61,8 +61,11 @@ pub struct Neighbor {
 pub trait Membership {
     /// This node's own certificate.
     fn own_cert(&self) -> &MembershipCert;
-    /// A **one-hop** neighbour whose certificate is verified and not revoked.
-    fn neighbor(&self, mac: Mac) -> Option<Neighbor>;
+    /// A **one-hop** neighbour whose certificate is verified and not revoked,
+    /// and whose adverts are heard directly on interface `iface`. A neighbour
+    /// on another interface is a stranger here: each interface's budget grows
+    /// only with its own neighbours (design 70 §3.3).
+    fn neighbor(&self, iface: u8, mac: Mac) -> Option<Neighbor>;
     /// Whether `cert` verifies against the trust anchor and the revocation
     /// list.
     fn verify(&self, cert: &MembershipCert) -> bool;
@@ -175,6 +178,8 @@ struct Pending {
     wanted: u32,
     /// A `NeedCert` has already been answered.
     retried: bool,
+    /// An answer's certificate has had its signature checked.
+    checked: bool,
 }
 
 /// Exchange state for one neighbour heard on one interface. Created only for a
@@ -592,6 +597,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             port,
             wanted,
             retried: false,
+            checked: false,
         });
         Some(nonce)
     }
@@ -669,7 +675,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
                 .sas
                 .iter()
                 .any(|s| s.iface == iface && s.mac == src && s.port == port && s.stale == key_id);
-            if !superseded && members.neighbor(src).is_some() {
+            if !superseded && members.neighbor(iface, src).is_some() {
                 let peer = self.peer(iface, src, now_ms).ok_or(Refusal::TableFull)?;
                 if !self.sas.iter().any(|s| s.iface == iface && s.mac == src) {
                     self.peers[peer].wanted_ms = Some(now_ms);
@@ -708,13 +714,14 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
     fn identify(
         &self,
         members: &mut impl Membership,
+        iface: u8,
         src: Mac,
         sender: &wire::Sender,
     ) -> Result<Option<Identity>, Refusal> {
         let cert = match sender {
             wire::Sender::Fingerprint(f) => {
                 return Ok(members
-                    .neighbor(src)
+                    .neighbor(iface, src)
                     .filter(|n| n.fingerprint == *f)
                     .map(|n| (*f, n.key)));
             }
@@ -725,7 +732,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
         }
         let fingerprint = cert.fingerprint();
         if let Some(n) = members
-            .neighbor(src)
+            .neighbor(iface, src)
             .filter(|n| n.fingerprint == fingerprint)
         {
             return Ok(Some((fingerprint, n.key)));
@@ -734,7 +741,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             return Err(Refusal::Untrusted);
         }
         let key = members.agree(&cert.x_pubkey).ok_or(Refusal::Untrusted)?;
-        if members.neighbor(src).is_some() {
+        if members.neighbor(iface, src).is_some() {
             members.admit(cert, key);
         }
         Ok(Some((fingerprint, key)))
@@ -817,11 +824,30 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
                 return Err(Refusal::RateLimited);
             }
         }
-        let stranger = matches!(m.sender, wire::Sender::Cert(_)) && members.neighbor(src).is_none();
+        let known = members.neighbor(iface, src);
+        let stranger = matches!(m.sender, wire::Sender::Cert(_)) && known.is_none();
         if stranger && self.interface(iface).is_some_and(|i| i.strangers == 0) {
             return Err(Refusal::RateLimited);
         }
-        let Some((fingerprint, pairwise)) = self.identify(members, src, &m.sender)? else {
+        // A certificate we do not hold costs a signature check: pay for it
+        // from the budget its answer spends, before making it.
+        let checking = matches!(&m.sender, wire::Sender::Cert(c)
+            if c.node_mac == src.0
+                && known.is_none_or(|n| n.fingerprint != c.fingerprint()));
+        if checking {
+            if !stranger {
+                self.peer(iface, src, now_ms).ok_or(Refusal::TableFull)?;
+            }
+            let i = self.interfaces[usize::from(iface)]
+                .as_mut()
+                .ok_or(Refusal::BadTag)?;
+            if stranger {
+                i.strangers = 0;
+            } else {
+                i.answers = i.answers.checked_sub(1).ok_or(Refusal::RateLimited)?;
+            }
+        }
+        let Some((fingerprint, pairwise)) = self.identify(members, iface, src, &m.sender)? else {
             let i = self.interfaces[usize::from(iface)]
                 .as_mut()
                 .ok_or(Refusal::BadTag)?;
@@ -854,7 +880,9 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
         let i = self.interfaces[usize::from(iface)]
             .as_mut()
             .ok_or(Refusal::BadTag)?;
-        i.answers = i.answers.checked_sub(1).ok_or(Refusal::RateLimited)?;
+        if !checking {
+            i.answers = i.answers.checked_sub(1).ok_or(Refusal::RateLimited)?;
+        }
         let max_frame = i.config.max_frame;
         self.peers[peer].answered = Some(m.req_nonce);
         let with_cert = matches!(m.sender, wire::Sender::Cert(_));
@@ -918,7 +946,22 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             .and_then(|(n, p)| Some((n, p.pending?)))
             .filter(|(_, r)| r.nonce == m.req_nonce)
             .ok_or(Refusal::Unsolicited)?;
-        let Some((fingerprint, pairwise)) = self.identify(members, src, &m.sender)? else {
+        // Its nonce is in the clear until the answer lands: one signature
+        // check per request, for a certificate we do not hold.
+        if let wire::Sender::Cert(c) = &m.sender
+            && c.node_mac == src.0
+            && members
+                .neighbor(iface, src)
+                .is_none_or(|n| n.fingerprint != c.fingerprint())
+        {
+            if pending.checked {
+                return Err(Refusal::RateLimited);
+            }
+            if let Some(p) = self.peers[peer].pending.as_mut() {
+                p.checked = true;
+            }
+        }
+        let Some((fingerprint, pairwise)) = self.identify(members, iface, src, &m.sender)? else {
             // It renewed: send our certificate next time and get its.
             self.peers[peer].exchanged = false;
             return Err(Refusal::Untrusted);
@@ -1025,7 +1068,9 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             .filter(|(_, r)| r.nonce == req_nonce && !r.retried)
             .ok_or(Refusal::Unsolicited)?;
         // Free, but once per request, so it costs at most double the budget.
-        self.entropy.fill(&mut pending.nonce);
+        // The nonce stays: a `NeedCert` is unauthenticated, and a new one
+        // would void the answer already on its way. `K_wrap` stays single-use
+        // because the answer draws a fresh `resp_nonce`.
         (pending.retried, pending.sent_ms) = (true, now_ms);
         self.peers[peer].pending = Some(pending);
         self.peers[peer].exchanged = false;
