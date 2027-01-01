@@ -325,7 +325,7 @@ in
       };
 
       # Security settings an operator changes at runtime through the
-      # management API (the fail-closed gate, lazy cert distribution, an
+      # management API (the fail-closed gate, an
       # identity installed by SetAuth), so they survive a restart.
       runtime_state_path = "/var/lib/wayfinder/settings.json";
     };

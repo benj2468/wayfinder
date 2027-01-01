@@ -4,6 +4,13 @@
 the design; it is self-contained and carried all the context and decisions the
 implementing session needed.
 
+**The switchover (Phase 5) is removed** (wf-xz06, 2027-01-01): there is no
+`lazy_cert_distribution` setting, and every node sends its full certificate.
+The fingerprint and the `CertReq`/`CertReply` fetch remain, because a node
+still accepts fingerprint OGMs from an older release, and a node itself sends
+the fingerprint in the certificate's place over BLE while a revocation takes
+its room (`OgmAuth::augment_ogm`).
+
 **Scope:** OGM authentication only (`libs/wayfinder/src/auth.rs`,
 `libs/wayfinder-auth`), plus two new routed control packets in the `batman`
 engine (`libs/batman/src/wire.rs` + `engine.rs`) and a small originate/deliver

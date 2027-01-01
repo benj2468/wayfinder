@@ -149,10 +149,12 @@ bitflags::bitflags! {
         /// The value of `require_auth`, meaningful only alongside
         /// [`REQUIRE_AUTH_SET`](Self::REQUIRE_AUTH_SET).
         const REQUIRE_AUTH = 1 << 4;
-        /// `lazy_cert_distribution` has been set at runtime.
+        /// Retired: recorded that `lazy_cert_distribution` was set at
+        /// runtime, before lazy certificates were removed (wf-xz06). Never
+        /// written; ignored in a record an older build wrote. Kept named so
+        /// the bit is not reused for something an old record would then claim.
         const LAZY_SET = 1 << 5;
-        /// The value of `lazy_cert_distribution`, meaningful only alongside
-        /// [`LAZY_SET`](Self::LAZY_SET).
+        /// Retired with [`LAZY_SET`](Self::LAZY_SET).
         const LAZY = 1 << 6;
         /// The pinned key of the authority this node renews against follows.
         const PROVIDER = 1 << 7;
@@ -249,9 +251,6 @@ pub struct NodeRecord {
     /// `None` means the operator has never set it, leaving the build's default
     /// authoritative.
     pub require_auth: Option<bool>,
-    /// Whether the node's OGMs carry a cert fingerprint rather than the full
-    /// certificate. `None` as for [`require_auth`](Self::require_auth).
-    pub lazy_cert_distribution: Option<bool>,
 }
 
 impl NodeRecord {
@@ -266,7 +265,6 @@ impl NodeRecord {
             self_revocation: None,
             renewal_provider_key: None,
             require_auth: None,
-            lazy_cert_distribution: None,
         }
     }
 
@@ -305,7 +303,6 @@ impl core::fmt::Debug for NodeRecord {
             .field("self_revocation", &self.self_revocation.is_some())
             .field("renewal_provider", &self.renewal_provider_key.is_some())
             .field("require_auth", &self.require_auth)
-            .field("lazy_cert_distribution", &self.lazy_cert_distribution)
             .finish()
     }
 }
@@ -370,10 +367,6 @@ impl Codec<NodeRecord> for RecordCodec {
         if let Some(require_auth) = value.require_auth {
             flags.insert(RecordFlags::REQUIRE_AUTH_SET);
             flags.set(RecordFlags::REQUIRE_AUTH, require_auth);
-        }
-        if let Some(lazy) = value.lazy_cert_distribution {
-            flags.insert(RecordFlags::LAZY_SET);
-            flags.set(RecordFlags::LAZY, lazy);
         }
 
         bytes[0] = RECORD_VERSION;
@@ -492,9 +485,6 @@ impl Codec<NodeRecord> for RecordCodec {
             require_auth: flags
                 .contains(RecordFlags::REQUIRE_AUTH_SET)
                 .then_some(flags.contains(RecordFlags::REQUIRE_AUTH)),
-            lazy_cert_distribution: flags
-                .contains(RecordFlags::LAZY_SET)
-                .then_some(flags.contains(RecordFlags::LAZY)),
         })
     }
 }
@@ -770,10 +760,9 @@ mod tests {
         // checked against the encoder rather than only against themselves.
         //
         // Deliberately a *lopsided* record — anchor but no cert, no provider,
-        // `require_auth` set to false, `lazy` set to true — because a
-        // fully-populated one writes `0b1111_1111` and would match under every
-        // permutation of the bits, which is the one thing this test exists to
-        // catch.
+        // `require_auth` set to false — because a fully-populated one would
+        // match under most permutations of the bits, which is the one thing
+        // this test exists to catch.
         let record = NodeRecord {
             seed: seed(0x33),
             checkpoint_unix: 0,
@@ -782,12 +771,28 @@ mod tests {
             self_revocation: None,
             renewal_provider_key: None,
             require_auth: Some(false),
-            lazy_cert_distribution: Some(true),
         };
         let encoded = RecordCodec.encode(&record).unwrap();
-        // Set: ANCHOR (1), REQUIRE_AUTH_SET (3), LAZY_SET (5), LAZY (6).
-        // Clear: CERT (0), REVOKE (2), REQUIRE_AUTH (4).
-        assert_eq!(encoded.as_ref()[1], 0b0110_1010);
+        // Set: ANCHOR (1), REQUIRE_AUTH_SET (3).
+        // Clear: CERT (0), REVOKE (2), REQUIRE_AUTH (4), and the retired
+        // LAZY_SET (5) and LAZY (6), which nothing writes any more.
+        assert_eq!(encoded.as_ref()[1], 0b0000_1010);
+    }
+
+    /// A record an older build wrote with lazy certificates switched on
+    /// (wf-xz06 retired bits 5 and 6) still loads, with everything else it
+    /// holds: a board that upgrades keeps its identity and its settings.
+    #[test]
+    fn a_record_with_the_retired_lazy_bits_still_decodes() {
+        let record = NodeRecord {
+            require_auth: Some(true),
+            ..NodeRecord::fresh(seed(0x66))
+        };
+        let mut encoded = RecordCodec.encode(&record).unwrap().as_ref().to_vec();
+        encoded[1] |= RecordFlags::LAZY_SET.bits() | RecordFlags::LAZY.bits();
+
+        let decoded = RecordCodec.decode(&encoded).unwrap();
+        assert_eq!(decoded, record);
     }
 
     /// **There is no MAC in the record.** It is `derived_mac()` of the seed's
@@ -824,7 +829,6 @@ mod tests {
         assert_eq!(decoded.trust_anchor, None);
         assert_eq!(decoded.self_revocation, None);
         assert_eq!(decoded.require_auth, None);
-        assert_eq!(decoded.lazy_cert_distribution, None);
     }
 
     /// Every field present at once round-trips, and the encoding is exactly as
@@ -839,7 +843,6 @@ mod tests {
             self_revocation: Some(revoke_bytes(0xC3)),
             renewal_provider_key: Some([0xD4; 32]),
             require_auth: Some(true),
-            lazy_cert_distribution: Some(false),
         };
 
         let encoded = RecordCodec.encode(&record).unwrap();
@@ -871,7 +874,6 @@ mod tests {
                 self_revocation: (bits & 4 != 0).then(|| revoke_bytes(3)),
                 renewal_provider_key: (bits & 8 != 0).then_some([4u8; 32]),
                 require_auth: None,
-                lazy_cert_distribution: None,
             };
 
             let encoded = RecordCodec.encode(&record).unwrap();
@@ -882,30 +884,20 @@ mod tests {
         }
     }
 
-    /// The two boolean settings are tri-state — unset, false, true — and unset
-    /// is not the same as false: it means the operator has never changed it,
+    /// The boolean setting is tri-state — unset, false, true — and unset is
+    /// not the same as false: it means the operator has never changed it,
     /// which is what keeps a startup default authoritative.
     #[test]
-    fn the_tristate_flags_round_trip_all_nine_ways() {
+    fn the_tristate_flag_round_trips_all_three_ways() {
         for require_auth in [None, Some(false), Some(true)] {
-            for lazy in [None, Some(false), Some(true)] {
-                let record = NodeRecord {
-                    require_auth,
-                    lazy_cert_distribution: lazy,
-                    ..NodeRecord::fresh(seed(0x55))
-                };
+            let record = NodeRecord {
+                require_auth,
+                ..NodeRecord::fresh(seed(0x55))
+            };
 
-                let encoded = RecordCodec.encode(&record).unwrap();
-                let decoded = RecordCodec.decode(encoded.as_ref()).unwrap();
-                assert_eq!(
-                    decoded.require_auth, require_auth,
-                    "{require_auth:?}/{lazy:?}"
-                );
-                assert_eq!(
-                    decoded.lazy_cert_distribution, lazy,
-                    "{require_auth:?}/{lazy:?}"
-                );
-            }
+            let encoded = RecordCodec.encode(&record).unwrap();
+            let decoded = RecordCodec.decode(encoded.as_ref()).unwrap();
+            assert_eq!(decoded.require_auth, require_auth, "{require_auth:?}");
         }
     }
 
