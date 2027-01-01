@@ -1,0 +1,17 @@
+[package]
+name = "wayfinder-linksec"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+blake2 = { workspace = true }
+heapless = { workspace = true }
+interfaces = { workspace = true }
+wayfinder-auth = { workspace = true, features = ["aead"] }
+
+[dev-dependencies]
+# `std` for the `Authority` that issues the tests' certificates.
+wayfinder-auth = { workspace = true, features = ["std"] }

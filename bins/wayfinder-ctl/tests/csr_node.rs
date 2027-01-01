@@ -246,7 +246,6 @@ impl RouterReads for NodeMock {
             revocation_count: 0,
             nodes: vec![],
             require_auth: true,
-            lazy_cert_distribution: false,
             enrollment: self.is_provider.then_some(EnrollmentPolicyStatusData {
                 auto_approve: false,
                 cert_ttl_secs: 3600,

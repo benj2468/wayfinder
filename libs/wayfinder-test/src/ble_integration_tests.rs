@@ -50,7 +50,7 @@ fn mac(n: u8) -> Mac {
     Keypair::from_seed(&[n; 32]).derived_mac()
 }
 
-async fn signed_node(n: u8, link: BleLink<Air>, lazy: bool) -> LinkTestRouter {
+async fn signed_node(n: u8, link: BleLink<Air>) -> LinkTestRouter {
     let node = LinkTestRouter::from_links(
         mac(n),
         vec![DynLinkT::new_box(link)],
@@ -65,19 +65,18 @@ async fn signed_node(n: u8, link: BleLink<Air>, lazy: bool) -> LinkTestRouter {
         let mut auth = OgmAuth::new(keys, cert, authority().trust_anchor());
         auth.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([n; 32]));
         router.set_auth(auth);
-        router.set_lazy_cert_distribution(lazy);
     })
     .await;
     node
 }
 
 /// Two signed nodes in range of each other over BLE.
-async fn pair(lazy: bool) -> (LinkTestRouter, LinkTestRouter) {
+async fn pair() -> (LinkTestRouter, LinkTestRouter) {
     let (to_a, to_b) = (Arc::new(OnceLock::new()), Arc::new(OnceLock::new()));
     let (a, a_scan) = BleLink::new(Air { peer: to_b.clone() }, BleSendMode::Legacy);
     let (b, b_scan) = BleLink::new(Air { peer: to_a.clone() }, BleSendMode::Legacy);
     assert!(to_a.set(a_scan).is_ok() && to_b.set(b_scan).is_ok());
-    (signed_node(2, a, lazy).await, signed_node(3, b, lazy).await)
+    (signed_node(2, a).await, signed_node(3, b).await)
 }
 
 /// Run both nodes' real event loops for about `n` adverts each.
@@ -109,11 +108,12 @@ async fn refused(node: &LinkTestRouter, start: Instant) -> u32 {
 }
 
 /// Two pending revocations do not fit one BLE advert beside a certificate
-/// fingerprint, so they have to cross one at a time.
+/// fingerprint, which takes the certificate's place on every second advert
+/// while a revocation is owed, so they have to cross one at a time.
 #[tokio::test]
-async fn both_revocations_cross_a_ble_hop_with_lazy_certificates() {
+async fn both_revocations_cross_a_ble_hop() {
     let start = Instant::now();
-    let (mut a, mut b) = pair(true).await;
+    let (mut a, mut b) = pair().await;
     adverts(&mut a, &mut b, start, 6).await;
     revoke(&a, 20).await;
     revoke(&a, 21).await;
@@ -141,7 +141,7 @@ async fn both_revocations_cross_a_ble_hop_with_lazy_certificates() {
 #[tokio::test]
 async fn a_pending_revocation_stops_no_full_certificate_advert_on_ble() {
     let start = Instant::now();
-    let (mut a, mut b) = pair(false).await;
+    let (mut a, mut b) = pair().await;
     adverts(&mut a, &mut b, start, 6).await;
     revoke(&a, 20).await;
     adverts(&mut a, &mut b, start, 15).await;
@@ -153,9 +153,9 @@ async fn a_pending_revocation_stops_no_full_certificate_advert_on_ble() {
 /// neighbour learns all the groups all the same, with no send refused.
 #[tokio::test]
 async fn a_node_in_many_groups_is_known_over_ble() {
-    for lazy in [false, true] {
+    {
         let start = Instant::now();
-        let (mut a, mut b) = pair(lazy).await;
+        let (mut a, mut b) = pair().await;
         let groups: Vec<Mac> = (0..12).map(|n| Mac([1, 0, 0x5e, 0, 0, n])).collect();
         a.with_router_mut(|r| r.set_local_mcast_groups(Duration::ZERO, &groups))
             .await;
@@ -169,7 +169,7 @@ async fn a_node_in_many_groups_is_known_over_ble() {
                 break;
             }
         }
-        assert_eq!(known, groups.len(), "lazy: {lazy}");
-        assert_eq!(refused(&a, start).await, 0, "lazy: {lazy}");
+        assert_eq!(known, groups.len());
+        assert_eq!(refused(&a, start).await, 0);
     }
 }

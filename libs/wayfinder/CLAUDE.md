@@ -232,6 +232,12 @@ mutations near a structurally valid cert/signature reach much deeper into
   for a small link, over raw bytes and over a patched genuine OGM. The result
   must fit, keep what was signed, and be untouched when it is refused. No seed
   corpus, as above.
+- `cert_exchange` — fuzzes the certificate exchange's two remote inputs,
+  `OgmAuth::verify_cert_request` and `OgmAuth::ingest_cert_reply`, and asserts
+  that only the genuine request or reply is accepted. No seed corpus, as above.
+- `renewal` — the same for the mesh renewal exchange:
+  `OgmAuth::verify_renewal_request`, `OgmAuth::handle_renew_req` and
+  `OgmAuth::ingest_renew_reply`. No seed corpus, as above.
 - To add another target: `cargo fuzz add <name>` from `fuzz/`, then add a
   `seeds/<name>/` directory if a valid-structured seed would meaningfully
   help (it isn't required to get started).
