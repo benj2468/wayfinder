@@ -2460,7 +2460,7 @@ fn the_loop_check_passes_a_chain_that_reaches_its_destination() {
 /// `machine2` learns that echo as a second path to `machine1`.
 ///
 /// Neither of those decisions is wrong on its own; together they manufactured a
-/// path that did not exist. Before the `PrevSender` guard landed, that was not
+/// path that did not exist. Before the `RouteVia` guard landed, that was not
 /// merely cosmetic:
 ///
 ///   * `paths` holds **four** entries. A phantom occupies a slot a genuine
@@ -2474,7 +2474,7 @@ fn the_loop_check_passes_a_chain_that_reaches_its_destination() {
 /// Nothing in `BatmanOgmPacket` itself tells the two apart: `machine2` sees
 /// `orig = machine1` and `frame.src = machine3` in both the genuine and the
 /// laundered case. What separates them is the record the *forwarder* writes —
-/// `TvlvType::PrevSender`, naming the neighbour it heard the OGM from. Here
+/// `TvlvType::RouteVia`, naming the neighbour it heard the OGM from. Here
 /// `machine3` stamps `machine2`, so `machine2` recognises its own re-flood and
 /// drops it instead of booking a path.
 #[test]
@@ -5289,7 +5289,7 @@ fn a_node_whose_shell_does_not_seed_proves_no_neighbour() {
 ///
 /// The defect was therefore confined to path *selection* and to the four-entry
 /// `paths` budget, never to liveness. This test bounded the damage before the
-/// `PrevSender` guard landed and stays as the regression that the guard did not
+/// `RouteVia` guard landed and stays as the regression that the guard did not
 /// change eviction behaviour in the course of fixing selection.
 #[test]
 fn a_silenced_hub_is_evicted_despite_the_stub_echo() {
@@ -5975,7 +5975,7 @@ fn a_relayed_announcement_teaches_the_far_end_without_a_fetch() {
 /// Lengths include the 14 B link header, since every small-MTU carrier
 /// fragments the whole `[dst][src][protocol][payload]` frame. A line of three
 /// is the smallest mesh that forwards, and a forwarded OGM is longer than an
-/// originated one by its `PrevSender` record.
+/// originated one by its `RouteVia` record.
 #[test]
 fn authenticated_frame_lengths_on_the_wire_are_pinned() {
     use std::collections::BTreeSet;

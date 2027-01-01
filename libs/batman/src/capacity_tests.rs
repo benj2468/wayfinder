@@ -156,9 +156,11 @@ fn a_board_profile_engine_fits_a_board() {
     // so a `3` here would measure a shape no board is built at.
     let engine = size_of::<BatmanEngine<32, 2, 16, 4>>();
     // 136 of it is the last eight packets relayed (wf-laeb): 16 B each, the
-    // ring's place, and the count of loops met.
+    // ring's place, and the count of loops met. 512 is each path's route
+    // status and each record's last one sent (design 73 §7): one byte that
+    // alignment makes four, on each of four paths, 16 B an originator.
     assert!(
-        engine <= 10_048,
+        engine <= 10_560,
         "a 32-originator engine is {engine} B; the equivalent three-interface \
          engine was 15,240 B when its records were stamped with `Duration`"
     );

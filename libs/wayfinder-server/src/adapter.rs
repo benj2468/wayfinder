@@ -2690,7 +2690,13 @@ mod tests {
         // An OGM from mac(2) relaying mac(3), stamped as heard from us: our
         // own re-flood coming back.
         let mut tail = [0u8; 32];
-        let tail_len = wayfinder::batman::wire::stamp_prev_sender(&[], &mut tail, mac(1)).unwrap();
+        let tail_len = wayfinder::batman::wire::stamp_route_via(
+            &[],
+            &mut tail,
+            mac(1),
+            wayfinder::batman::wire::ROUTE_UNSAID,
+        )
+        .unwrap();
         let ogm = BatmanOgmPacket {
             packet_type: BatmanPacketType::Ogm.as_u8(),
             version: BATMAN_VERSION,

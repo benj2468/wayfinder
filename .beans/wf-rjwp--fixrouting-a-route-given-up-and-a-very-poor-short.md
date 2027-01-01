@@ -1,13 +1,13 @@
 ---
 # wf-rjwp
 title: 'fix(routing): a route given up and a very poor short one both read tq 0'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - agent::routing
 created_at: 2026-12-26T23:25:29Z
-updated_at: 2026-12-31T14:06:43Z
+updated_at: 2026-12-31T15:05:53Z
 ---
 
 Part of what design 36 §11.2 leaves open.
@@ -42,3 +42,28 @@ All three are GAP in `sim/scenarios/red_team.py`: `attack_wormhole_beside_a_medi
 Design 73 (`docs/design/73-mark-a-route-given-up.md`) proposes the mark, in the status byte (the header's `version`) of the `RouteVia` record, formerly `PrevSender`, so it costs no bytes. Step 1 is this bean: the 16-hop case goes from 0.5% to 95% delivered in a trial. The forged case needs step 2 as well, wf-3vay. The case where both radios hear relays improves (69% to 79% over 12 hops) and stays open in wf-121. A path gains only when every relay on it runs the new firmware (§3.5). The review found four loops in the first rules, and the author a fifth; §10 lists them as the first tests.
 
 Build it after #643, which rewrites the same functions.
+
+## Summary of Changes
+
+Design 73 step 1, PR #704. The `PrevSender` record is renamed `RouteVia`. Its
+header's `version` is now the route status: 1 unsaid, 2 in good order, `0x80`
+plus seven bits of the node that gave the route up (`route_status` and
+`stamp_route_via`, `libs/batman/src/wire.rs:373` and :477). A relay writes it
+by §3.2's rules (`status_to_send`, `libs/batman/src/engine.rs:531`, called at
+:2835 for a re-flood and :3013 as a held one leaves). A receiver ranks by it
+where a path to the destination is refused or marked (`rank`, :469;
+`given_up`, :514; `may_follow`, :524), and compares offers with the status it
+sent after a re-flood (`select_path`; `advertised_status`, :3061). Every node
+runs it: `CentralRouter` calls `handle_rx` at `libs/wayfinder/src/lib.rs:2371`, and `refresh_reflood` and `note_reflooded` at
+:1092 and :1097 as a held re-flood leaves.
+
+What it does, on this branch, in `sim/scenarios/red_team.py`:
+`attack_wormhole_beside_a_medium_path` (16 hops, last link 140) is `HELD`:
+94% to 97% delivered over seeds 0 to 9, mean 95.7%, the tunnel holding the
+route 3% to 5% of the time (0.5% delivered before). The forger now writes the
+mark, and the forged case stays `GAP` at 40% to 45% (seeds 0 to 3) until step 2,
+wf-3vay. The case where both radios hear relays delivers 64% to 82% (seeds 0 to
+2) and stays open in wf-121. Loop counts as built are in design 73 §10.1; case 3
+(short, old relays, loss) closes more rings of one number than `main`, 160
+against 144 in 100,000, which is wf-tjx8. The dissector and proto comment are
+wf-v17i.

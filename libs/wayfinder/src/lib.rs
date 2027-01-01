@@ -548,7 +548,7 @@ const OGM_ECHO_LEN: usize = core::mem::size_of::<batman::wire::BatmanOgmEchoPack
 /// so something has to say where the frame ends. For most forwards the
 /// incoming frame's length is the right answer — the reply is that same packet
 /// with its TTL decremented. A forwarded *OGM* is the exception: the relay
-/// rewrites its TVLV region (see `TvlvType::PrevSender`), so the outgoing
+/// rewrites its TVLV region (see `TvlvType::RouteVia`), so the outgoing
 /// frame is a different size from the one that prompted it, in either
 /// direction. Its header already carries the answer, so take it from there
 /// rather than inferring it.
@@ -2599,7 +2599,7 @@ impl<
             // header + `tvlv_len`), and a forwarded one is
             // deliberately *not* the size of the frame that
             // prompted it: the relay rewrites the TVLV
-            // region, adding its own `PrevSender` stamp and
+            // region, adding its own `RouteVia` stamp and
             // dropping the previous hop's. Sizing it from
             // the incoming frame — correct for every other
             // forward, where the reply is the same packet

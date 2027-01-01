@@ -1,7 +1,7 @@
 # 73: Say on the wire that a route was given up
 
-**Status:** Proposed. Merging this accepts the recommendations in §9. Nothing
-here is built; every number comes from a throwaway router (§10).
+**Status:** Accepted (#660), with every recommendation in §9. Step 1 is built
+(`wf-rjwp`), with the two narrowings in §10.1. Step 2 is not (`wf-3vay`).
 
 **Scope:** the advert a relay passes on and next-hop selection
 (`libs/batman`: `wire.rs`, `engine.rs`), then, as a second step, one small
@@ -482,6 +482,74 @@ the same `rank`, and the two have not been tried together.
   `_forge_a_route_given_up` write the mark**, or it turns `HELD` for the wrong
   reason. `attack_wormhole_joins_the_honest_way_twice` improves and stays `GAP`,
   so `wf-121` stays open for it.
+
+### 10.1 Step 1 as built
+
+Two rules of §3.3 are narrower than written. Without either, design 66's grid
+(`a_mesh_longer_than_the_tq_scale_does_not_loop`: 4 by 10, links losing three
+frames in ten, then clean) keeps a two-node loop, with nothing refused anywhere:
+
+- **`rank` reads the status only where a path to that destination is refused
+  or marked.** Elsewhere a short path at TQ 0 is read by the guess whatever its
+  status, as before. Otherwise one in good order goes before a shorter one that
+  says nothing (rule 6 writes 1 on every path that brought an older number), and
+  that undoes design 66's "the shorter of two paths at 0 wins". A mark has to
+  count as well as a refusal: in `attack_wormhole_beside_a_medium_path`, seed 0,
+  `r15` refuses nobody, hears `field`'s mark, and read by the guess alone `r14`'s
+  16-hop path ranks with that mark, so `r15` follows `field`'s shorter offer back
+  into the tunnel and `field` sees no honest path for half the run (50%
+  delivered). With the mark counted:
+  `a_mark_elsewhere_makes_a_node_that_refuses_nothing_read_the_status`.
+- **`withhold`: only a marked copy waits behind an unmarked route at TQ 0.** A
+  copy given up by the guess waits, as before, only behind a route with TQ above
+  0. Holding guessed copies behind every route in good order at TQ 0 delayed
+  numbers across the grid.
+
+**What the built rules do**, on this branch, `sim/scenarios/red_team.py`:
+
+| case | seeds | delivered | tunnel holds the route |
+|---|---|---|---|
+| 16 hops, last link 140 (`attack_wormhole_beside_a_medium_path`) | 0 to 9 | 94% to 97%, mean 95.7% | 3% to 5% |
+| forged, with the mark (`attack_wormhole_forges_a_route_given_up`) | 0 to 3 | 40% to 45% | 55% to 60% |
+| both radios hear relays (`attack_wormhole_joins_the_honest_way_twice`) | 0 to 2 | 64% to 82% | 9% to 27% |
+
+The forger writes mark `0xff`: nothing signs the seven bits, and the highest is
+the one no node may follow. With `r3`'s own bits it is `HELD` on seed 0, only
+because they happen to be lower than `field`'s.
+
+**Loops, as built.** §10's `rings` harness, ported to this engine (not merged).
+An old relay is emulated by setting status 1 on every copy it hears and sends,
+which is all an old relay does to the status. On `main` it gives §6's "now"
+column exactly. Runs in 100,000, seeds 0 to 99,999: a ring of one number / any
+ring / one left at the end of a number.
+
+| `CASE` | | now | §3 (trial) one number | as built | as built, rank's narrowing removed |
+|---|---|---|---|---|---|
+| 0 | short, all new | 320 / 7,733 / 1,199 | 47 | **149** / 16,959 / 708 | 61 / 16,873 / 629 |
+| 1 | short, old | 288 / 7,793 / 1,234 | 189 | **263** / 10,409 / 953 | 201 / 10,547 / 906 |
+| 2 | short, all new, loss | 132 / 5,447 / 1,354 | 19 | **45** / 11,928 / 1,273 | 22 / 11,771 / 1,174 |
+| 3 | short, old, loss | 144 / 5,518 / 1,399 | 115 | **160** / 7,313 / 1,236 | 112 / 7,419 / 1,204 |
+| 4 | long, all new | 385 / 18,772 / 584 | 268 | **268** / 16,968 / 588 | 268 / 16,968 / 588 |
+| 5 | long, old | 374 / 18,932 / 569 | 357 | **350** / 18,142 / 497 | 350 / 18,142 / 497 |
+| 6 | long, all new, loss | 164 / 14,062 / 1,447 | 69 | **69** / 12,385 / 1,341 | 69 / 12,385 / 1,341 |
+| 7 | long, old, loss | 164 / 14,148 / 1,468 | 137 | **130** / 13,382 / 1,353 | 130 / 13,382 / 1,353 |
+
+- **Long paths are as the trial measured.** On short ones the rank's narrowing
+  keeps about twice the trial's rings of one number, still fewer than now in
+  cases 0 to 2.
+- **Case 3 is above now: 160 against 144.** That is a half-updated, lossy mesh of
+  short paths, for as long as a rollout lasts. Rings left at the end of a number
+  are fewer than now there (1,236 against 1,399), and in every case but 4, where
+  they are level.
+- Removing the narrowing brings case 3 to 112, but loops design 66's grid, a ring
+  that stays on an all-new clean mesh. So the narrowing stays, and finding one that
+  costs case 3 nothing is `wf-tjx8`.
+- Before the mark counted in `rank` (the round-1 head), cases 0 to 3 were 237,
+  295, 94 and 174; 4 to 7 are unchanged by it.
+
+The rename covers the Rust crates. The dissector and the comment in
+`wayfinder.proto` still say `PrevSender`. The dissector does not show the status
+yet either. Both are filed as a bean.
 
 **Step 2** is one PR in the security-engineer's lane, `wf-3vay`.
 

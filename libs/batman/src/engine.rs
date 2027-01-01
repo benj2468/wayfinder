@@ -18,6 +18,10 @@ use zerocopy::IntoBytes;
 
 use crate::relay_log::Pass;
 use crate::relay_log::RelayLog;
+use crate::wire::ROUTE_IN_ORDER;
+use crate::wire::ROUTE_UNSAID;
+use crate::wire::route_given_up_by;
+use crate::wire::route_marked;
 
 /// Log a field-free drop of a remotely-supplied frame, with `reason` as a
 /// field.
@@ -130,7 +134,8 @@ use crate::wire::write_mcast;
 struct PathRank {
     /// Data can be sent to the neighbor.
     gets_data: bool,
-    /// 2 for a path in good order, 1 for one through a refused neighbor that is
+    /// 3 for a path in good order, 2 for one given up by a node this one may
+    /// follow (design 73 §3.4), 1 for one through a refused neighbor that is
     /// alive, 0 for the rest.
     tier: u8,
     /// The neighbor has not missed its keep-alives.
@@ -303,6 +308,21 @@ impl<
                 return false;
             }
             bound.is_none_or(|advertised| {
+                // Of the number this node passed on, the status it sent decides
+                // what it may move to (design 73 §3.3).
+                if p.last_seqno == record.reflooded_seqno() {
+                    let sent = record.advertised_status;
+                    if route_marked(p.route_status) {
+                        return route_marked(sent) && p.route_status < sent;
+                    }
+                    if route_marked(sent) && p.route_status == ROUTE_IN_ORDER {
+                        return true;
+                    }
+                    // It may be built on a mark that an older relay removed.
+                    if sent != ROUTE_UNSAID && p.route_status == ROUTE_UNSAID && p.last_tq == 0 {
+                        return false;
+                    }
+                }
                 (1..=since(record.last_seqno)).contains(&since(p.last_seqno))
                     || (p.last_seqno == record.reflooded_seqno()
                         && if p.last_tq > 0 {
@@ -439,13 +459,27 @@ impl<
         let not_looped = !Self::looped(path);
         let no_loop = not_looped || others.iter().any(|p| self.refused(p.neighbor_ident));
         let on_time = !self.path_late(now_ms, path, others, seed_ms);
+        let fit = alive && no_loop && on_time;
+        // The status decides only against a refused neighbour or a mark, which
+        // is what it is for. Without either, every short path at TQ 0 ranks
+        // alike, by TTL, as before: one in good order would otherwise go before a
+        // shorter one that says nothing, and two nodes can each take the other's
+        // (design 66). A mark counts too: a node beside the one that refused
+        // must not read the honest path by the guess and follow the mark back.
+        let given_up = if others
+            .iter()
+            .any(|p| self.refused(p.neighbor_ident) || route_marked(p.route_status))
+        {
+            self.given_up(path)
+        } else {
+            route_marked(path.route_status)
+                || Self::offered_as_last_resort(path.last_tq, path.last_ttl)
+        };
         let tier = if self.refused(path.neighbor_ident) {
             u8::from(alive)
-        } else if alive
-            && no_loop
-            && on_time
-            && !Self::offered_as_last_resort(path.last_tq, path.last_ttl)
-        {
+        } else if fit && !given_up {
+            3
+        } else if fit && self.may_follow(path.route_status) {
             2
         } else {
             0
@@ -472,6 +506,56 @@ impl<
     fn offered_as_last_resort(tq: u8, ttl: u8) -> bool {
         let hops = u32::from(crate::EMIT_TTL.saturating_sub(ttl)) + 1;
         tq == 0 && hops * u32::from(crate::HOP_PENALTY) < u32::from(u8::MAX)
+    }
+
+    /// Whether `path` says its route was given up: by a mark, or for a path that
+    /// says nothing, by the [guess](Self::offered_as_last_resort) from TQ and TTL
+    /// that an older relay leaves (design 73 §3.3).
+    fn given_up(&self, path: &NeighborStats) -> bool {
+        route_marked(path.route_status)
+            || (path.route_status == ROUTE_UNSAID
+                && Self::offered_as_last_resort(path.last_tq, path.last_ttl))
+    }
+
+    /// Whether this node may take a route marked `status` over a refused next
+    /// hop: only one given up by a node whose bits are lower than its own. Nodes
+    /// that share a relay refuse it together, and the order keeps them from
+    /// following each other round (design 73 §3.4). Equal bits do not count.
+    fn may_follow(&self, status: u8) -> bool {
+        route_marked(status) && status < route_given_up_by(self.self_ident)
+    }
+
+    /// The route status a re-flood of `seqno` over `via` says (design 73 §3.2).
+    /// `copy` is the status of the copy being passed on: a mark there counts
+    /// when `via` itself carries none.
+    fn status_to_send(
+        &self,
+        now: core::time::Duration,
+        via: &NeighborStats,
+        seqno: u32,
+        copy: u8,
+    ) -> u8 {
+        // Rule 1: an older relay may have removed a mark from this path.
+        if via.route_status == ROUTE_UNSAID && via.last_tq == 0 {
+            return ROUTE_UNSAID;
+        }
+        // Rules 2 and 3: never below the mark the hop came with.
+        let own = if self.unfit(now, via.neighbor_ident) {
+            route_given_up_by(self.self_ident).max(via.route_status)
+        } else {
+            via.route_status
+        };
+        if route_marked(own) {
+            own
+        } else if route_marked(copy) {
+            // Rule 4.
+            copy
+        } else if own == ROUTE_IN_ORDER && via.last_seqno == seqno {
+            // Rule 5: a path that brought an older number says nothing of this one.
+            ROUTE_IN_ORDER
+        } else {
+            ROUTE_UNSAID
+        }
     }
 
     /// Give `newcomer` the slot of the weakest path in `orig`'s full record, if
@@ -1611,8 +1695,8 @@ impl<
     }
 
     /// How many OGMs this node dropped as its own re-flood echoed back by a
-    /// neighbour — a `PrevSender` record naming this node (see
-    /// [`crate::wire::TvlvType::PrevSender`]).
+    /// neighbour — a `RouteVia` record naming this node (see
+    /// [`crate::wire::TvlvType::RouteVia`]).
     ///
     /// Steadily non-zero is normal and not a fault: it is the ordinary cost of
     /// flooding out every interface. What it is *for* is sizing that cost — a
@@ -2305,7 +2389,7 @@ impl<
         // it creates none. It does touch the one there is, as the same OGM
         // without the stamp would: the high-water mark, `last_heard`, the
         // eviction key and the memberships.
-        let echoed = crate::wire::prev_sender(ogm_tail) == Some(self.self_ident);
+        let echoed = crate::wire::route_via(ogm_tail) == Some(self.self_ident);
         if echoed {
             self.withdraw_echoed_path(now, orig_ident, frame.src, u32::from_be(ogm.seqno));
             if !self.dead_route_owes(now, orig_ident, u32::from_be(ogm.seqno)) {
@@ -2378,6 +2462,7 @@ impl<
                 max_tq: 0,
                 advertised_tq: None,
                 advertised_ttl: 0,
+                advertised_status: ROUTE_UNSAID,
                 unflooded: restored.map_or(0, |r| r.unflooded),
                 withheld: 0,
                 last_withheld: 0,
@@ -2414,6 +2499,13 @@ impl<
         let computed_tq = match local_quality {
             Some(local) => computed_tq.min(local),
             None => computed_tq,
+        };
+        // A mark means TQ 0, whatever TQ came with it (design 73 §3.2).
+        let copy_status = crate::wire::route_status(ogm_tail);
+        let computed_tq = if route_marked(copy_status) {
+            0
+        } else {
+            computed_tq
         };
 
         // `orig_ident` is now guaranteed present: either it already existed
@@ -2549,7 +2641,9 @@ impl<
         let owed = !is_stale_for_path && from_usable && record.owes_reflood(incoming_seqno);
         // A copy that may have to wait for a better one is only passed on once
         // the selection below has shown which route is in use.
-        let doubtful = from_refused || Self::offered_as_last_resort(computed_tq, ogm.ttl);
+        let doubtful = from_refused
+            || route_marked(copy_status)
+            || (copy_status == ROUTE_UNSAID && Self::offered_as_last_resort(computed_tq, ogm.ttl));
         if owed && !doubtful {
             // Before the selection, which the old offer no longer binds.
             record.pass_on(incoming_seqno);
@@ -2596,6 +2690,7 @@ impl<
                 }
                 path.last_tq = computed_tq;
                 path.last_ttl = ogm.ttl;
+                path.route_status = copy_status;
                 path.last_seqno = incoming_seqno;
                 path.last_heard = now_ms;
             } else {
@@ -2603,6 +2698,7 @@ impl<
                     neighbor_ident: frame.src,
                     last_tq: computed_tq,
                     last_ttl: ogm.ttl,
+                    route_status: copy_status,
                     last_seqno: incoming_seqno,
                     last_heard: now_ms,
                     // Unsampled until a second OGM gives a gap to measure; the
@@ -2621,8 +2717,15 @@ impl<
             // Re-select over the paths as they now stand, by the rule
             // forwarding uses.
             self.refresh_selection(now, orig_ident);
-            let withheld =
-                owed && doubtful && self.withhold(now, orig_ident, incoming_seqno, from_refused);
+            let withheld = owed
+                && doubtful
+                && self.withhold(
+                    now,
+                    orig_ident,
+                    incoming_seqno,
+                    from_refused,
+                    route_marked(copy_status),
+                );
             if owed && doubtful && !withheld {
                 if let Some(record) = self.originator_table.get_mut(&orig_ident) {
                     record.pass_on(incoming_seqno);
@@ -2713,11 +2816,25 @@ impl<
                 // TQ no better than that path ranks at. With no next hop, or one
                 // this node sends no data to, there is no path to offer, and offering the copy's own let two
                 // nodes settle on each other (#120, design 29).
-                let Some((via, via_tq, via_ttl)) = self
+                // A copy from a refused neighbour goes out only once the wait
+                // for a better one has run out: the route was given up.
+                let copy = if from_refused {
+                    route_given_up_by(self.self_ident)
+                } else {
+                    copy_status
+                };
+                let Some((via, via_tq, via_ttl, via_status)) = self
                     .originator_table
                     .get(&orig_ident)
                     .and_then(|record| self.offered_path(now, record))
-                    .map(|p| (p.neighbor_ident, self.effective_tq(now, p), p.last_ttl))
+                    .map(|p| {
+                        (
+                            p.neighbor_ident,
+                            self.effective_tq(now, p),
+                            p.last_ttl,
+                            self.status_to_send(now, p, incoming_seqno, copy),
+                        )
+                    })
                 else {
                     trace!(
                         orig = ?orig_ident,
@@ -2733,7 +2850,7 @@ impl<
                 // If no better copy came for `SINK_AFTER_OGMS` numbers, the route in use may be this node's
                 // own, handed round in a circle under each new number. Passing
                 // this one on at TQ 0 ends that.
-                outbound_ogm.tq = if from_refused {
+                outbound_ogm.tq = if from_refused || route_marked(via_status) {
                     0
                 } else {
                     computed_tq.min(via_tq)
@@ -2748,13 +2865,13 @@ impl<
                 // Build the outgoing TVLV tail directly in the caller's
                 // scratchpad: every record the originator sent propagates
                 // unchanged except revocations, which go one hop (design 68
-                // §3.1), with our `PrevSender` stamp rewritten onto it. Naming our next hop is what lets *that* neighbour see
+                // §3.1), with our `RouteVia` stamp rewritten onto it. Naming our next hop is what lets *that* neighbour see
                 // our route runs through it and discard the copy (see Rule
                 // 1b) — the guard is useless unless every forwarder stamps.
                 //
                 // The tail is written before the header because the header
                 // carries its length, which is only known once the rewrite has
-                // run: `stamp_prev_sender` drops any stamp the previous hop
+                // run: `stamp_route_via` drops any stamp the previous hop
                 // left and any revocation, so the tail can shrink as well as grow.
                 let size = core::mem::size_of::<BatmanOgmPacket>();
 
@@ -2785,7 +2902,7 @@ impl<
                     .payload
                     .get_mut(size..)
                     .filter(|out| out.len() >= out_tvlv_len)
-                    .and_then(|out| crate::wire::stamp_prev_sender(ogm_tail, out, via))
+                    .and_then(|out| crate::wire::stamp_route_via(ogm_tail, out, via, via_status))
                     .and_then(|len| u16::try_from(len).ok());
 
                 if let Some(wire_len) = stamped {
@@ -2810,7 +2927,8 @@ impl<
     /// ([`OriginatorRecord::withheld`]), once, however many copies of it come
     /// and whoever brings them. Ask only about a number still owed, and a copy
     /// from a [refused](Self::note_refused) neighbor (`from_refused`) or one
-    /// that says the route was given up.
+    /// that says the route was given up, by a mark (`marked_copy`) or by the
+    /// guess.
     ///
     /// A copy from a refused neighbor says nothing about a better route in use,
     /// and a wormhole's always comes first. Nor does the TQ 0 that a node beside
@@ -2823,13 +2941,21 @@ impl<
         orig: Mac,
         seqno: u32,
         from_refused: bool,
+        marked_copy: bool,
     ) -> bool {
         let Some(record) = self.originator_table.get(&orig) else {
             return false;
         };
         let better_in_use = self.offered_path(now, record).is_some_and(|via| {
             !self.unfit(now, via.neighbor_ident)
-                && (from_refused || self.effective_tq(now, via) > 0)
+                && (from_refused
+                    || if marked_copy {
+                        // A route in use that is not marked itself is better
+                        // than a mark, at TQ 0 too (design 73 §3.3).
+                        !route_marked(via.route_status)
+                    } else {
+                        self.effective_tq(now, via) > 0
+                    })
         });
         // Counted by number, not by who brought it: copies are free to repeat.
         let counted = record.last_seqno.wrapping_sub(record.last_withheld)
@@ -2876,7 +3002,18 @@ impl<
         let (mut ogm, tail) = BatmanOgmPacket::read_from_prefix(held).ok()?;
         let path = self.offered_path(now, self.originator_table.get(&ogm.orig)?)?;
         let via_tq = self.effective_tq(now, path);
-        ogm.tq = if path.last_seqno == u32::from_be(ogm.seqno) {
+        let seqno = u32::from_be(ogm.seqno);
+        // The held copy's status is what this node worked out when it came;
+        // only a mark of it still counts against another path.
+        let copy = if path.last_seqno == seqno {
+            ROUTE_UNSAID
+        } else {
+            crate::wire::route_status(tail)
+        };
+        let status = self.status_to_send(now, path, seqno, copy);
+        ogm.tq = if route_marked(status) {
+            0
+        } else if path.last_seqno == seqno {
             via_tq
         } else {
             ogm.tq.min(via_tq)
@@ -2887,7 +3024,7 @@ impl<
         }
         let size = core::mem::size_of::<BatmanOgmPacket>();
         let tail_len =
-            crate::wire::stamp_prev_sender(tail, out.get_mut(size..)?, path.neighbor_ident)?;
+            crate::wire::stamp_route_via(tail, out.get_mut(size..)?, path.neighbor_ident, status)?;
         ogm.tvlv_len = u16::try_from(tail_len).ok()?.to_be();
         out.get_mut(..size)?.copy_from_slice(ogm.as_bytes());
         Some(size + tail_len)
@@ -2906,18 +3043,27 @@ impl<
     /// at. Anything that is not an OGM, or not the newest number passed on, is
     /// ignored.
     pub fn note_reflooded(&mut self, now: core::time::Duration, ogm: &[u8]) {
-        let Ok((ogm, _)) = BatmanOgmPacket::read_from_prefix(ogm) else {
+        let Ok((ogm, tail)) = BatmanOgmPacket::read_from_prefix(ogm) else {
             return;
         };
         if ogm.packet_type != BatmanPacketType::Ogm.as_u8() {
             return;
         }
+        let status = crate::wire::route_status(tail);
         // Forwarding may have moved since the cache was written. What was
         // stamped on this OGM is what must be held to.
         self.refresh_selection(now, ogm.orig);
         if let Some(record) = self.originator_table.get_mut(&ogm.orig)
             && record.reflooded_seqno() == u32::from_be(ogm.seqno)
         {
+            // In good order counts before unsaid, and unsaid before a mark: the
+            // numbers are in that order, but for good order (design 73 §3.3).
+            record.advertised_status = match (record.advertised_tq, record.advertised_status) {
+                (None, _) => status,
+                (Some(_), ROUTE_IN_ORDER) => ROUTE_IN_ORDER,
+                _ if status == ROUTE_IN_ORDER => ROUTE_IN_ORDER,
+                (Some(_), sent) => sent.min(status),
+            };
             record.advertised_tq = record.advertised_tq.max(Some(ogm.tq));
             record.advertised_ttl = record.advertised_ttl.max(ogm.ttl);
         }
@@ -5073,7 +5219,9 @@ mod tests {
         tail.extend_from_slice(hdr.as_bytes());
         tail.extend_from_slice(&value);
         let mut stamped = [0u8; 64];
-        let stamped_len = crate::wire::stamp_prev_sender(&tail, &mut stamped, mac(9)).unwrap();
+        let stamped_len =
+            crate::wire::stamp_route_via(&tail, &mut stamped, mac(9), crate::wire::ROUTE_UNSAID)
+                .unwrap();
 
         let bytes = ogm_with_tail(3, 2, 1, 235, &stamped[..stamped_len]);
         let frame = LinkFrame::ref_from_prefix(&bytes).unwrap().0;
@@ -5091,7 +5239,7 @@ mod tests {
              the header must say so"
         );
         assert_eq!(
-            crate::wire::prev_sender(out_tail),
+            crate::wire::route_via(out_tail),
             Some(mac(2)),
             "the stamp names who *we* heard it from"
         );
@@ -5101,7 +5249,7 @@ mod tests {
             "and the originator's record still rides along"
         );
         assert_eq!(
-            count_records(out_tail, TvlvType::PrevSender),
+            count_records(out_tail, TvlvType::RouteVia),
             1,
             "exactly one stamp — records must not accumulate per hop"
         );
@@ -5127,7 +5275,7 @@ mod tests {
         // Exactly big enough for the OGM and its incoming tail, one byte short
         // of the stamp.
         let size = core::mem::size_of::<BatmanOgmPacket>();
-        let mut tx = vec![0u8; size + tail.len() + crate::wire::PREV_SENDER_RECORD_LEN - 1];
+        let mut tx = vec![0u8; size + tail.len() + crate::wire::ROUTE_VIA_RECORD_LEN - 1];
         let mut reply: LinkFrameDataMut<'_> = (&mut tx[..]).into();
 
         let bytes = ogm_with_tail(3, 2, 1, 235, &tail);
@@ -5176,7 +5324,7 @@ mod tests {
     /// `tvlv_len` is a remote-supplied `u16` that nothing on the receive path
     /// validates against the frame, so a peer can state any length it likes.
     /// Treating an out-of-range slice as an *empty* tail is the dangerous
-    /// reading: `stamp_prev_sender` then succeeds against nothing and the node
+    /// reading: `stamp_route_via` then succeeds against nothing and the node
     /// re-floods an OGM whose TVLV region holds only its own stamp — the
     /// originator's certificate, signature, memberships and revocations all
     /// silently stripped. Downstream neighbours on an authenticated mesh then
@@ -5223,7 +5371,7 @@ mod tests {
     /// A malformed TVLV tail is reported as its own condition, not as the
     /// scratchpad being too small.
     ///
-    /// Both reach the same `None` from `stamp_prev_sender`, but they are
+    /// Both reach the same `None` from `stamp_route_via`, but they are
     /// different faults with different fixes: an oversize drop tells an
     /// operator to look at an MTU, while a malformed tail tells them to look
     /// at a peer. Collapsing them makes `relay_oversize_drops` climb for a
@@ -5266,7 +5414,7 @@ mod tests {
         );
     }
 
-    /// `stamp_prev_sender` refuses a tail whose record overruns it, rather
+    /// `stamp_route_via` refuses a tail whose record overruns it, rather
     /// than forwarding a truncated one.
     #[test]
     fn stamping_refuses_a_malformed_tail() {
@@ -5281,25 +5429,28 @@ mod tests {
 
         let mut out = [0u8; 128];
         assert_eq!(
-            crate::wire::stamp_prev_sender(&tail, &mut out, mac(4)),
+            crate::wire::stamp_route_via(&tail, &mut out, mac(4), crate::wire::ROUTE_UNSAID),
             None
         );
     }
 
-    /// `stamp_prev_sender` refuses rather than truncates when `out` cannot
+    /// `stamp_route_via` refuses rather than truncates when `out` cannot
     /// hold the result.
     #[test]
     fn stamping_refuses_an_output_buffer_that_is_too_small() {
-        let mut out = [0u8; crate::wire::PREV_SENDER_RECORD_LEN - 1];
-        assert_eq!(crate::wire::stamp_prev_sender(&[], &mut out, mac(4)), None);
+        let mut out = [0u8; crate::wire::ROUTE_VIA_RECORD_LEN - 1];
+        assert_eq!(
+            crate::wire::stamp_route_via(&[], &mut out, mac(4), crate::wire::ROUTE_UNSAID),
+            None
+        );
     }
 
-    /// A `PrevSender` record whose value is not exactly one `Mac` is not a
+    /// A `RouteVia` record whose value is not exactly one `Mac` is not a
     /// stamp, and must not be read as one.
     #[test]
-    fn a_prev_sender_record_of_the_wrong_length_is_not_a_stamp() {
+    fn a_route_via_record_of_the_wrong_length_is_not_a_stamp() {
         let hdr = crate::wire::BatmanTvlvHdr {
-            tvlv_type: TvlvType::PrevSender.as_u8(),
+            tvlv_type: TvlvType::RouteVia.as_u8(),
             version: 1,
             len: 4u16.to_be(),
         };
@@ -5307,7 +5458,7 @@ mod tests {
         tail.extend_from_slice(hdr.as_bytes());
         tail.extend_from_slice(&[1u8, 2, 3, 4]);
 
-        assert_eq!(crate::wire::prev_sender(&tail), None);
+        assert_eq!(crate::wire::route_via(&tail), None);
     }
 
     /// A forwarded OGM names the neighbour it was heard from, so that
@@ -5331,7 +5482,7 @@ mod tests {
         let size = core::mem::size_of::<BatmanOgmPacket>();
         assert_eq!(reply.protocol, ETH_P_BATMAN, "the OGM must be re-flooded");
         assert_eq!(
-            crate::wire::prev_sender(&reply.payload[size..]),
+            crate::wire::route_via(&reply.payload[size..]),
             Some(mac(2)),
             "the stamp names who we heard it from, not ourselves"
         );
@@ -5768,16 +5919,19 @@ mod tests {
     #[test]
     fn stamping_replaces_the_previous_hops_record() {
         let mut out = [0u8; 128];
-        let first = crate::wire::stamp_prev_sender(&[], &mut out, mac(7)).unwrap();
-        assert_eq!(first, crate::wire::PREV_SENDER_RECORD_LEN);
-        assert_eq!(crate::wire::prev_sender(&out[..first]), Some(mac(7)));
+        let first =
+            crate::wire::stamp_route_via(&[], &mut out, mac(7), crate::wire::ROUTE_UNSAID).unwrap();
+        assert_eq!(first, crate::wire::ROUTE_VIA_RECORD_LEN);
+        assert_eq!(crate::wire::route_via(&out[..first]), Some(mac(7)));
 
         // Re-stamping an already-stamped tail must not grow it.
         let tail = out[..first].to_vec();
         let mut out2 = [0u8; 128];
-        let second = crate::wire::stamp_prev_sender(&tail, &mut out2, mac(9)).unwrap();
+        let second =
+            crate::wire::stamp_route_via(&tail, &mut out2, mac(9), crate::wire::ROUTE_UNSAID)
+                .unwrap();
         assert_eq!(second, first, "a re-stamp replaces rather than appends");
-        assert_eq!(crate::wire::prev_sender(&out2[..second]), Some(mac(9)));
+        assert_eq!(crate::wire::route_via(&out2[..second]), Some(mac(9)));
     }
 
     /// Records the relay is not entitled to touch — the originator's cert, its
@@ -5802,11 +5956,12 @@ mod tests {
         }
 
         let mut out = [0u8; 128];
-        let len = crate::wire::stamp_prev_sender(&tail, &mut out, mac(4)).unwrap();
+        let len = crate::wire::stamp_route_via(&tail, &mut out, mac(4), crate::wire::ROUTE_UNSAID)
+            .unwrap();
 
         assert_eq!(
             len,
-            tail.len() + crate::wire::PREV_SENDER_RECORD_LEN,
+            tail.len() + crate::wire::ROUTE_VIA_RECORD_LEN,
             "an unstamped tail grows by exactly one record"
         );
         assert_eq!(
@@ -5814,18 +5969,20 @@ mod tests {
             &tail[..],
             "foreign records pass through"
         );
-        assert_eq!(crate::wire::prev_sender(&out[..len]), Some(mac(4)));
+        assert_eq!(crate::wire::route_via(&out[..len]), Some(mac(4)));
         assert_eq!(
             crate::wire::find_tvlv(&out[..len], TvlvType::Mcast),
             Some(&[9u8, 9, 9][..])
         );
     }
 
-    /// [`ogm_via`], plus a `PrevSender` stamp naming `heard_from` — an OGM as
+    /// [`ogm_via`], plus a `RouteVia` stamp naming `heard_from` — an OGM as
     /// a relay actually puts it on the wire.
     fn ogm_via_stamped(orig: u8, src: u8, seqno: u32, tq: u8, heard_from: Mac) -> Vec<u8> {
         let mut tail = [0u8; 32];
-        let tail_len = crate::wire::stamp_prev_sender(&[], &mut tail, heard_from).unwrap();
+        let tail_len =
+            crate::wire::stamp_route_via(&[], &mut tail, heard_from, crate::wire::ROUTE_UNSAID)
+                .unwrap();
 
         let ogm = BatmanOgmPacket {
             packet_type: BatmanPacketType::Ogm.as_u8(),
@@ -5923,7 +6080,7 @@ mod tests {
     }
 
     /// What a re-flood claims about the path to its originator: the neighbour
-    /// it names in `PrevSender`, and its TQ. `None` if nothing was re-flooded.
+    /// it names in `RouteVia`, and its TQ. `None` if nothing was re-flooded.
     fn reflood_claim<const N: usize>(
         engine: &mut BatmanEngine<N>,
         now: u64,
@@ -5946,7 +6103,7 @@ mod tests {
         let ogm = BatmanOgmPacket::ref_from_prefix(reply.payload).unwrap().0;
         let size = core::mem::size_of::<BatmanOgmPacket>();
         let tail = &reply.payload[size..size + u16::from_be(ogm.tvlv_len) as usize];
-        Some((crate::wire::prev_sender(tail), ogm.tq))
+        Some((crate::wire::route_via(tail), ogm.tq))
     }
 
     /// A re-flood describes the path this node would forward on, not the one
@@ -6981,6 +7138,24 @@ mod tests {
         ogm
     }
 
+    /// [`ogm_after`] at TQ 0, relayed by a node that says it gave the route up:
+    /// its `RouteVia` record carries the mark of node `by` (design 73 §3.1).
+    fn ogm_given_up(orig: u8, src: u8, seqno: u32, hops: u8, by: u8) -> Vec<u8> {
+        let mut ogm = ogm_after(orig, src, seqno, 0, hops);
+        let mut tail = [0u8; 16];
+        let len = crate::wire::stamp_route_via(
+            &[],
+            &mut tail,
+            mac(by),
+            crate::wire::route_given_up_by(mac(by)),
+        )
+        .unwrap();
+        ogm[14 + core::mem::offset_of!(BatmanOgmPacket, tvlv_len)..][..2]
+            .copy_from_slice(&(len as u16).to_be_bytes());
+        ogm.extend_from_slice(&tail[..len]);
+        ogm
+    }
+
     /// At TQ 0 after a few hops, some node on the way offers the route only as
     /// a last resort, and that node may be this one. Moving to it from a
     /// refused next hop would close a loop that nothing ends, since no offer
@@ -6993,7 +7168,7 @@ mod tests {
             engine.note_proven(now, mac(via), 0);
         }
         engine.note_refused(now, mac(2), true);
-        feed(&mut engine, 0, &ogm_after(4, 3, 1, 0, 3));
+        feed(&mut engine, 0, &ogm_given_up(4, 3, 1, 3, 3));
         assert_eq!(engine.next_hop(now, mac(4)), Some(mac(3)), "the only way");
 
         feed(&mut engine, 0, &ogm_after(4, 2, 1, 255, 1));
@@ -7136,7 +7311,7 @@ mod tests {
     fn a_route_given_up_does_not_stand_in_for_a_better_one() {
         let mut engine = engine_refusing_2_for_3();
         for seqno in 2..10 {
-            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            let given_up = ogm_given_up(4, 5, seqno, 2, 5);
             assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
             assert_eq!(
                 reflood_claim(&mut engine, 0, &ogm_via(4, 3, seqno, 200)),
@@ -7144,11 +7319,11 @@ mod tests {
             );
         }
         for seqno in 10..13 {
-            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            let given_up = ogm_given_up(4, 5, seqno, 2, 5);
             assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
         }
         assert_eq!(
-            reflood_claim(&mut engine, 0, &ogm_after(4, 5, 13, 0, 2)),
+            reflood_claim(&mut engine, 0, &ogm_given_up(4, 5, 13, 2, 5)),
             Some((Some(mac(3)), 0))
         );
     }
@@ -7198,7 +7373,7 @@ mod tests {
     fn a_number_two_neighbours_gave_up_counts_once() {
         let mut engine = engine_refusing_2_for_3();
         for seqno in 2..5 {
-            let given_up = ogm_after(4, 5, seqno, 0, 2);
+            let given_up = ogm_given_up(4, 5, seqno, 2, 5);
             assert_eq!(reflood_claim(&mut engine, 0, &given_up), None);
             let refused = ogm_via(4, 2, seqno, 255);
             assert_eq!(reflood_claim(&mut engine, 0, &refused), None);
@@ -7215,7 +7390,7 @@ mod tests {
     fn repeated_copies_of_a_number_count_once() {
         let copies: [fn(u32) -> Vec<u8>; 2] = [
             |seqno| ogm_via(4, 2, seqno, 255),
-            |seqno| ogm_after(4, 5, seqno, 0, 2),
+            |seqno| ogm_given_up(4, 5, seqno, 2, 5),
         ];
         for copy in copies {
             let mut engine = engine_refusing_2_for_3();
