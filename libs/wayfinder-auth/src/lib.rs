@@ -28,6 +28,7 @@
 //! the primitive design 27's link-layer encryption will seal frames with; it
 //! is not yet wired to any link.
 
+mod addr;
 mod cert;
 mod clock;
 mod error;
@@ -46,6 +47,9 @@ mod authority;
 #[cfg(feature = "aead")]
 pub mod aead;
 
+pub use addr::COMPUTED_IPV4_BITS;
+pub use addr::address_hash;
+pub use addr::computed_ipv4_host;
 pub use cert::CERT_FLAG_ADMIN;
 pub use cert::CERT_FLAG_MEMBER;
 pub use cert::CERT_FLAG_USER;

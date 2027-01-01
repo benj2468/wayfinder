@@ -43,7 +43,7 @@ let
             ethertype = lib.trivial.fromHexString "0xfafa";
           }) vlans;
         }
-        // lib.optionalAttrs encrypt { encryption = { }; }
+        // lib.optionalAttrs encrypt { encryption.ipv4_range = "10.64.0.0"; }
         // extra;
       };
     };
@@ -132,6 +132,10 @@ testers.nixosTest {
             )
         b = computed_address(bob)
         alice.wait_until_succeeds(f"ping -c 1 -W 2 {b}", timeout=120)
+        b4 = bob.succeed(
+            "ip -4 -o addr show dev wayfinder0 | grep -o '10\\.[0-9.]*' | head -n1"
+        ).strip()
+        alice.wait_until_succeeds(f"ping -c 1 -W 2 {b4}", timeout=60)
 
     with subtest("traffic crosses the relay and the relay cannot read it"):
         # `-p` fills the pings with a pattern to look for in the capture.

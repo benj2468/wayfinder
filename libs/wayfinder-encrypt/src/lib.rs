@@ -19,6 +19,7 @@ mod claims;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::net::Ipv4Addr;
 use std::net::Ipv6Addr;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -41,6 +42,7 @@ use wayfinder_auth::Keypair;
 use wayfinder_auth::OwnWgKey;
 use wayfinder_auth::TrustAnchor;
 use wayfinder_auth::VerifiedCert;
+use wayfinder_auth::computed_ipv4_host;
 use wayfinder_auth::wg_swap::Due;
 use wayfinder_auth::wg_swap::Handshake;
 pub use wayfinder_auth::wg_swap::Mode;
@@ -50,8 +52,11 @@ use x25519_dalek::StaticSecret;
 
 use crate::claims::Claims;
 
+pub use addr::IPV4_PREFIX_LEN;
 pub use addr::PREFIX_LEN;
 pub use addr::computed_address;
+pub use addr::computed_ipv4;
+pub use addr::computed_range_start;
 
 /// EtherType of a sealed frame and of the key swap: IEEE's second local
 /// experimental number. A constant, so that two nodes cannot disagree.
@@ -170,6 +175,11 @@ impl Session {
 struct Peer {
     ed_pubkey: [u8; 32],
     address: Ipv6Addr,
+    /// The computed IPv4 address bits this member's key asks for; `None` for
+    /// a person's session, which holds no such address.
+    ipv4_bits: Option<u32>,
+    /// The computed IPv4 address, if this member alone holds it.
+    ipv4: Option<Ipv4Addr>,
     session: Option<Session>,
 }
 
@@ -270,6 +280,13 @@ impl Encryptor {
         }
     }
 
+    /// Give each member the IPv4 address computed from its key, in the /10 that
+    /// starts at `range`. Call before the first [`Self::sync`].
+    pub fn ipv4_range(mut self, range: Ipv4Addr) -> Self {
+        self.claims.range = Some(range);
+        self
+    }
+
     /// Follow the mesh: call at least once a second.
     ///
     /// A member missing from `view`, revoked or timed out, loses its session,
@@ -320,6 +337,11 @@ impl Encryptor {
             }
             keep
         });
+        let range = self.claims.range;
+        let own_bits =
+            range.map(|_| computed_ipv4_host(&Keypair::from_seed(&j.identity.seed).ed_pubkey()));
+        // Members first seen now: none of them was there before another.
+        let mut fresh = Vec::new();
         for (mac, cert) in members {
             if j.peers
                 .get(&mac)
@@ -331,11 +353,38 @@ impl Encryptor {
                 tracing::debug!(?mac, "no room for another member");
                 continue;
             }
+            // A person picks the key they sign in with, so could pick one that
+            // computes a device's address.
+            let ipv4_bits = (!cert.user).then(|| computed_ipv4_host(&cert.ed_pubkey));
+            let mut ipv4 = range
+                .filter(|_| !cert.user)
+                .and_then(|r| addr::member_ipv4(r, &cert.ed_pubkey));
+            if ipv4.is_some() {
+                // The authority refuses this, so it takes a certificate signed
+                // some other way. Whoever had the address keeps it; of two
+                // seen together neither does.
+                let mut taken = ipv4_bits == own_bits;
+                for (other, p) in &mut j.peers {
+                    if *other != mac && p.ipv4_bits == ipv4_bits {
+                        taken = true;
+                        if fresh.contains(other) {
+                            p.ipv4 = None;
+                        }
+                    }
+                }
+                if taken {
+                    tracing::warn!(?mac, "computed IPv4 address already held: not given");
+                    ipv4 = None;
+                }
+            }
+            fresh.push(mac);
             j.peers.insert(
                 mac,
                 Peer {
                     ed_pubkey: cert.ed_pubkey,
                     address: computed_address(&cert.ed_pubkey),
+                    ipv4_bits,
+                    ipv4,
                     session: None,
                 },
             );
@@ -378,6 +427,26 @@ impl Encryptor {
             }
             return out;
         }
+        if let Some(range) = self.claims.range
+            && let Some((target, asker)) = claims::arp_request(ethertype, payload)
+            && addr::in_ipv4_range(range, target)
+        {
+            let owner = self.joined.as_ref().and_then(|j| {
+                j.peers
+                    .iter()
+                    .find(|(_, p)| p.ipv4 == Some(target))
+                    .map(|(mac, _)| *mac)
+            });
+            // An unspecified asker is probing for a duplicate, not asking.
+            if let Some(mac) = owner
+                && !asker.is_unspecified()
+            {
+                let mut answer = header(src, mac, ethertype);
+                answer.extend(claims::arp_reply(target, asker, mac, src));
+                out.host.push(answer);
+            }
+            return out;
+        }
         if src == self.own_mac
             && let Some(a) = claims::asserted(src, ethertype, payload)
         {
@@ -398,11 +467,23 @@ impl Encryptor {
             return out;
         };
         // A computed address is only ever its owner's.
-        if ethertype == 0x86DD
-            && let Some(to) = payload.get(24..40)
-            && let Ok(to) = <[u8; 16]>::try_from(to)
-            && addr::is_computed(to.into())
-            && j.peers.get(&dst).map(|p| p.address) != Some(to.into())
+        let to: Option<IpAddr> = match ethertype {
+            0x86DD => payload
+                .get(24..40)
+                .and_then(|a| <[u8; 16]>::try_from(a).ok())
+                .map(Into::into),
+            0x0800 => payload
+                .get(16..20)
+                .and_then(|a| <[u8; 4]>::try_from(a).ok())
+                .map(Into::into),
+            _ => None,
+        };
+        if let Some(to) = to
+            && self.claims.reserved(to)
+            && !j.peers.get(&dst).is_some_and(|p| match to {
+                IpAddr::V6(to) => p.address == to,
+                IpAddr::V4(to) => p.ipv4 == Some(to),
+            })
         {
             self.stats.unsent += 1;
             return out;
@@ -438,7 +519,7 @@ impl Encryptor {
             .joined
             .as_ref()
             .and_then(|j| j.peers.get(&src))
-            .map(|p| p.address);
+            .map(|p| (p.address, p.ipv4));
         let admitted = parse(&frame)
             .and_then(|(_, _, ethertype, payload)| claims::asserted(src, ethertype, payload))
             .is_some_and(|a| self.claims.admit(now, src, computed, &a));

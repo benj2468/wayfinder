@@ -2,6 +2,7 @@
 //! node its destination MAC names, which is all a relay does to it.
 
 use std::collections::VecDeque;
+use std::net::Ipv4Addr;
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 
@@ -688,6 +689,96 @@ fn computed_addresses_share_one_private_prefix() {
     assert_ne!(a, address(B));
 }
 
+const RANGE: Ipv4Addr = Ipv4Addr::new(10, 64, 0, 0);
+
+fn address4(seed: u8) -> [u8; 4] {
+    computed_ipv4(RANGE, &cert(seed).ed_pubkey).octets()
+}
+
+/// A [`Net`] whose nodes all give members computed IPv4 addresses.
+fn net4(mode: Mode, seeds: &[u8]) -> Net {
+    let mut net = Net::new(mode, seeds);
+    // The range is set before the first sync, as the driver does.
+    net.nodes = seeds
+        .iter()
+        .map(|s| {
+            let mut e = Encryptor::new(mac(*s), mode, secs(1)).ipv4_range(RANGE);
+            e.sync(&view(*s, seeds));
+            e
+        })
+        .collect();
+    net
+}
+
+#[test]
+fn a_computed_ipv4_address_is_the_range_and_22_bits_of_the_key() {
+    let a = address4(A);
+    assert_eq!((a[0], a[1] & 0xc0), (10, 64));
+    assert_ne!(a, address4(B));
+    let host = u32::from_be_bytes(a) & 0x003f_ffff;
+    assert_eq!(host, wayfinder_auth::computed_ipv4_host(&cert(A).ed_pubkey));
+}
+
+/// The host's ARP request for a computed address is answered here, and never
+/// goes on the air.
+#[test]
+fn a_computed_ipv4_address_is_answered_locally() {
+    let mut net = net4(Mode::Strict, &[A, B]);
+    let ask = |target| eth(BROADCAST, mac(A), ARP, &arp(mac(A), address4(A), target));
+    net.send(A, &ask(address4(B)));
+    let answer = net.got(A).remove(0);
+    assert!(net.wire.is_empty());
+    let mut reply = vec![0, 1, 8, 0, 6, 4, 0, 2];
+    reply.extend(mac(B).0);
+    reply.extend(address4(B));
+    reply.extend(mac(A).0);
+    reply.extend(address4(A));
+    assert_eq!(answer, eth(mac(A), mac(B), ARP, &reply));
+
+    // Nobody's: swallowed, not sent.
+    net.send(A, &ask(address4(C)));
+    assert!(net.got(A).is_empty() && net.wire.is_empty());
+
+    // A probe for a duplicate of it is not answered.
+    let probe = arp(mac(A), [0; 4], address4(B));
+    net.send(A, &eth(BROADCAST, mac(A), ARP, &probe));
+    assert!(net.got(A).is_empty() && net.wire.is_empty());
+}
+
+#[test]
+fn a_computed_ipv4_address_cannot_be_taken() {
+    let mut net = net4(Mode::Strict, &[A, B, C]);
+    // C speaks first, from B's address.
+    let packet = ipv4(address4(B), address4(A));
+    net.send(C, &eth(mac(A), mac(C), IPV4, &packet));
+    let claim = arp(mac(C), address4(B), address4(A));
+    // Put on the air directly: a liar does not run its own checks.
+    net.inject(A, &eth(BROADCAST, mac(C), ARP, &claim));
+    assert!(net.got(A).is_empty());
+    assert_eq!(net.stats(A).address_refused, 2);
+    // Nor any address of the range that is not its own.
+    let stray = ipv4([10, 64, 0, 1], address4(A));
+    net.send(C, &eth(mac(A), mac(C), IPV4, &stray));
+    assert!(net.got(A).is_empty());
+    // B's own is accepted.
+    net.send(B, &eth(mac(A), mac(B), IPV4, &packet));
+    assert_eq!(net.got(A).len(), 1);
+    // And the host cannot be steered into sending it elsewhere.
+    let n = net.wire.len();
+    let out = ipv4(address4(A), address4(B));
+    net.send(A, &eth(mac(C), mac(A), IPV4, &out));
+    assert_eq!(net.wire.len(), n);
+}
+
+/// With no range set, the addresses in it are ordinary ones.
+#[test]
+fn without_a_range_ipv4_goes_by_first_claim() {
+    let mut net = Net::new(Mode::Strict, &[A, B]);
+    let packet = ipv4(address4(B), address4(A));
+    net.send(A, &eth(mac(B), mac(A), IPV4, &packet));
+    assert_eq!(net.got(B).len(), 1);
+}
+
 /// Whatever arrives, cut short anywhere, nothing panics.
 #[test]
 fn truncated_frames_are_harmless() {
@@ -710,4 +801,130 @@ fn truncated_frames_are_harmless() {
             e.from_host(secs(1), &f[..n]);
         }
     }
+}
+
+/// Two identity seeds whose keys compute the same IPv4 address: about 2,500
+/// keys, by the birthday bound on 22 bits.
+fn colliding_seeds() -> [[u8; 32]; 2] {
+    static PAIR: std::sync::OnceLock<[[u8; 32]; 2]> = std::sync::OnceLock::new();
+    *PAIR.get_or_init(|| {
+        let seed = |n: u32| {
+            let mut s = [0x5a; 32];
+            s[..4].copy_from_slice(&n.to_be_bytes());
+            s
+        };
+        let mut seen = std::collections::HashMap::new();
+        (0..)
+            .find_map(|n| {
+                let key = Keypair::from_seed(&seed(n)).ed_pubkey();
+                let host = wayfinder_auth::computed_ipv4_host(&key);
+                seen.insert(host, n).map(|first| [seed(first), seed(n)])
+            })
+            .unwrap()
+    })
+}
+
+/// The certificate of the device, or of the person's session, holding `seed`.
+fn cert_of(seed: [u8; 32], user: bool) -> VerifiedCert {
+    let authority = authority();
+    let k = Keypair::from_seed(&seed);
+    let (mac, ed, x) = (k.derived_mac(), k.ed_pubkey(), k.x_pubkey());
+    let cert = if user {
+        authority.issue_user_cert(mac, ed, x, 0, 1000, false)
+    } else {
+        authority.issue_cert(mac, ed, x, 0, 1000)
+    };
+    authority
+        .trust_anchor()
+        .verify_cert(&cert, Clocked::At(1))
+        .unwrap()
+}
+
+/// A node holding `seed`, with the computed IPv4 range, in a mesh of `members`.
+fn ranged(seed: [u8; 32], members: &[VerifiedCert]) -> Encryptor {
+    let own = cert_of(seed, false);
+    let mut e = Encryptor::new(own.mac, Mode::Strict, secs(1)).ipv4_range(RANGE);
+    e.sync(&MeshView {
+        own: Some(OwnIdentity {
+            seed,
+            mesh: authority().trust_anchor(),
+        }),
+        members: members.to_vec(),
+    });
+    e
+}
+
+fn shared_address(seed: [u8; 32]) -> [u8; 4] {
+    computed_ipv4(RANGE, &cert_of(seed, false).ed_pubkey).octets()
+}
+
+/// Whether `e` gives its host a broadcast from `by` sent from `from`.
+fn accepts(e: &mut Encryptor, by: &VerifiedCert, from: [u8; 4]) -> bool {
+    let frame = eth(BROADCAST, by.mac, IPV4, &ipv4(from, [255; 4]));
+    !e.from_mesh(secs(1), &frame).host.is_empty()
+}
+
+/// The MAC `e` answers its host's ARP for `target` with.
+fn resolves(e: &mut Encryptor, target: [u8; 4]) -> Option<Mac> {
+    let own = e.own_mac;
+    let frame = eth(BROADCAST, own, ARP, &arp(own, [10, 64, 0, 1], target));
+    let out = e.from_host(secs(1), &frame);
+    out.host.first().map(|f| Mac(f[6..12].try_into().unwrap()))
+}
+
+#[test]
+fn a_second_member_with_a_taken_ipv4_address_does_not_get_it() {
+    let [one, two] = colliding_seeds();
+    let (first, second) = (cert_of(one, false), cert_of(two, false));
+    let shared = shared_address(one);
+    let mut e = ranged([A; 32], &[first]);
+    e.sync(&MeshView {
+        own: Some(OwnIdentity {
+            seed: [A; 32],
+            mesh: authority().trust_anchor(),
+        }),
+        members: vec![first, second],
+    });
+    assert!(accepts(&mut e, &first, shared));
+    assert!(!accepts(&mut e, &second, shared));
+    assert_eq!(resolves(&mut e, shared), Some(first.mac));
+}
+
+#[test]
+fn two_members_seen_together_with_one_ipv4_address_both_lose_it() {
+    let [one, two] = colliding_seeds();
+    let (first, second) = (cert_of(one, false), cert_of(two, false));
+    let shared = shared_address(one);
+    let mut e = ranged([A; 32], &[first, second]);
+    assert!(!accepts(&mut e, &first, shared));
+    assert!(!accepts(&mut e, &second, shared));
+    assert_eq!(resolves(&mut e, shared), None);
+}
+
+#[test]
+fn a_member_does_not_get_this_nodes_own_ipv4_address() {
+    let [one, two] = colliding_seeds();
+    let other = cert_of(two, false);
+    let mut e = ranged(one, &[other]);
+    assert!(!accepts(&mut e, &other, shared_address(one)));
+    assert_eq!(resolves(&mut e, shared_address(one)), None);
+}
+
+/// A person picks the key they sign in with, so they could pick one that
+/// computes a device's address.
+#[test]
+fn a_session_certificate_has_no_computed_ipv4_address() {
+    let [one, two] = colliding_seeds();
+    let shared = shared_address(one);
+    let session = cert_of(two, true);
+    let mut e = ranged([A; 32], &[session]);
+    assert!(!accepts(&mut e, &session, shared));
+    assert_eq!(resolves(&mut e, shared), None);
+
+    // Nor does it take the address from the device.
+    let device = cert_of(one, false);
+    let mut e = ranged([A; 32], &[device, session]);
+    assert!(accepts(&mut e, &device, shared));
+    assert!(!accepts(&mut e, &session, shared));
+    assert_eq!(resolves(&mut e, shared), Some(device.mac));
 }
