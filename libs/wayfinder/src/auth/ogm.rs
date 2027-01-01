@@ -119,11 +119,8 @@ impl<
     /// `tvlv_len` to cover the added records.  Returns `None` if the OGM is
     /// malformed or `buf` lacks room for the additions.
     ///
-    /// Emits the full cert ([`TvlvType::Cert`]) on every OGM. Use
-    /// [`augment_ogm_lazy`](Self::augment_ogm_lazy) instead when
-    /// `lazy_cert_distribution` is enabled, to emit an 8-byte fingerprint
-    /// instead — see that method for details; the two are otherwise
-    /// identical (same signed message, same revocation attachment).
+    /// Emits the full cert ([`TvlvType::Cert`]) on every OGM, except as
+    /// below. This is what every node's OGMs are built by.
     ///
     /// `iface_idx` is the interface the OGM is built for: it carries
     /// revocations only if a neighbour there lacks one (design 68 §3.4). If one
@@ -137,6 +134,11 @@ impl<
             .map(|(len, _)| len)
     }
 
+    /// **No node emits this form any more** (wf-xz06 removed the setting that
+    /// chose it). It stays only so the tests can build what a node of an older
+    /// release sends, which this one still accepts and answers a `CertReq`
+    /// for. Removing it, and the schedule only it reads, is wf-o9pd.
+    ///
     /// The lazy-cert-distribution counterpart to
     /// [`augment_ogm`](Self::augment_ogm): appends an 8-byte cert
     /// fingerprint ([`TvlvType::CertFp`]) instead of the full 156-byte cert,
@@ -649,6 +651,7 @@ impl<
             held_until: 0,
             cert_heard: 0,
             direct_until,
+            direct_ifaces: 0,
         };
         let _ = self.admit_neighbor(keys, relayed);
 

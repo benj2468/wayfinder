@@ -350,9 +350,9 @@ or a `want_nonce` — and carries a fresh `resp_nonce` of its own.
   `wrap(SK)` is ChaCha20-Poly1305 under `K_wrap` with a zero nonce and the
   message header as AAD. The zero nonce is safe only because `K_wrap` is
   single-use, which three rules make true on every path: each `KeyResp`
-  *transmission* draws a fresh `resp_nonce` (a retransmit resends the identical
-  cached bytes, never a re-encryption); a node answers a given request nonce
-  at most once, replaying its cached response to duplicates; and message 3
+  *transmission* draws a fresh `resp_nonce`; a node answers a given request
+  nonce at most once and ignores a duplicate (nothing is cached or resent,
+  §4.3.1); and message 3
   answers `want_nonce` with B's own fresh `resp_nonce`, so it has a fresh
   value of its own in the derivation. Without the last rule, B answering one
   `want` twice — a retransmit, a duplicated radio frame, or a replayed
@@ -383,11 +383,11 @@ or a `want_nonce` — and carries a fresh `resp_nonce` of its own.
   wrapped under `W`, which the forger cannot compute. What it costs is the
   responder's CPU and airtime — a first-contact request means an Ed25519
   verify (tens of milliseconds on an M4) and one X25519, and a 42 B request
-  draws a 114–262 B response — so the limits are explicit (§5.2): a backoff
-  per requester fingerprint, a per-interface budget, and no per-request state
-  at the responder. The `want_nonce` is `PRF(secret, B, req_nonce, time
-  bucket)`, so a responder can check message 3 without having stored
-  anything for the forged requests that never complete.
+  draws a 114–262 B response — so the limits are explicit (§5.2): design 70
+  §3.3's per-interface budget, and no per-request state at the responder
+  beyond one slot per certified neighbour. The `want_nonce` is an ordinary
+  outstanding request of the responder's, held in that neighbour's slot
+  (§4.3.1).
 - **The request names the key id it wants**, taken from the frame that
   triggered it. A responder answers only for its current key; if the wanted
   key id is older, the response says which key id superseded it, and the
@@ -396,7 +396,8 @@ or a `want_nonce` — and carries a fresh `resp_nonce` of its own.
 - **Certificates ride along on first contact.** The requester attaches its
   certificate unless it has completed an exchange with that peer since boot. A
   responder that no longer holds the requester's cert (its `NeighborKeys` entry
-  was evicted) answers `NeedCert`, and the requester retries with it. A
+  was evicted) answers `NeedCert`, and the requester retries with it, under
+  the same request nonce and once per request (§4.3.1). A
   certificate learned here is fed into `OgmAuth`'s verified cache, so
   `OgmAuth` needs no `CertReq` for that neighbor. When a cert is attached, the
   fingerprint is omitted (it is derived from the cert).
@@ -441,6 +442,59 @@ messages instead of three.
 stage a reply. A `NoSA` drop queues a `KeyReq` for the tick after it, subject
 to the rate limits. Both go out as one-hop frames on the interface they
 concern, through the same sink as everything else, and are never forwarded.
+
+### 4.3.1 As built (wf-l5cy)
+
+`libs/wayfinder-linksec` departs from the text above in eight places. Each is
+the rule the crate follows, and its tests pin it.
+
+1. **A repeated `KeyReq` or `KeyResp` is ignored; nothing is cached or
+   resent.** A recorded message must cost no airtime on any later day, and a
+   cache of answers is per-request state a forger can fill. What it costs: a
+   lost answer is recovered only by the requester's own retry, after
+   `RETRY_MS` (5 s) and under a new nonce (wf-qft1).
+2. **A certificate from a MAC that is not a neighbour on that interface is
+   answered at most once per refill period and interface**, with no peer
+   slot, no budget, no request of ours and no place in the certificate cache.
+   A rebooted node holds no neighbour certificates yet and must still be
+   answered; but member certificates cross the air in the clear, so any of
+   them can be replayed from its member's MAC, and a slot per stranger would
+   let a replayer fill the table.
+3. **The `want_nonce` is an ordinary outstanding request**, not a PRF. State
+   is already bounded by one slot per certified neighbour, so the PRF saved
+   nothing. What it costs: a forged 46 B `KeyReq` from a neighbour's MAC
+   spends one of the victim's *requests* as well as one answer, and holds the
+   victim's own request to that neighbour back for `RETRY_MS`.
+4. **Design 70 §3.3's per-interface budget replaces the per-fingerprint
+   backoff**, as that design decided: a per-source limit means nothing
+   against forged sources.
+5. **A `NeedCert` retry spends no budget, once per request, and keeps the
+   request's nonce.** A `NeedCert` is unauthenticated and its nonce went out
+   in the clear, so a retry under a new nonce let one forged 33 B `NeedCert`
+   void the genuine answer in flight. `K_wrap` stays single-use because the
+   answer draws a fresh `resp_nonce`.
+6. **Every interface re-keys on any new revocation**, not only those where
+   the revoked node held our key: this node cannot tell for certain who holds
+   it (a key can be relayed, or heard on an interface it was not sent on).
+   The cost is one round trip per neighbour per revocation.
+7. **A neighbour is a neighbour only on the interface its adverts are heard
+   on** (`Membership::neighbor(iface, mac)`). Otherwise an outsider forging
+   frames on interface 1 from the MACs of interface 0's neighbours takes
+   interface 1's slots and budget, and the real neighbours find the table
+   full.
+8. **A signature check is paid for before it is made.** A `KeyReq` carrying a
+   certificate we do not hold spends the answer it would earn (the stranger's
+   answer, for a MAC that is not a neighbour) before the Ed25519 verify, so a
+   flood of spoiled certificates costs one verify per budget. A `KeyResp`
+   gets one such verify per outstanding request: its nonce is in the clear
+   until the answer lands. What it costs: while a neighbour's renewed
+   certificate is not yet the one we hold, an outsider who heard our request
+   spends that verify with one spoiled copy of the answer, and the genuine
+   answer is then refused (`RateLimited`). We ask again only after the
+   neighbour's answer budget refills, up to 5 minutes later: wf-qft1's lost
+   answer, on demand. No limit on unpaid verifies avoids it, since the
+   forger can spend any such limit first. An answer whose certificate we
+   already hold is never checked, so a forgery cannot void it.
 
 ### 4.4 Nonce uniqueness without persistence
 
@@ -536,10 +590,10 @@ interface's `LinkErrors` alarm.
 
 ### 4.7 Rekey
 
-- **On a neighbor's revocation:** drop every SA whose installing
+- **On a new revocation:** drop every SA whose installing
   certificate's fingerprint is the revoked one — by fingerprint, not by MAC —
-  mint a new sender key on every interface where the revoked node held ours,
-  and switch to it. Remaining neighbors get `NoSA` on the next frame and pull
+  mint a new sender key on every interface (§4.3.1, item 6), and switch to
+  it. Remaining neighbors get `NoSA` on the next frame and pull
   the new key; the revoked node's `KeyReq` is refused because its certificate
   is revoked. Each neighbor loses one round trip of frames per rekey, which
   revocation can afford.
@@ -724,9 +778,13 @@ duty-cycled band, in both directions:
   Per-`src` limits mean nothing against forged sources, which is why the
   budget is per interface.
 - **Forged `KeyReq`s** naming any member's public fingerprint draw a response
-  several times their size. The responder backs off per requester
-  fingerprint and keeps no per-request state (the stateless `want_nonce`,
-  §4.3), so forged requests cannot fill the in-flight table.
+  several times their size. The responder answers within the per-interface
+  budget, answers a request nonce once, and keeps state only in the slot of a
+  neighbour certified on that interface (§4.3.1), so forged requests cannot
+  fill the in-flight table. A certificate it does not hold is paid for from
+  that budget before its signature is checked.
+- **Forged `NeedCert`s** cost nothing: the retry is once per request, under
+  the same nonce, so the genuine answer still opens.
 
 An attacker who keeps transmitting can still delay genuine joins for as long
 as they transmit — that is jamming at the protocol layer, and it is not
@@ -1294,8 +1352,8 @@ budget, and the sim's crowded-LoRa scenarios (§9, rate limits) should carry it.
   X25519;
 - `want` completes the reverse direction in the third message, under B's own
   fresh `resp_nonce`;
-- B answering the same `want` twice sends identical cached bytes, never a
-  second wrap;
+- a repeated request, `want` or response gets no second answer, at once or
+  after the budget refills;
 - a response whose certificate's MAC is not the frame's `src` → refused, in
   both directions;
 - of two responses to one `(src, port)`, only the newest request's installs an
@@ -1303,11 +1361,14 @@ budget, and the sim's crowded-LoRa scenarios (§9, rate limits) should carry it.
 - revocation drops SAs by installing-certificate fingerprint;
 - a request for a superseded key id is answered with the current one, and the
   requester does not pull for the stale id again;
-- `NeedCert` → retry with the certificate → success;
+- `NeedCert` → retry with the certificate → success; a forged `NeedCert`
+  does not void the answer in flight;
+- a neighbour on one interface takes no slot or budget on another;
+- a flood of spoiled certificates costs one signature check per budget;
 - the wrap label differs from `frame_tag`'s (property test: the same pairwise
   key gives unrelated outputs);
 - a `KeyReq` flood from forged requesters creates no responder state and is
-  limited per requester fingerprint and per interface;
+  limited by the per-interface budget;
 - a single forged `NoSA` frame triggers no `KeyReq`;
 - installing a newer key for a `(src, port)` retires the older SA.
 

@@ -796,6 +796,14 @@ pub struct NeighborKeys {
     /// Weaker than `held_until`, which nothing can displace: anyone on the
     /// link can replay an OGM under its originator's address.
     direct_until: u32,
+    /// The interfaces this neighbour's own OGMs have arrived on directly, one
+    /// bit per `iface_idx`, for design 70 §3.3: a hop-by-hop key is exchanged
+    /// only with a neighbour on the interface it is heard on. Read only while
+    /// `direct_until` is ahead. shortcut: a bit is not cleared while the
+    /// neighbour is still heard directly on another interface, so one that
+    /// moved keeps the old one until it goes quiet everywhere; keep a time per
+    /// interface if that matters.
+    direct_ifaces: u8,
 }
 
 /// One next-hop proof challenge this node has issued and not yet resolved.

@@ -92,7 +92,6 @@ where
 fn project(record: &NodeRecord) -> NodeSettings {
     NodeSettings {
         require_auth: record.require_auth,
-        lazy_cert_distribution: record.lazy_cert_distribution,
         identity: record
             .cert
             .zip(record.trust_anchor)
@@ -133,7 +132,6 @@ fn project(record: &NodeRecord) -> NodeSettings {
 fn apply(base: &NodeRecord, settings: &NodeSettings) -> Result<NodeRecord, String> {
     let mut next = base.clone();
     next.require_auth = settings.require_auth;
-    next.lazy_cert_distribution = settings.lazy_cert_distribution;
 
     if let Some(identity) = &settings.identity {
         next.seed = fixed(&identity.seed, "seed")?;
