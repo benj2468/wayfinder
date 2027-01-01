@@ -164,6 +164,11 @@ gates:
     note: "Merged, this code runs in jobs that hold credentials. Look for a secret printed, moved or made readable by more jobs, an unpinned download, a check made easier to pass, and a limit on an agent loosened without Ben having asked."
 # wipPerRole is 6, not 3, while Claude's usage limits are doubled (until
 # 2027-01-03). Put it back to 3 then.
+# Once a week the infra-engineer, whose lane holds .crew/ and scripts/agents/,
+# reads a digest of the week's runs (failures, blocks, the longest and
+# costliest sessions) and fixes the causes in one PR, or files what only crew
+# can fix as a bean for Ben to carry there.
+retro: {role: infra}
 limits: {wipPerRole: 6, roundsPerCycle: 3, restartsPerCycle: 1, runTimeout: 90m}
 schedule:
   # Hardware freeze, 2026-12-19 to 2027-01-02: Ben has no boards, so the
@@ -188,3 +193,5 @@ schedule:
   infra: "10 1-23/2 * * *"
   poke: "*/3 * * * *"
   sweep: "30 23 * * *"
+  # The weekly retro (below): Mondays, in footprint's even-hour :10 slot.
+  retro: "10 8 * * 1"
