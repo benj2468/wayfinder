@@ -609,8 +609,27 @@ apart as in §6:
 
 Both are `HELD`. The rest of the battery and the simulator's suite are unchanged.
 
+**What it does not cover.** Step 2 protects the asking node's own forwarding,
+and the table measures only that (`field` to `hq`). A vouch clears the mark on
+the asker's path but does not re-flood the number, so when the router's hold
+has already passed the forged copy on, the asker's neighbours see its route at
+TQ 0 / given up for that number; in this attack every number is forged, so that
+can repeat each number. What a node behind `field` delivers is not measured
+yet: `wf-upty` measures it, and names re-flooding the vouched number in
+`note_route_vouch` as the fix if it falls short.
+
+**Tests.** The engine's rules are `libs/batman/src/route_vouch_tests.rs`; the
+router's guards around them (auth off, a `dst` that is not this node, the link
+gates, the interface a question and a vouch leave on) are
+`libs/wayfinder/src/route_query_tests.rs`; the tag that keeps an outsider from
+asking, vouching or replaying a vouch is
+`a_route_query_passes_only_under_a_fresh_genuine_tag` in
+`wayfinder-driver-core`.
+
 **What it costs.** On the WL55, measured locally against `main` at `336cbec9`:
 2,644 B of flash and 172 B of statics, of which 176 B is the four questions and
-four vouches in the engine. Its budget rises by that, rounded up. The drops log
+four vouches in the engine. CI measured flash 236,520 and statics 33,600 at
+`361686b9`, under the old budget by 1,048 B and 192 B; the budget rises to
+240,640 and 34,048 to restore headroom, under §9 decision 7. The drops log
 through `trace_drop`: eight callsites with fields cost 2.1 KB more.
 
