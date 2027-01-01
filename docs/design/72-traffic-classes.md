@@ -225,7 +225,7 @@ older ones carry it unread.
 - **The receiver never acts on the tag.** Its host sees only what was sealed.
 - **The tag goes on before `pack_tracked_data`**, so on tracked data a relay that rewrites it makes the frame count
   as lost.
-- **The interface's MTU drops by 38**, not design 70's 34. The host does not know the class, so a full-size urgent
+- **The interface's MTU drops by 26**, not design 70's 22. The host does not know the class, so a full-size urgent
   or bulk frame would otherwise be 4 bytes too long.
 
 It tells anyone in range which frames are urgent. They can already see who sends to whom, when and how much.

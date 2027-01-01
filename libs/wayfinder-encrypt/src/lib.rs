@@ -15,6 +15,7 @@ mod addr;
 mod claims;
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::net::Ipv6Addr;
 use std::net::SocketAddr;
@@ -29,6 +30,7 @@ use gotatun_noise::rate_limiter::RateLimiter;
 use gotatun_packet::Packet;
 use gotatun_packet::WgKind;
 use interfaces::frame::Mac;
+use interfaces::frame::SEALED_DATA_PREFIX;
 use wayfinder_alarm::AlarmKind;
 use wayfinder_alarm::NodeId;
 use wayfinder_alarm::Severity;
@@ -54,9 +56,15 @@ pub use addr::computed_address;
 /// experimental number. A constant, so that two nodes cannot disagree.
 pub const SEALED_ETHERTYPE: u16 = 0x88B6;
 
-/// What sealing adds to a frame: WireGuard's 32 bytes and the EtherType that
-/// moved inside. The interface's MTU drops by this.
-pub const OVERHEAD: u16 = 34;
+/// What sealing adds to a frame: WireGuard's 32 bytes, the EtherType that
+/// moved inside and the one that marks it sealed, less the two MACs, which are
+/// not sent. The interface's MTU drops by this.
+pub const OVERHEAD: u16 = 22;
+
+/// The most receiver indices kept for a session. Every handshake message made
+/// takes a new one, about 18 while an unanswered handshake is retried, and the
+/// session in use must not be pushed out by them.
+const INDICES: usize = 32;
 
 /// The most members sealed for at once (design 70 §6).
 // shortcut: a host's router knows up to 1024 members, and those past this many
@@ -102,11 +110,28 @@ pub struct MeshView {
     pub members: Vec<VerifiedCert>,
 }
 
-/// Frames to write, each a whole Ethernet frame.
+/// One frame for the router.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToMesh {
+    /// `Some` for a sealed data message: the member to unicast `bytes` to.
+    /// `None` when `bytes` is a whole Ethernet frame, which names its own.
+    pub to: Option<Mac>,
+    /// The frame or payload.
+    pub bytes: Vec<u8>,
+}
+
+impl ToMesh {
+    /// A whole Ethernet frame.
+    fn frame(bytes: Vec<u8>) -> Self {
+        Self { to: None, bytes }
+    }
+}
+
+/// Frames to write.
 #[derive(Debug, Default)]
 pub struct Out {
     /// For the router, as if the host had sent them.
-    pub mesh: Vec<Vec<u8>>,
+    pub mesh: Vec<ToMesh>,
     /// For the host's TAP.
     pub host: Vec<Vec<u8>>,
 }
@@ -145,6 +170,9 @@ struct Session {
     key: [u8; 32],
     /// When the last handshake message was accepted.
     handshake_at: Option<Duration>,
+    /// The indices this node gave in its handshake messages. A data message
+    /// names one of them, which is all that says who sent it.
+    indices: VecDeque<u32>,
 }
 
 impl Session {
@@ -160,6 +188,7 @@ impl Session {
             ),
             key,
             handshake_at: None,
+            indices: VecDeque::new(),
         }
     }
 }
@@ -206,7 +235,8 @@ fn header(dst: Mac, src: Mac, ethertype: u16) -> Vec<u8> {
     f
 }
 
-/// A sealed frame or key message for `dst`.
+/// A handshake, cookie or key message for `dst`, behind its Ethernet header:
+/// no session says yet who sent it.
 fn sealed(dst: Mac, src: Mac, payload: &[u8]) -> Vec<u8> {
     let mut f = header(dst, src, SEALED_ETHERTYPE);
     f.extend(payload);
@@ -215,6 +245,37 @@ fn sealed(dst: Mac, src: Mac, payload: &[u8]) -> Vec<u8> {
 
 fn wg_bytes(packet: WgKind) -> BytesMut {
     BytesMut::from(&Packet::from(packet)[..])
+}
+
+/// WireGuard's message `packet` for `dst`. A data message goes without MACs:
+/// the mesh header names `dst`, and its receiver index names the sender.
+fn wg_message(dst: Mac, own: Mac, packet: WgKind, indices: &mut VecDeque<u32>) -> ToMesh {
+    let data = matches!(packet, WgKind::Data(_));
+    // A handshake's `sender_idx` is what the peer's data will name.
+    let index = matches!(packet, WgKind::HandshakeInit(_) | WgKind::HandshakeResp(_));
+    let bytes = wg_bytes(packet);
+    if data {
+        let mut payload = SEALED_ETHERTYPE.to_be_bytes().to_vec();
+        payload.extend_from_slice(&bytes);
+        return ToMesh {
+            to: Some(dst),
+            bytes: payload,
+        };
+    }
+    if index && let Some(i) = receiver_index(&bytes) {
+        if indices.len() == INDICES {
+            indices.pop_front();
+        }
+        indices.push_back(i);
+    }
+    ToMesh::frame(sealed(dst, own, &bytes))
+}
+
+/// The index at offset 4 of a WireGuard message: `sender_idx` of a handshake,
+/// `receiver_idx` of a data message.
+fn receiver_index(message: &[u8]) -> Option<u32> {
+    let (index, _) = message.get(4..)?.split_first_chunk::<4>()?;
+    Some(u32::from_le_bytes(*index))
 }
 
 /// Seal `frame`, a whole Ethernet frame for `dst`, under its session.
@@ -231,12 +292,9 @@ fn seal(
     let inner = Packet::from_bytes(BytesMut::from(&frame[12..]));
     // An MTU of the packet's own length: no padding, for airtime.
     let len = u16::try_from(inner.len()).unwrap_or(u16::MAX);
-    if let Some(p) = peer
-        .session(device, key)
-        .tunn
-        .handle_outgoing_packet(inner, || len)
-    {
-        out.mesh.push(sealed(dst, own, &wg_bytes(p)));
+    let session = peer.session(device, key);
+    if let Some(p) = session.tunn.handle_outgoing_packet(inner, || len) {
+        out.mesh.push(wg_message(dst, own, p, &mut session.indices));
     }
 }
 
@@ -347,7 +405,7 @@ impl Encryptor {
             return;
         }
         self.stats.plain_out += 1;
-        out.mesh.push(frame);
+        out.mesh.push(ToMesh::frame(frame));
     }
 
     /// A frame the host sent.
@@ -382,7 +440,7 @@ impl Encryptor {
         }
         // Broadcast and multicast are for the hop-by-hop half (wf-b7rd).
         if is_group(dst) {
-            out.mesh.push(frame.to_vec());
+            out.mesh.push(ToMesh::frame(frame.to_vec()));
             return out;
         }
         let Some(j) = &mut self.joined else {
@@ -415,7 +473,8 @@ impl Encryptor {
                 }
             }
             Outgoing::Queued { request } => {
-                out.mesh.extend(request.map(|r| sealed(dst, src, &r)));
+                out.mesh
+                    .extend(request.map(|r| ToMesh::frame(sealed(dst, src, &r))));
             }
             Outgoing::Plain(frame) => self.plain(frame, &mut out),
             Outgoing::Dropped => self.stats.unsent += 1,
@@ -441,9 +500,43 @@ impl Encryptor {
         }
     }
 
-    /// A frame the router delivered to this node.
+    /// A sealed data message: the session its index belongs to says who sent
+    /// it.
+    fn open_data(&mut self, now: Duration, message: &[u8], out: &mut Out) {
+        let sender = self
+            .joined
+            .as_ref()
+            .zip(receiver_index(message))
+            .and_then(|(j, index)| {
+                j.peers
+                    .iter()
+                    .find(|(_, p)| {
+                        p.session
+                            .as_ref()
+                            .is_some_and(|s| s.indices.contains(&index))
+                    })
+                    .map(|(mac, _)| *mac)
+            });
+        match sender.map(|src| (src, self.open(now, src, message, out))) {
+            Some((src, Ok(Some(inner)))) => self.deliver(now, src, inner, out),
+            Some((_, Ok(None))) => {}
+            Some((_, Err(()))) | None => {
+                self.stats.unopened += 1;
+                tracing::trace!("drop: data message did not open");
+            }
+        }
+    }
+
+    /// What the router delivered to this node: a sealed data message, or an
+    /// Ethernet frame.
     pub fn from_mesh(&mut self, now: Duration, frame: &[u8]) -> Out {
         let mut out = Out::default();
+        if frame.starts_with(&SEALED_DATA_PREFIX) {
+            if let Some(message) = frame.get(2..) {
+                self.open_data(now, message, &mut out);
+            }
+            return out;
+        }
         let Some((dst, src, ethertype, payload)) = parse(frame) else {
             return out;
         };
@@ -459,13 +552,18 @@ impl Encryptor {
             }
             return out;
         }
-        // WireGuard does not cover the MACs, which cross every relay.
+        // Nothing covers the MACs of a handshake, which cross every relay.
         if dst != self.own_mac {
             self.stats.wrong_dst += 1;
             tracing::trace!(?src, ?dst, "drop: sealed frame for another node");
             return out;
         }
-        match self.open(now, src, payload, &mut out) {
+        // A data message has no MACs: one that does is not ours.
+        let opened = match payload {
+            [4, ..] => Err(()),
+            _ => self.open(now, src, payload, &mut out),
+        };
+        match opened {
             Ok(Some(inner)) => self.deliver(now, src, inner, &mut out),
             Ok(None) => {}
             Err(()) => {
@@ -495,7 +593,8 @@ impl Encryptor {
             if got.key_changed {
                 peer.session = None;
             }
-            out.mesh.extend(got.answer.map(|a| sealed(src, own, &a)));
+            out.mesh
+                .extend(got.answer.map(|a| ToMesh::frame(sealed(src, own, &a))));
             while let Some(frame) = got.ready.pop_front() {
                 if let Some(key) = j.swap.peer_key(src) {
                     seal(peer, &j.device, key, src, own, &frame, out);
@@ -517,7 +616,8 @@ impl Encryptor {
         {
             Ok(message) => message,
             Err(TunnResult::WriteToNetwork(cookie)) => {
-                out.mesh.push(sealed(src, own, &wg_bytes(cookie)));
+                out.mesh
+                    .push(ToMesh::frame(sealed(src, own, &wg_bytes(cookie))));
                 return Ok(None);
             }
             Err(_) => return Err(()),
@@ -531,7 +631,8 @@ impl Encryptor {
                     peer.session(&j.device, peer_key);
                 }
                 Handshake::Drop { request } => {
-                    out.mesh.extend(request.map(|r| sealed(src, own, &r)));
+                    out.mesh
+                        .extend(request.map(|r| ToMesh::frame(sealed(src, own, &r))));
                     return Ok(None);
                 }
             }
@@ -546,10 +647,11 @@ impl Encryptor {
             // Only the handshake is answered, so one was accepted.
             TunnResult::WriteToNetwork(reply) => {
                 session.handshake_at = Some(now);
-                out.mesh.push(sealed(src, own, &wg_bytes(reply)));
+                out.mesh
+                    .push(wg_message(src, own, reply, &mut session.indices));
                 // No padding here either.
                 for p in session.tunn.get_queued_packets(|| 0) {
-                    out.mesh.push(sealed(src, own, &wg_bytes(p)));
+                    out.mesh.push(wg_message(src, own, p, &mut session.indices));
                 }
                 Ok(None)
             }
@@ -588,13 +690,16 @@ impl Encryptor {
             }
             // An error means the session ran out, which the next frame renews.
             if let Ok(Some(p)) = session.tunn.update_timers() {
-                out.mesh.push(sealed(*mac, own, &wg_bytes(p)));
+                out.mesh
+                    .push(wg_message(*mac, own, p, &mut session.indices));
             }
         }
         let mut plain = Vec::new();
         while let Some(due) = j.swap.poll(now) {
             match due {
-                Due::Request { dst, request } => out.mesh.push(sealed(dst, own, &request)),
+                Due::Request { dst, request } => {
+                    out.mesh.push(ToMesh::frame(sealed(dst, own, &request)));
+                }
                 Due::GaveUp {
                     plain: mut frames, ..
                 } => {

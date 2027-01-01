@@ -129,6 +129,10 @@ impl TrafficClass {
         const ICMPV6: u8 = 58;
         let normal = (Self::Normal, false);
         let Some(frame) = frame else { return normal };
+        // Not an Ethernet frame: offset 12 holds part of a counter.
+        if frame.starts_with(&interfaces::frame::SEALED_DATA_PREFIX) {
+            return normal;
+        }
         let be16 = |at: usize| {
             frame
                 .get(at..at + 2)

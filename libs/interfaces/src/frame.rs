@@ -6,6 +6,11 @@ use zerocopy::IntoBytes;
 use zerocopy::KnownLayout;
 use zerocopy::byteorder::network_endian::U16;
 
+/// How a sealed data message starts, as a mesh unicast payload (design 70
+/// §3.2): the sealed EtherType `0x88B6`, then WireGuard's data message type.
+/// It carries no MAC addresses, so nothing may read it as an Ethernet frame.
+pub const SEALED_DATA_PREFIX: [u8; 6] = [0x88, 0xB6, 4, 0, 0, 0];
+
 /// Upper bound, in bytes, on a fully-encapsulated link frame anywhere in the
 /// data path — the size every receive/transmit scratch buffer is cut to.
 ///

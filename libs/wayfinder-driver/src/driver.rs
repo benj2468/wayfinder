@@ -1426,14 +1426,14 @@ impl<
                     );
                     (now, out)
                 },
-                Ok(len) = local.recv(rx_buffer), if check_local => {
+                Ok((len, to)) = local.recv_to(rx_buffer), if check_local => {
                     trace!(len, "host device rx frame");
                     let now = woke_at();
                     let eth = &rx_buffer[..len];
                     let router = &mut shared.write().await.router;
                     router.set_auth_time(now, clock.wall(now));
                     (now, LoopOutput {
-                        mesh: plan_host_frame(now, router, snooper, eth, fan_out, tx_buffer),
+                        mesh: plan_host_frame(now, router, snooper, eth, to, fan_out, tx_buffer),
                         local: None,
                     })
                 },
@@ -2056,6 +2056,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             &mut self.shared.write().await.router,
             &mut self.snooper,
             eth,
+            None,
             &self.fan_out,
             &mut self.tx_buffer,
         );
@@ -2173,9 +2174,9 @@ impl<
             let mut progressed = false;
 
             // Host device: a frame the local host wants to put on the mesh.
-            let polled = self.local.recv(&mut self.rx_buffer).now_or_never();
+            let polled = self.local.recv_to(&mut self.rx_buffer).now_or_never();
             if let Some(result) = polled {
-                let len = result?;
+                let (len, to) = result?;
                 progressed = true;
                 let eth = self.rx_buffer[..len].to_vec();
                 let mesh = plan_host_frame(
@@ -2183,6 +2184,7 @@ impl<
                     &mut self.shared.write().await.router,
                     &mut self.snooper,
                     &eth,
+                    to,
                     &self.fan_out,
                     &mut self.tx_buffer,
                 );
@@ -2575,22 +2577,22 @@ fn plan_host_frame<R: RouterOps>(
     router: &mut R,
     snooper: &mut McastSnooper,
     eth: &[u8],
+    to: Option<Mac>,
     fan_out: &[Option<FanOut>],
     tx_buffer: &mut [u8],
 ) -> Vec<OutgoingFrame> {
-    if snooper.observe(eth) {
+    // With `to`, `eth` is not Ethernet (see `FrameIo::recv_to`).
+    if to.is_none() && snooper.observe(eth) {
         router.set_local_mcast_groups(now, &snooper.groups());
         wayfinder_driver_core::warn_undersized_links(router, fan_out);
     }
 
     let mut mesh: Vec<OutgoingFrame> = Vec::new();
-    if eth.len() < 14 {
-        return mesh;
-    }
-
-    let mut dst_mac = [0u8; 6];
-    dst_mac.copy_from_slice(&eth[0..6]);
-    let dst = Mac(dst_mac);
+    let dst = match (to, eth.get(..14).and_then(|h| h.first_chunk::<6>())) {
+        (Some(to), _) => to,
+        (None, Some(dst)) => Mac(*dst),
+        (None, None) => return mesh,
+    };
 
     // Locally originated frames flood out every interface (no ingress to omit).
     let flood = |router: &mut R, mesh: &mut Vec<OutgoingFrame>, buf: &mut [u8]| {

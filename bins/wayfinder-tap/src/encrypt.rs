@@ -20,6 +20,7 @@ use wayfinder_driver::FrameIo;
 use wayfinder_encrypt::Encryptor;
 use wayfinder_encrypt::MeshView;
 use wayfinder_encrypt::OwnIdentity;
+use wayfinder_encrypt::ToMesh;
 
 /// How often the engine's timers run.
 const TICK_EVERY: Duration = Duration::from_millis(250);
@@ -35,7 +36,7 @@ struct State {
     engine: Encryptor,
     /// Frames for the router that the host did not just send: handshakes,
     /// answers, and frames that waited for a session.
-    to_mesh: VecDeque<Vec<u8>>,
+    to_mesh: VecDeque<ToMesh>,
 }
 
 /// The engine, shared by the TAP wrapper and [`run`].
@@ -62,7 +63,7 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn queue(&self, state: &mut State, frames: Vec<Vec<u8>>) {
+    fn queue(&self, state: &mut State, frames: Vec<ToMesh>) {
         if frames.is_empty() {
             return;
         }
@@ -84,14 +85,20 @@ pub struct Encrypted<F> {
 
 #[async_trait]
 impl<F: FrameIo> FrameIo for Encrypted<F> {
-    async fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+    /// Not offered: a sealed frame cannot be returned without the node it is
+    /// for.
+    async fn recv(&self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    async fn recv_to(&self, buf: &mut [u8]) -> std::io::Result<(usize, Option<Mac>)> {
         loop {
             let queued = self.shared.lock().to_mesh.pop_front();
-            if let Some(frame) = queued {
+            if let Some(ToMesh { to, bytes: frame }) = queued {
                 match buf.get_mut(..frame.len()) {
-                    Some(to) => {
-                        to.copy_from_slice(&frame);
-                        return Ok(frame.len());
+                    Some(slot) => {
+                        slot.copy_from_slice(&frame);
+                        return Ok((frame.len(), to));
                     }
                     None => {
                         tracing::debug!(len = frame.len(), "drop: frame larger than the buffer");

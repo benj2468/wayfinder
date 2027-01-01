@@ -1562,7 +1562,7 @@ fn sealed_mtu(mtu: u16) -> anyhow::Result<u16> {
     mtu.checked_sub(wayfinder_encrypt::OVERHEAD)
         .filter(|m| *m >= 1280)
         .with_context(|| {
-            format!("the TAP's mtu is {mtu}, and encryption needs at least 1314 (IPv6 needs 1280)")
+            format!("the TAP's mtu is {mtu}, and encryption needs at least 1302 (IPv6 needs 1280)")
         })
 }
 
@@ -1592,7 +1592,7 @@ mod tests {
         assert!(check_encryption(check, false, Some(&tap)).is_err());
         assert!(check_encryption(strict, true, Some(&raw)).is_err());
         assert!(check_encryption(check, true, Some(&raw)).is_ok());
-        assert_eq!(sealed_mtu(1400).unwrap(), 1366);
+        assert_eq!(sealed_mtu(1400).unwrap(), 1378);
         assert!(sealed_mtu(1300).is_err());
     }
 

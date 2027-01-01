@@ -39,6 +39,12 @@ use interfaces::wire::frame_into_buf;
 pub trait FrameIo: Send + Sync {
     /// Receive one frame from the transport into `buf`, returning its length.
     async fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize>;
+    /// As [`recv`](Self::recv), for a host device that may name the node a
+    /// frame is for: with `Some`, `buf` holds no Ethernet frame but a payload
+    /// to unicast to that node as it is. A wrapper must forward this.
+    async fn recv_to(&self, buf: &mut [u8]) -> std::io::Result<(usize, Option<Mac>)> {
+        Ok((self.recv(buf).await?, None))
+    }
     /// Write one whole frame to the transport, returning the number of bytes
     /// written.
     async fn send(&self, buf: &[u8]) -> std::io::Result<usize>;
@@ -99,6 +105,9 @@ impl FrameIo for NullEgress {
 impl FrameIo for Box<dyn FrameIo> {
     async fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> {
         (**self).recv(buf).await
+    }
+    async fn recv_to(&self, buf: &mut [u8]) -> std::io::Result<(usize, Option<Mac>)> {
+        (**self).recv_to(buf).await
     }
     async fn send(&self, buf: &[u8]) -> std::io::Result<usize> {
         (**self).send(buf).await
