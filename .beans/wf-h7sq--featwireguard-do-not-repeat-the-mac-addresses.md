@@ -24,6 +24,8 @@ Done when every message type survives the round trip and the parser has a fuzz t
 - The mesh header names no source, so the receiver takes it from the session: each session keeps the receiver indices this node gave out in its handshakes.
 - Handshakes, cookie replies and `KeyReq`/`KeyAns` keep their Ethernet header. No session says yet who sent them, and the handshake limit and cookie reply need the source.
 - `FrameIo::recv_to` lets the host device name the node a payload is for. The traffic classifier treats a sealed data message as normal instead of reading a counter as its EtherType.
-- Fuzz target `sealed_frame` now feeds changed and truncated real data messages. `cargo fuzz run sealed_frame` for 45 s: 3857 runs, no crash.
-- `nix/tests/encryption.nix` was not run.
+- A data message up to 35 bytes may have been padded by Ethernet (`RawL2`), and nothing in it says its length, so the receiver also tries it shorter, down to a keepalive's 32 bytes (design 70 §3.2).
+- Fuzz target `sealed_frame` feeds changed and truncated real data messages. At a195debb, `cargo fuzz run sealed_frame` for 120 s: 10194 runs, no crash.
+- Callers: the driver reads the host device through `recv_to` in its loop (`libs/wayfinder-driver/src/driver.rs:1429`) and its drain (`driver.rs:2177`); the tap's `Encrypted::recv_to` (`bins/wayfinder-tap/src/encrypt.rs:94`) hands it each sealed message with the node it is for.
+- Round trip: every message type crosses the in-crate harness (`src/tests.rs`), and the key swap, handshakes and data each way cross two tick-driver routers and a relay (`tests/through_routers.rs`). `nix/tests/encryption.nix` was not run: this machine has no KVM.
 - Review: one index table is shared by all sessions, and a data message is tried under every session that lists its index, since a session also keeps freed ones.
