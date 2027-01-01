@@ -15,6 +15,17 @@ fn lens(frames: &[Frame]) -> Vec<usize> {
     frames.iter().map(|f| f.body.len() + LINK_HEADER).collect()
 }
 
+/// Flip the last signature byte of `whose` certificate in `f`.
+fn spoil(f: &mut Frame, whose: &Node) {
+    let cert = whose.members.cert.to_bytes();
+    let at = f
+        .body
+        .windows(cert.len())
+        .position(|w| w == cert)
+        .expect("the certificate travels in the frame");
+    f.body[at + cert.len() - 1] ^= 1;
+}
+
 /// Ask for `a`'s current key: the request `b` emits on hearing a frame.
 fn request(a: &mut Node, b: &mut Node, now: u64) -> Frame {
     let f = a.broadcast(b"x");
@@ -362,4 +373,90 @@ fn a_neighbor_with_no_key_goes_before_a_rekey() {
     // One request has refilled: it is C's, although B asks first.
     assert!(hub.hear(&b.broadcast(b"x"), 300_001).1.is_empty());
     assert_eq!(hub.hear(&c.broadcast(b"x"), 300_002).1.len(), 1);
+}
+
+/// A neighbour is one only on the interface its adverts are heard on, so
+/// frames forged in its name on another interface take no slot and no budget
+/// there (design 70 §3.3: one request and one answer per certified neighbour,
+/// for each interface).
+#[test]
+fn a_neighbor_heard_on_one_interface_is_a_stranger_on_another() {
+    let mut hub = node(2);
+    assert!(hub.sec.enable(1, RADIO));
+    let mut peers: Vec<Node> = (10..19).map(node).collect();
+    for p in &mut peers {
+        p.learn(&hub);
+        hub.learn(p);
+    }
+    for p in &mut peers {
+        let (got, out) = hub.hear_on(1, &p.broadcast(b"x"), 0);
+        assert_eq!(got, Err(Refusal::NoSa));
+        assert!(out.is_empty(), "no request on an interface it is not on");
+    }
+    for (i, p) in peers.iter_mut().enumerate() {
+        let (got, out) = hub.hear(&p.broadcast(b"y"), 1);
+        assert_eq!(got, Err(Refusal::NoSa), "neighbour {i}");
+        assert_eq!(out.len(), 1, "neighbour {i}");
+    }
+}
+
+/// A `NeedCert` carries only the request nonce, which went out in the clear,
+/// so a forged one must not void the answer already on its way.
+#[test]
+fn a_forged_need_cert_does_not_void_the_answer_in_flight() {
+    let (mut a, mut b) = pair();
+    exchange(&mut a, &mut b, 0);
+    a.sec.on_revocation([9; 8], 1);
+    let req = request(&mut a, &mut b, 400_000);
+    let (_, resp) = a.hear(&req, 400_000);
+    // What an outsider can send as `a`: the same bytes as a node that holds
+    // no certificate of `b`'s.
+    let mut blind = node_of(&authority(), 2, 2, RADIO);
+    let (_, need) = blind.hear(&req, 400_000);
+    assert_eq!(lens(&need), [33]);
+    let (got, retry) = b.hear(&need[0], 400_000);
+    assert_eq!(got, Ok(None));
+    assert_eq!(b.hear(&resp[0], 400_000).0, Ok(None));
+    assert!(b.hear(&a.broadcast(b"x"), 400_001).0.is_ok());
+    // And the retry is the request `a` has already answered.
+    assert_eq!(a.hear(&retry[0], 400_001).0, Err(Refusal::Unsolicited));
+}
+
+/// A certificate we do not hold costs a signature check. The check is paid
+/// from the budget its answer would spend, before it is made, whether the MAC
+/// is a neighbour's or a stranger's.
+#[test]
+fn a_flood_of_spoiled_certificates_costs_a_signature_check_only_within_the_budget() {
+    let (mut a, mut b) = pair();
+    let mut c = node(4);
+    c.learn(&a);
+    for asker in [&mut b, &mut c] {
+        let mut spoiled = request(&mut a, asker, 0);
+        spoil(&mut spoiled, asker);
+        for i in 0..200u32 {
+            let mut forged = spoiled.clone();
+            forged.body[10..14].copy_from_slice(&i.to_be_bytes());
+            assert!(a.hear(&forged, u64::from(i)).1.is_empty());
+        }
+    }
+    // One answer for the neighbour, one for a stranger.
+    assert_eq!(a.members.verifies.get(), 2);
+}
+
+/// The same for the answers to a request of ours: its nonce is in the clear
+/// until the answer lands, and a forged answer does not void the request.
+#[test]
+fn a_flood_of_spoiled_answers_costs_one_signature_check_per_request() {
+    let (mut a, mut b) = pair();
+    let req = request(&mut a, &mut b, 0);
+    let (_, resp) = a.hear(&req, 0);
+    // A certificate b does not hold: a's, renewed.
+    let mut spoiled = resp[0].clone();
+    spoil(&mut spoiled, &a);
+    let before = b.members.verifies.get();
+    for i in 0..200u64 {
+        assert!(b.hear(&spoiled, i).0.is_err());
+    }
+    assert_eq!(b.members.verifies.get() - before, 1);
+    assert_eq!(b.hear(&resp[0], 200).0, Ok(None));
 }
