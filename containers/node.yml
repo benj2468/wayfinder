@@ -26,6 +26,26 @@ server:
 # is guarding nothing here. Set it back to `true` (and grant CAP_SYS_TIME, or
 # run with `seccomp:unconfined`) if you add an `auth:` or `provider:` block.
 require_time_sync: false
+# Where what is installed over the management API is kept: the certificate this
+# node is enrolled with, above all. Without it a restart forgets the enrollment.
+runtime_state_path: /var/lib/wayfinder/settings.json
+# End-to-end encryption (design 70), off by default. To turn it on:
+#   1. Enroll this node first: dashboard -> Security -> "Join a mesh". A node
+#      with no certificate refuses to start with encryption on, so it cannot be
+#      enrolled that way round.
+#   2. Uncomment the line below and run
+#      `docker compose up -d --force-recreate node`. A plain `restart` can keep
+#      the old file: an editor that replaces it leaves the bind mount behind.
+# The node then logs "end-to-end encryption on; this node's computed address"
+# (`docker compose logs node`). If that line is missing, encryption is off. The
+# address in it is an IPv6 one nobody else can claim. Unicast between two
+# such nodes is sealed end to end; broadcast and multicast are still plain. The
+# default mode, `strict`, neither sends nor accepts unsealed unicast; use
+# `{mode: check}` while some of the mesh has it off. The TAP's MTU drops by 34.
+# In a container with a network namespace of its own (not `network_mode: host`),
+# also set the sysctl `net.ipv6.conf.all.disable_ipv6=0`.
+# containers/check-encryption.sh checks two nodes end to end.
+# encryption: {}
 links:
   # One raw-L2 mesh link (AF_PACKET, needs the container's NET_RAW cap — see
   # ../docker-compose.yml). `network_mode: host` there means `interface` names
