@@ -101,9 +101,10 @@ jobs:
           echo "::warning title=Simulation results regenerated::www/sim/data in the repository was computed from an older router; this run published freshly regenerated results instead. Commit a local 'just sim-export' to bring the repository's copy in step (until then every deploy regenerates)."
       # The sandbox (/sim/sandbox/, design 42) runs the router as a wasm module
       # that build-site.sh needs in dist/sandbox. The recipe also holds it to
-      # its size budget and runs its tests.
+      # its size budget and runs its tests. In `.#sandbox-wasm`, which skips
+      # the default shell's hook and its compile of `wayfinder-py`.
       - name: Build the sandbox's wasm module
-        run: nix develop --command just sandbox-wasm
+        run: nix develop .#sandbox-wasm --command just sandbox-wasm
       # build-site.sh refuses stale results and a missing sandbox module
       # itself, so neither can be published without the run going red.
       - run: ./scripts/build-site.sh dist/site
