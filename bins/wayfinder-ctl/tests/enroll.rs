@@ -526,6 +526,7 @@ fn write_csr(path: &std::path::Path, kp: &Keypair, token: &str) {
         ed_pubkey: kp.ed_pubkey().to_vec(),
         x_pubkey: kp.x_pubkey().to_vec(),
         enrollment_token: token.to_string(),
+        key_binding_sig: kp.key_binding_sig().to_vec(),
     };
     std::fs::write(path, serde_json::to_vec_pretty(&req).unwrap()).unwrap();
 }

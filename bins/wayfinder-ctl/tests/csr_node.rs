@@ -1045,6 +1045,7 @@ fn issue_for_node(
         ed_pubkey: node.ed_pubkey().to_vec(),
         x_pubkey: node.x_pubkey().to_vec(),
         enrollment_token: String::new(),
+        key_binding_sig: node.key_binding_sig().to_vec(),
     };
     std::fs::write(&request, serde_json::to_vec(&req).unwrap()).unwrap();
     cert::run(CertCommand::Approve {

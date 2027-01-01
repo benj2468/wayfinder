@@ -237,8 +237,7 @@ macro_rules! rpc_table {
         /// out of every firmware build.
         #[cfg(feature = "test-support")]
         pub fn every_request_kind() -> alloc::vec::Vec<RequestKind> {
-            use crate::wayfinder::v1alpha::*;
-            alloc::vec![$(RequestKind::$variant(<$request>::default())),+]
+            alloc::vec![$(RequestKind::$variant(::core::default::Default::default())),+]
         }
     };
 }
@@ -616,7 +615,7 @@ mod tests {
     use super::*;
     use crate::wayfinder::v1alpha::GetRoutingTableRequest;
     use crate::wayfinder::v1alpha::SetAuthRequest;
-    use crate::wayfinder::v1alpha::SubmitCsrRequest;
+    use alloc::boxed::Box;
 
     /// The table is the declaration site, so these spot-checks are about the
     /// *macro* projecting each field into the right classifier — not about the
@@ -635,7 +634,7 @@ mod tests {
         assert_eq!(request_facet(&write), RequestFacet::RouterWrite);
         assert!(!access_tiers(&write).contains(&AccessTier::Viewer));
 
-        let csr = RequestKind::SubmitCsr(SubmitCsrRequest::default());
+        let csr = RequestKind::SubmitCsr(Box::default());
         assert_eq!(request_facet(&csr), RequestFacet::Authority);
         assert_eq!(rate_limit(&csr), RateLimit::SubmitCsr);
         assert!(access_tiers(&csr).contains(&AccessTier::Enrollment));

@@ -1003,12 +1003,13 @@ mod tests {
     fn submit_csr(seed: u8) -> WayfinderRequest {
         let ed = [seed; 32];
         WayfinderRequest {
-            request: Some(ReqKind::SubmitCsr(SubmitCsrRequest {
+            request: Some(ReqKind::SubmitCsr(Box::new(SubmitCsrRequest {
                 node_mac: wayfinder_auth::derive_mac(&ed).0.to_vec(),
                 ed_pubkey: ed.to_vec(),
                 x_pubkey: [2u8; 32].to_vec(),
                 enrollment_token: String::new(),
-            })),
+                key_binding_sig: Vec::new(),
+            }))),
         }
     }
 

@@ -544,9 +544,8 @@ mod tests {
         use wayfinder_protos::wayfinder::v1alpha::GetSecurityStatusRequest;
         use wayfinder_protos::wayfinder::v1alpha::GetTrustAnchorRequest;
         use wayfinder_protos::wayfinder::v1alpha::SetAuthRequest;
-        use wayfinder_protos::wayfinder::v1alpha::SubmitCsrRequest;
 
-        let csr = ReqKind::SubmitCsr(SubmitCsrRequest::default());
+        let csr = ReqKind::SubmitCsr(Box::default());
         let trust_anchor = ReqKind::GetTrustAnchor(GetTrustAnchorRequest {});
         let approve = ReqKind::ApproveCsr(ApproveCsrRequest::default());
         let security = ReqKind::GetSecurityStatus(GetSecurityStatusRequest {});

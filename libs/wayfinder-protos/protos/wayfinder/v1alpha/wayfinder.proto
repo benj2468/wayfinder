@@ -227,6 +227,13 @@ message GetSecurityStatusResponse {
 
   // Re-issued certificates accepted and installed; see renewal_requests_sent.
   uint64 renewal_replies_accepted = 17;
+
+  // This node's key binding (64 bytes): an Ed25519 signature by own_ed_pubkey
+  // over "wayfinder-key-binding-v1" || own_ed_pubkey || own_x_pubkey, for a
+  // client building a SubmitCsrRequest on the node's behalf (design 75).  Not
+  // a secret: it speaks only for keys this response already reports.  Empty
+  // exactly when own_ed_pubkey is, and on a node built before design 75.
+  bytes own_key_binding_sig = 18;
 }
 
 // Where a node renews the membership certificate it currently holds: the
@@ -1421,6 +1428,12 @@ message SubmitCsrRequest {
   // token, a request must present the matching value or it is rejected; when the
   // provider has no token configured this field is ignored (open enrollment).
   string enrollment_token = 4;
+
+  // Ed25519 signature by ed_pubkey over "wayfinder-key-binding-v1" ||
+  // ed_pubkey || x_pubkey (64 bytes): the key holder's statement that
+  // x_pubkey is its key-agreement key (design 75).  A CA refuses a request
+  // without one.
+  bytes key_binding_sig = 5;
 }
 
 // Request to revoke a node from the mesh.  The provider signs a revocation

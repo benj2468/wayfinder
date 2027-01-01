@@ -795,6 +795,7 @@ mod tests {
                 ed_pubkey: node.ed_pubkey().to_vec(),
                 x_pubkey: node.x_pubkey().to_vec(),
                 enrollment_token: String::new(),
+                key_binding_sig: node.key_binding_sig().to_vec(),
             })
             .unwrap(),
         )
@@ -854,6 +855,7 @@ mod tests {
                     ed_pubkey: node.ed_pubkey().to_vec(),
                     x_pubkey: node.x_pubkey().to_vec(),
                     enrollment_token: String::new(),
+                    key_binding_sig: node.key_binding_sig().to_vec(),
                 })
                 .unwrap(),
             )
@@ -922,6 +924,7 @@ mod tests {
             ed_pubkey: vec![0u8; 32],
             x_pubkey: vec![0u8; 32],
             enrollment_token: String::new(),
+            key_binding_sig: Vec::new(),
         };
         let req_path = dir.path().join("req.json");
         std::fs::write(&req_path, serde_json::to_vec(&request).unwrap()).unwrap();
@@ -1024,6 +1027,7 @@ mod tests {
             ed_pubkey: node.ed_pubkey().to_vec(),
             x_pubkey: node.x_pubkey().to_vec(),
             enrollment_token: String::new(),
+            key_binding_sig: node.key_binding_sig().to_vec(),
         };
         let req_path = dir.path().join("req.json");
         std::fs::write(&req_path, serde_json::to_vec(&request).unwrap()).unwrap();
@@ -1057,6 +1061,7 @@ mod tests {
             ed_pubkey: vec![0u8; 32],
             x_pubkey: vec![0u8; 32],
             enrollment_token: String::new(),
+            key_binding_sig: Vec::new(),
         };
         let req_path = dir.path().join("bad.json");
         std::fs::write(&req_path, serde_json::to_vec(&bad_request).unwrap()).unwrap();
