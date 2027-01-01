@@ -544,6 +544,19 @@ ring / one left at the end of a number.
 - Removing the narrowing brings case 3 to 112, but loops design 66's grid, a ring
   that stays on an all-new clean mesh. So the narrowing stays, and finding one that
   costs case 3 nothing is `wf-tjx8`.
+- **`wf-tjx8`, narrowed further.** Without a refusal or a mark, a path in good
+  order now keeps its status against the guess, unless a shorter path at TQ 0
+  that says nothing brought an older number. That is the grid's pair: the
+  shorter path says nothing by rule 5, not because an old relay removed a mark,
+  and design 66's rule decides as before. Against a shorter one of the same
+  number, the silence may be an old relay's, and the path in good order wins
+  (`a_route_in_good_order_is_not_left_for_a_shorter_one_of_its_number_that_says_nothing`).
+  The harness is `libs/batman/src/rings_tests.rs`. Rings of one number / any /
+  left at the end, cases 0 to 7: 61 / 16,873 / 629, 213 / 11,283 / 917,
+  22 / 11,771 / 1,174, **116** / 7,967 / 1,232, and 4 to 7 as built. Every case
+  is at or below now in rings of one number and rings left at the end. Rings of
+  any numbers rise against as built in cases 1 and 3 (11,283 against 10,409,
+  7,967 against 7,313), where they were already above now.
 - Before the mark counted in `rank` (the round-1 head), cases 0 to 3 were 237,
   295, 94 and 174; 4 to 7 are unchanged by it.
 
