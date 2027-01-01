@@ -2580,11 +2580,11 @@ impl<
         tx_buf: &'tx mut [u8],
     ) -> RxOutcome<'rx, 'tx> {
         if self.auth.is_none() || frame.dst != self.batman.self_ident {
-            trace!(src = ?frame.src, dst = ?frame.dst, "drop: route query not for this node");
+            trace_drop("route query not for this node");
             return RxOutcome::empty();
         }
         let Some(query) = auth::route_vouch::parse(frame.src, &frame.payload) else {
-            trace!(src = ?frame.src, len = frame.payload.len(), "drop: malformed route query");
+            trace_drop("malformed route query");
             return RxOutcome::empty();
         };
         if kind == BatmanPacketType::RouteVouch {
@@ -2599,7 +2599,7 @@ impl<
             Classified::CONTROL,
         ) || !self.batman.vouches(now, query.neighbor, query.destination)
         {
-            trace!(src = ?frame.src, dest = ?query.destination, "route question not vouched for");
+            trace_drop("route question not vouched for");
             return RxOutcome::empty();
         }
         RxOutcome {
@@ -2641,7 +2641,6 @@ impl<
                 break (question, iface);
             }
         };
-        debug!(neighbor = ?question.neighbor, dest = ?question.destination, seqno = question.seqno, "asking a neighbour whether it gave a route up");
         let frame = auth::route_vouch::build(
             BatmanPacketType::RouteQuestion,
             question.neighbor,

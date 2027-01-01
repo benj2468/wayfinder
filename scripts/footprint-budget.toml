@@ -64,9 +64,12 @@ heap = 1_024
 # 232,448, once #682 had merged beside #686. Not measured + 10% this time: that
 # would land within 2 KiB of the 252 KiB FLASH region in `memory.x`, where the
 # budget would no longer warn of anything. 232 KiB leaves 20 KiB of the part.
+# Raised again for design 73 step 2 (route questions and vouches), by what it
+# measured locally, rounded up: flash +2,644 B (233,932 to 236,576 against
+# `main` at 336cbec9), statics +172 B. 235 KiB leaves 17 KiB of the part.
 [boards.wl55jc]
-flash = 237_568
-statics = 33_792
+flash = 240_640
+statics = 34_048
 heap = 2_048
 
 # ESP32-C6. CI measured flash 427,594, statics 87,476 on Rust 1.100.1. On

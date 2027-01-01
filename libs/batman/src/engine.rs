@@ -1150,7 +1150,7 @@ impl<
             return;
         }
         if self.route_questions.push((question, false)).is_err() {
-            trace!(?orig, ?neighbor, seqno, "drop: route question queue full");
+            trace_drop("route question queue full");
         }
     }
 
@@ -1179,12 +1179,7 @@ impl<
             .iter()
             .position(|(q, sent)| *sent && *q == vouch)
         else {
-            trace!(
-                ?neighbor,
-                ?destination,
-                seqno,
-                "drop: vouch for no question asked"
-            );
+            trace_drop("vouch for no question asked");
             return false;
         };
         self.route_questions.swap_remove(idx);
@@ -1194,12 +1189,7 @@ impl<
             .and_then(|r| r.paths.iter_mut().find(|p| p.neighbor_ident == neighbor))
             .filter(|p| p.last_seqno == seqno)
         else {
-            trace!(
-                ?neighbor,
-                ?destination,
-                seqno,
-                "drop: vouch for a number moved past"
-            );
+            trace_drop("vouch for a number moved past");
             return false;
         };
         path.route_status = ROUTE_IN_ORDER;
@@ -1207,12 +1197,6 @@ impl<
             self.route_vouched.pop_front();
         }
         let _ = self.route_vouched.push_back(vouch);
-        debug!(
-            ?neighbor,
-            ?destination,
-            seqno,
-            "neighbour vouched for its route"
-        );
         self.refresh_selection(now, destination);
         true
     }
