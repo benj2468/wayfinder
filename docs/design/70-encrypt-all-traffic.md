@@ -353,8 +353,75 @@ Rejected:
 - **A key computed from the certificate's** (`pk2 = t·pk`). The two keys' shared secrets differ by a
   public factor, so if one leaks so does the other. That separates nothing.
 
-What wf-k9rv still checks: that the new prefix cannot collide with another signed message, and
-design 27's labels. Who checks it, for Ben to choose:
+**The review (wf-k9rv).** Two questions: can the signed WireGuard key be confused with anything
+else the identity key signs, and can anything design 27 derives from the certificate's X25519 key
+help against anything else derived from it?
+
+*The keys.* All three secrets come from the seed, each by its own function:
+
+| key | derived as | used for |
+|---|---|---|
+| Ed25519 identity | `SHA-512(seed)`, as RFC 8032 | signing, below |
+| X25519 of the certificate | `BLAKE2s("wayfinder-x25519-v1" ‖ seed)` (`key.rs`) | design 27 |
+| X25519 of WireGuard | `BLAKE2s("wayfinder-wg-x25519-v1" ‖ seed)`, new | WireGuard only |
+
+The two labels differ at byte 10 (`x`, `w`) and the seed is the same 32 bytes after each, so the two
+inputs differ. With BLAKE2s and SHA-512 as random functions the three keys are independent. A leaked
+private key gives none of the others, because each is a one-way function of the seed. This matters
+most for WireGuard's key, which lives in `gotatun-noise`'s memory for a whole session.
+
+*What the identity key signs.* Every message it signs, and its first bytes:
+
+| message | starts with | where |
+|---|---|---|
+| OGM | `wf-ogm-sig-v2` | `wayfinder::auth` |
+| keep-alive | `wf-keepalive-sig-v1` | `wayfinder::auth` |
+| fan-out multicast | `wf-mcast-fanout-sig-v1` | `wayfinder::auth` |
+| certificate request | `wf-certreq-sig-v1` | `wayfinder::auth` |
+| renewal request | `wf-renewreq-sig-v1` | `wayfinder::auth` |
+| key binding (design 75) | `wayfinder-key-binding-v1` | `wayfinder_auth::key` |
+| management TLS 1.3 `CertificateVerify` | 64 bytes of `0x20` (RFC 8446 §4.4.3) | `wayfinder-tls-mgmt`, through rustls |
+| **WireGuard key** | **`wf-wg-key-sig-v1`**, new | wf-70hk |
+
+No prefix in this table is the start of another, and every signed message begins with its whole
+prefix: the `wf-` ones differ at byte 3 (`o`, `k`, `m`, `c`, `r`, `w`), `wayfinder-` differs from
+`wf-` at byte 1, and TLS's starts with a space. So two messages of different kinds always differ
+within their prefixes, and an Ed25519 signature on one is, by unforgeability, no help in making one
+on the other. Within its own kind the WireGuard message is fixed-length with no variable field,
+`prefix(16) ‖ mesh_id(4) ‖ mac(6) ‖ ed_pubkey(32) ‖ wg_pubkey(32)`, so it has one reading.
+
+Three things this rests on, which wf-70hk's test must hold to:
+
+- **The table is complete.** The test lists every prefix from the constants themselves, not copies,
+  and asserts no one is a prefix of another. A new signed message adds its constant there.
+- **The root key is not an identity key.** Certificates and revocation records are signed by the
+  root, and begin with their version byte (`1`, `2`). Neither is `w` or a space, so even a node
+  whose seed were also the root would not collide. The firmware manifest is signed by its own key.
+- **`wayfinder-py`'s `Keypair.sign`** signs any bytes, for the simulator's scenarios. It signs under
+  a simulated identity and never runs on a node. It must not be exposed on a node's API.
+
+*Design 27's use of the certificate's X25519 key.* It is used only through the pairwise key,
+`W = BLAKE2s("wayfinder-pairwise-v1" ‖ DH)`, and `W` feeds two functions:
+
+- the per-hop tag, `BLAKE2s("wayfinder-tag-v2" ‖ W ‖ counter ‖ …)[..16]`, published in every
+  directed frame
+- the wrapping key, `K_wrap = BLAKE2s-keyed(key = W, "wf-linksec-wrap-v1" ‖ …)`, never sent
+
+They are different functions twice over. BLAKE2s in keyed mode puts the key length in its parameter
+block, so it starts from a different state than the unkeyed hash the tag uses. And their inputs
+start with different labels. With BLAKE2s as a pseudorandom function, any number of tags, at
+counters an attacker picks, tell nothing about `K_wrap`, and a `K_wrap` that leaked (it is
+single-use) tells nothing about any tag. BLAKE2 has no length extension, so putting `W` after the
+label in the tag is a sound MAC. Neither output reveals `W` or the DH result. The two other labels
+design 27 adds, `wf-linksec-psk-v1` and `wf-linksec-fpr`, apply to a pre-shared key or a sender
+key, never to the X25519 key. WireGuard no longer touches this key, so none of this interacts with
+Noise.
+
+**Conclusion:** the prefix does not collide, and design 27's two outputs do not help against each
+other. This is an argument from the standard assumptions (Ed25519 unforgeable, BLAKE2s and SHA-512
+pseudorandom), not a proof, and it is not a review by a cryptographer.
+
+Who checks it, for Ben to choose:
 
 - **The written argument, checked by the principal engineer in review.** Free and quick, but not a cryptographer.
 - **An outside cryptographer.** The real answer. Costs time or money.
