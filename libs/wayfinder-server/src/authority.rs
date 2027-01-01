@@ -4474,6 +4474,34 @@ mod tests {
         }
     }
 
+    /// An honest node whose row was parked before design 75 (no stored
+    /// binding) heals it by re-polling with a valid binding, so the
+    /// approval error's "have the node submit again" is true. Denying the
+    /// row instead would lock the node out for a further `pending_ttl`.
+    #[test]
+    fn a_signed_re_poll_heals_a_held_row_parked_without_a_binding() {
+        let mut ca = approval_ca();
+        let (ed, x) = node_keys(2);
+        let mac = node_mac(2);
+        assert!(matches!(
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
+            CsrOutcome::Pending
+        ));
+        let (_, persisted) = ca.log.mutate_held(|held| held[0].key_binding_sig = None);
+        persisted.unwrap();
+        assert!(ca.approve_csr(&mac, None).is_err());
+
+        assert!(matches!(
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
+            CsrOutcome::Pending
+        ));
+        ca.approve_csr(&mac, None).unwrap();
+        assert!(matches!(
+            ca.submit_csr(&mac, &ed, &x, &bind(&ed, &x), "").unwrap(),
+            CsrOutcome::Issued(_)
+        ));
+    }
+
     /// A live holder whose record predates the authority keeping X25519 keys
     /// is not re-issued over `SubmitCsr`, and is re-issued over the mesh.
     ///
