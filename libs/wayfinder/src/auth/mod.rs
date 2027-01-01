@@ -796,6 +796,14 @@ pub struct NeighborKeys {
     /// Weaker than `held_until`, which nothing can displace: anyone on the
     /// link can replay an OGM under its originator's address.
     direct_until: u32,
+    /// The interfaces this neighbour's own OGMs have arrived on directly, one
+    /// bit per `iface_idx`, for design 70 §3.3: a hop-by-hop key is exchanged
+    /// only with a neighbour on the interface it is heard on. Read only while
+    /// `direct_until` is ahead. shortcut: a bit is not cleared while the
+    /// neighbour is still heard directly on another interface, so one that
+    /// moved keeps the old one until it goes quiet everywhere; keep a time per
+    /// interface if that matters.
+    direct_ifaces: u8,
 }
 
 /// One next-hop proof challenge this node has issued and not yet resolved.
@@ -1516,6 +1524,55 @@ impl<
 
 #[cfg(test)]
 pub(crate) mod testutil;
+
+#[cfg(test)]
+mod sig_domains {
+    //! Design 70 §6: every message a node's identity key signs starts with its
+    //! own prefix, and no prefix is the start of another, so a signature on one
+    //! kind can never be read as one on another.
+
+    use super::*;
+
+    /// Every prefix the identity key signs under, from the constants themselves.
+    /// A new signed message adds its constant here.
+    fn prefixes() -> [(&'static str, &'static [u8]); 8] {
+        /// RFC 8446 §4.4.3: a TLS 1.3 `CertificateVerify` signs 64 spaces first.
+        const TLS13_CERT_VERIFY: &[u8] = &[b' '; 64];
+        [
+            ("ogm", SIG_DOMAIN),
+            ("keep-alive", KEEPALIVE_SIG_DOMAIN),
+            ("fan-out", FANOUT_SIG_DOMAIN),
+            ("cert request", CERT_REQ_SIG_DOMAIN),
+            ("renewal request", RENEW_REQ_SIG_DOMAIN),
+            ("key binding", wayfinder_auth::KEY_BINDING_LABEL),
+            ("wireguard key", wayfinder_auth::WG_KEY_SIG_DOMAIN),
+            ("tls 1.3", TLS13_CERT_VERIFY),
+        ]
+    }
+
+    #[test]
+    fn no_prefix_starts_another() {
+        let all = prefixes();
+        for (i, (a, pa)) in all.iter().enumerate() {
+            for (j, (b, pb)) in all.iter().enumerate() {
+                if i != j {
+                    assert!(!pb.starts_with(pa), "{a} is a prefix of {b}");
+                }
+            }
+        }
+    }
+
+    /// The root signs certificates and revocations, which start with their
+    /// version byte; none of the identity key's prefixes does, so even a seed
+    /// that were also the root would not collide.
+    #[test]
+    fn no_prefix_starts_with_a_root_signed_version_byte() {
+        for (name, p) in prefixes() {
+            assert_ne!(p[0], wayfinder_auth::CERT_VERSION, "{name}");
+            assert_ne!(p[0], wayfinder_auth::REVOKE_VERSION, "{name}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

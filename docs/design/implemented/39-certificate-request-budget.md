@@ -11,6 +11,10 @@ count would put every beacon on the same link. A full-certificate record that
 does not fit the link's buffer falls back to the fingerprint and stays owed,
 rather than suppressing the OGM. §4.3 was added later, for wf-22cc.
 
+**§4.2's announcements and §4.3 are superseded** (wf-xz06, 2027-01-01): they
+govern a node that sends fingerprints by choice, and lazy distribution is
+removed, so no node does. §4.1's budget still meters every `CertReq`.
+
 **Scope:** `libs/wayfinder/src/auth/` only (`OgmAuth`): a token bucket in
 front of `build_cert_request` (`distribution.rs`), a full-certificate
 announcement schedule in `augment_ogm_lazy` (`ogm.rs`), and one rate metric.

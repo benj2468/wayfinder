@@ -619,19 +619,6 @@ async fn set_link_features_query_succeeds_against_server() {
 }
 
 #[tokio::test]
-async fn set_lazy_cert_distribution_query_succeeds_against_server() {
-    let endpoint = spawn_server().await;
-    let out = run_query(
-        Command::Auth(AuthCommand::LazyCerts { enabled: true }),
-        &endpoint,
-        OutputFormat::Human,
-    )
-    .await
-    .expect("query succeeds");
-    assert!(out.contains("lazy cert distribution"), "got: {out}");
-}
-
-#[tokio::test]
 async fn metrics_query_renders_json_from_server() {
     let endpoint = spawn_server().await;
     let out = run_query(Command::Metrics, &endpoint, OutputFormat::Json)

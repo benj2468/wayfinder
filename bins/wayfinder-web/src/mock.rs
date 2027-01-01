@@ -163,7 +163,6 @@ impl Default for Mock {
                     revocation_not_after: 0,
                 }],
                 require_auth: true,
-                lazy_cert_distribution: false,
                 enrollment: None,
                 own_ed_pubkey: mock_identity().ed_pubkey().to_vec(),
                 own_x_pubkey: mock_identity().x_pubkey().to_vec(),
@@ -210,7 +209,6 @@ impl Mock {
                 revocation_count: 0,
                 nodes: Vec::new(),
                 require_auth: false,
-                lazy_cert_distribution: false,
                 enrollment: None,
                 // An un-enrolled node still has an identity of its own — that
                 // is exactly what it asks a provider to certify — so this is
@@ -716,9 +714,6 @@ impl RouterWrites for Mock {
         // state forever would make a broken control look like a working one.
         if let Some(require_auth) = config.require_auth {
             self.security.require_auth = require_auth;
-        }
-        if let Some(lazy) = config.lazy_cert_distribution {
-            self.security.lazy_cert_distribution = lazy;
         }
         if let Some(track) = config.link_features.and_then(|lf| lf.track_data) {
             self.track_data = track;

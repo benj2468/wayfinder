@@ -673,18 +673,6 @@ pub struct Config {
     /// the open, unauthenticated mode.
     #[serde(default)]
     pub require_auth: bool,
-    /// Lazy cert distribution: when `true`, this node emits an 8-byte cert
-    /// fingerprint ([`TvlvType::CertFp`](batman::wire::TvlvType::CertFp)) on
-    /// its OGMs instead of the full membership cert, fetching the full cert
-    /// on demand (see
-    /// [`OgmAuth::augment_ogm_lazy`](crate::auth::OgmAuth::augment_ogm_lazy))
-    /// — the dominant control-plane airtime saving on a slow link (e.g.
-    /// LoRa). Defaults to `false` (today's behavior: a full cert on every
-    /// OGM). Wire-incompatible with an un-upgraded auth node, so this is a
-    /// flag-day cutover: upgrade every node on the mesh first, then flip
-    /// this to `true` mesh-wide.
-    #[serde(default)]
-    pub lazy_cert_distribution: bool,
     /// Encrypt user data hop by hop (design 70 §7). Absent ⇒ off. A node with
     /// no certificate refuses to start with it set. Every node of the mesh
     /// needs it: one without it cannot read what an encrypting node sends.
@@ -692,8 +680,7 @@ pub struct Config {
     pub encryption: Option<EncryptionConfig>,
     /// Where this node records the security settings changed at runtime
     /// through the management API, so they are still in force after a restart:
-    /// the fail-closed gate, lazy cert distribution, and an identity installed
-    /// by `SetAuth`.
+    /// the fail-closed gate and an identity installed by `SetAuth`.
     ///
     /// Absent ⇒ runtime changes apply in memory only and are lost on restart
     /// (the historical behavior). Present ⇒ the file is read at startup and
@@ -775,7 +762,6 @@ impl Default for Config {
             auth: None,
             provider: None,
             require_auth: false,
-            lazy_cert_distribution: false,
             encryption: None,
             runtime_state_path: None,
             require_time_sync: default_require_time_sync(),
@@ -1239,10 +1225,6 @@ local_egress:
         assert_eq!(from_yaml.require_time_sync, from_default.require_time_sync);
         assert_eq!(from_yaml.require_auth, from_default.require_auth);
         assert_eq!(
-            from_yaml.lazy_cert_distribution,
-            from_default.lazy_cert_distribution
-        );
-        assert_eq!(
             from_yaml.max_clock_error_us,
             from_default.max_clock_error_us
         );
@@ -1273,24 +1255,11 @@ require_auth: true
         assert!(config.require_auth);
     }
 
-    /// `lazy_cert_distribution` defaults to `false` when absent, preserving
-    /// today's behavior (a full cert on every OGM) unless explicitly opted
-    /// into — the wire change is incompatible with un-upgraded auth nodes,
-    /// so it must never turn on silently.
+    /// A config that still names `lazy_cert_distribution`, from before lazy
+    /// certificates were removed (wf-xz06), still starts the node: the key is
+    /// ignored, and the node sends full certificates, which every node accepts.
     #[test]
-    fn lazy_cert_distribution_defaults_to_false() {
-        let yaml = "\
-local_egress:
-  type: Tap
-  device_name: wayfinder0
-";
-        let config: Config = serde_yaml::from_str(yaml).unwrap();
-        assert!(!config.lazy_cert_distribution);
-    }
-
-    /// An explicit `lazy_cert_distribution: true` parses.
-    #[test]
-    fn lazy_cert_distribution_true_parses() {
+    fn a_config_naming_lazy_cert_distribution_still_parses() {
         let yaml = "\
 local_egress:
   type: Tap
@@ -1298,7 +1267,7 @@ local_egress:
 lazy_cert_distribution: true
 ";
         let config: Config = serde_yaml::from_str(yaml).unwrap();
-        assert!(config.lazy_cert_distribution);
+        assert!(!config.require_auth);
     }
 
     /// A link with no `features:` block is fully participating: every

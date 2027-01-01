@@ -174,6 +174,7 @@ impl<
             held_until: 0,
             cert_heard: 0,
             direct_until: 0,
+            direct_ifaces: 0,
         }) {
             Cached::Stored => {}
             Cached::RefusedLiveIdentity => {
@@ -298,6 +299,7 @@ impl<
             held_until: 0,
             cert_heard: 0,
             direct_until: 0,
+            direct_ifaces: 0,
         });
         Some(requester)
     }

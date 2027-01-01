@@ -45,3 +45,10 @@ path = "fuzz_targets/aead_open.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "wg_key_msg"
+path = "fuzz_targets/wg_key_msg.rs"
+test = false
+doc = false
+bench = false

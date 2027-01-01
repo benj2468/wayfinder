@@ -26,8 +26,10 @@ from failover import (
     DEFAULT_TRICKLE,
     FAIL_AT_S,
     SHOWCASE_SEED,
+    SweepPoint,
     build_simulation,
     run_failover,
+    showcase,
 )
 
 SEEDS = range(10)
@@ -95,3 +97,29 @@ def test_keepalives_shorten_the_worst_case():
     assert None not in plain and None not in with_ka
     assert max(with_ka) < max(plain)
     assert max(with_ka) < 3.0
+
+
+def test_the_rejoin_and_summary_reroute_come_from_the_sweep_not_the_drawn_run():
+    # wf-t3q6: the drawn run is one seed, picked to match the sandbox preset,
+    # so the page quotes its rejoin and reroute times from the sweep's
+    # default-setting failures, each of which reboots its relay.
+    seeds = range(3)
+    default = SweepPoint(
+        "ogm", DEFAULT_TRICKLE[1], tuple(run_failover(s) for s in seeds)
+    )
+    ka = SweepPoint(
+        "keepalive",
+        250,
+        tuple(
+            run_failover(
+                s, keepalive_ms=250, recover_at_s=None, duration_s=FAIL_AT_S + 60
+            )
+            for s in seeds
+        ),
+    )
+    drawn = run_failover(SHOWCASE_SEED)
+    page = showcase(drawn, [default, ka])
+    rejoin = next(h for h in page.headlines if h.label == "to rejoin after a reboot")
+    assert rejoin.value == f"{statistics.median(default.rejoins_s):.2f} s"
+    assert f"over {len(seeds)} reboots" in (rejoin.detail or "")
+    assert f"in {default.median_s:.1f} s" in page.summary

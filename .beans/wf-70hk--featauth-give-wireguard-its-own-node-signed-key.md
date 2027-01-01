@@ -8,7 +8,7 @@ tags:
     - effort::M
     - agent::security
 created_at: 2026-12-30T14:33:34Z
-updated_at: 2026-12-31T14:06:43Z
+updated_at: 2027-01-01T14:48:39Z
 parent: wf-w1rg
 blocking:
     - wf-t4nl
@@ -29,3 +29,21 @@ Done when:
 - revoking a member drops its signed key with its session
 - the signed key's parser has a fuzz target
 - a test shows the new domain prefix cannot be the start of any other message the identity key signs
+
+
+
+Names fixed by wf-k9rv (design 70 §6): the signing prefix is `wf-wg-key-sig-v1`, the derivation label `wayfinder-wg-x25519-v1`, and the signed message `prefix(16) ‖ mesh_id(4) ‖ mac(6) ‖ ed_pubkey(32) ‖ wg_pubkey(32)`. The prefix test builds its list from the constants themselves, including TLS 1.3's 64 spaces.
+
+## Progress
+
+- The signed key itself, in `wayfinder-auth` (`libs/wayfinder-auth/src/wg.rs`):
+  `Keypair::wg_secret`/`wg_pubkey` (`BLAKE2s("wayfinder-wg-x25519-v1" ‖ seed)`),
+  `Keypair::signed_wg_key`, `SignedWgKey::verify` against the sender's verified
+  certificate (refuses another MAC, mesh or identity, and a low-order key), and
+  the `KeyReq`/`KeyAns` codec `WgKeyMsg`, with the `wg_key_msg` fuzz target.
+  The prefix test is `sig_domains` in `libs/wayfinder/src/auth/mod.rs`, built
+  from the constants, TLS 1.3's 64 spaces included.
+- Nothing calls any of it yet. Left: the swap in `wayfinder-tap` (triggers,
+  the request and answer budgets, resends at 1 s, 2 s and 4 s, the queue of 16,
+  dropping the key on revocation), which needs the WireGuard session it feeds
+  (wf-t4nl).
