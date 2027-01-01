@@ -19,3 +19,28 @@ blocked_by:
 The STM32F411 has no random source and no certificate, so it stays out of authenticated meshes, as today.
 
 Done when a real nRF52840 and a WL55 each relay an ARP between two encrypted nodes. wf-220 measures the cipher's speed.
+
+## Progress
+
+🤖 2027-01-01, branch `agent/security/boards-relay-encrypted`.
+
+Done:
+- nRF52840 DK and dongle: fresh seed from the RNG each boot; `off`/`check`/`strict` set over the management API (`SetConfig`, `wayfinderctl auth encryption`), stored in the node record, applied at boot. A host node refuses the request (its config file holds the setting). On needs a certificate.
+- WL55: seeded from the TRNG; mode built in with `WAYFINDER_ENCRYPTION` (default off, design 70 §9.5). CI and `just stack-budget-wl55jc` build it `strict`.
+- The record is version 3 only while encryption is on. Older firmware erases a version 3 record: turn it off before a rollback.
+
+Budgets, local builds with CI's toolchain (`$CARGO_HOME` differs from CI's):
+
+| board | flash / budget | statics / budget | stack gate |
+|---|---|---|---|
+| nrf52840 | 395,964 / 403,456 | 111,488 / 112,640 | pass |
+| nrf52840-dongle | 384,332 / 368,640 **over** (365,056 without) | 110,652 / 112,640 | pass |
+| wl55jc | 250,528 / 237,568 **over** (234,908 without) | 35,400 / 33,792 **over** (33,468 without) | pass, by 1 byte (18,076 of 30,128) |
+
+Left:
+- **Decide the budgets.** `scripts/footprint-budget.toml` is unchanged, so CI's `footprint` job fails for the dongle and the WL55. Raising them or cutting the code is a decision; the WL55 image leaves 7.5 KB of its 252 KiB.
+- The WL55 stack has no margin: the next change that adds a static or a frame fails the gate.
+- ESP32, S3 and C6: not enabled. They have no mesh medium, and the C6 build with it was over budget (477,404 of 460,800 flash, 93,204 of 91,136 statics).
+- A real nRF52840 and WL55 each relaying an ARP: not run (hardware freeze).
+- Status over the management API is wf-g3sx.
+
