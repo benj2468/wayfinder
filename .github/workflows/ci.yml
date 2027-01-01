@@ -222,6 +222,11 @@ jobs:
           else
             nix build --no-link ".#checks.$(nix eval --impure --raw --expr builtins.currentSystem).treefmt"
           fi
+      # The Orin's bridge rules, in a network namespace. A step, not a flake
+      # check: it needs root, which a build sandbox does not give.
+      - run: |
+          nix shell --inputs-from . nixpkgs#nftables nixpkgs#iproute2 nixpkgs#python3 nixpkgs#curl -c \
+            bash -c 'sudo unshare -nm env PATH="$PATH" bash nix/machines/orin-nano/bridge-tap-test.sh'
       - uses: ./.github/actions/nix-cache-push
         if: always()
         with:

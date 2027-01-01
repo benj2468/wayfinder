@@ -21,7 +21,8 @@
 # key of its own.
 #
 # `services.wayfinder.ethernetAccess` addresses and serves DHCP on a physical
-# NIC the node uses as a `RawL2Egress` local egress (see
+# NIC the node uses as a `RawL2Egress` local egress (or on a bridge of it and a
+# TAP egress, as `nix/machines/orin-nano` does) (see
 # `LocalDistributionMechanism` in `libs/wayfinder/src/config.rs`) — the piece
 # of that setup wayfinder itself deliberately does not own, since (unlike a
 # TAP device) it does not create or address that interface. Only the
