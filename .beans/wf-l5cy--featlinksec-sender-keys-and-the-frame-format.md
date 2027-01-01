@@ -32,25 +32,20 @@ API for wf-b7rd: `LinkSec<E: Entropy, PEERS, SAS>` with `enable`, `seal`,
 `receive` (data and key messages, one entry point), `accept_plain`, `forget`,
 `on_revocation`. The router implements `Membership`.
 
-- `Membership::neighbor` must return **one-hop** neighbours only: the budget
-  grows with each one.
+- `Membership::neighbor(iface, mac)` must return only **one-hop** neighbours
+  heard directly on `iface`: each interface's budget grows with its own.
 - Call `on_revocation` only for a record not already held, and `forget` when a
   neighbour's adverts time out.
 - `Refusal::Clone`, `TableFull` and `NotValid` are for the router to alarm on.
   `LinkSecCounterJump` has no detector yet.
 - No `Entropy` implementation ships: the shells supply one.
 
-Differences from design 27:
-
-- A duplicate `KeyReq` or `KeyResp` is ignored. Nothing is cached or resent: a
-  recorded message must cost no airtime.
-- A certificate from a MAC that is not a neighbour (a rebooted node has none
-  yet) is answered at most once per refill period and interface. It gets no peer
-  slot, no budget, no request of ours and no place in the certificate cache.
-- The `want` nonce is an ordinary pending request, not a PRF.
-- The budget replaces the per-fingerprint backoff (design 70 §3.3).
-- A `NeedCert` retry spends no budget, once for each request.
-- Every interface re-keys on any new revocation, not only a neighbour's.
+Differences from design 27 are written into it as §4.3.1, each with its
+reason: repeats ignored and nothing cached, strangers answered once per
+period, `want` as an ordinary request, the budget in place of the backoff, a
+`NeedCert` retry that keeps its nonce, a re-key on every interface, a
+neighbour tied to its interface, and a signature check paid for before it is
+made.
 
 Not checked: nothing on hardware, and stack use of the cipher calls (§5.10),
 which only a board image can show.
