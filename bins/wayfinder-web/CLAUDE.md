@@ -787,8 +787,7 @@ whole mesh honours. Four things govern it:
 
 **The Security tab and the provider scope write, not just read**, and that
 raises the stakes of the paragraph above. Whoever can reach this port can turn the node's
-fail-closed gate on or off, flip lazy cert distribution (a flag-day,
-wire-incompatible change for the whole mesh), and — on a certificate authority
+fail-closed gate on or off, and — on a certificate authority
 — change the enrollment policy, including clearing the enrollment token so any
 node in range may join. Those changes **persist** on a node configured with a
 `runtime_state_path`, so they outlast the browser tab, the dashboard process,

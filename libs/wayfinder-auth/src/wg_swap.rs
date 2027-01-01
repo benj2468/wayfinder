@@ -807,7 +807,7 @@ mod tests {
     /// A forgery never displaces the held key, however many arrive, and a
     /// replay of the held pair is compared, not verified. No limit on
     /// verifications: a member forging another's `src` must not be able to
-    /// stop its key being learned (design 70 §6).
+    /// stop its key being learned (design 70 §7).
     #[test]
     fn forgeries_never_block_a_key_and_a_verified_pair_is_not_verified_again() {
         let mut a = node(2, Mode::Strict, &[3, 4]);

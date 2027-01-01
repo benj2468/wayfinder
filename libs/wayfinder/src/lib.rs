@@ -783,15 +783,6 @@ pub struct CentralRouter<
     /// reaction it *can* perform happens immediately and the rest is handed
     /// out through here.
     pending_self_revocation: Option<wayfinder_auth::RevocationRecord>,
-    /// Lazy cert distribution: when `true`, [`poll`](CentralRouter::poll)
-    /// emits an OGM cert fingerprint instead of the full cert (see
-    /// [`OgmAuth::augment_ogm_lazy`]). `false` (the default) preserves
-    /// today's behavior. Set from
-    /// [`Config::lazy_cert_distribution`](crate::config::Config::lazy_cert_distribution)
-    /// via [`set_lazy_cert_distribution`](CentralRouter::set_lazy_cert_distribution).
-    /// Receiving already tolerates both wire forms unconditionally (see
-    /// [`OgmAuth::verify_ogm`]); only what this node *emits* is gated.
-    lazy_cert_distribution: bool,
     /// Whether [`poll`](CentralRouter::poll) has already logged an OGM
     /// augmentation failure at `warn!`. A link too small for the certificate
     /// and signature fails on every OGM interval for the life of the node, so
@@ -942,7 +933,6 @@ impl<
             require_auth: false,
             self_revocation: None,
             pending_self_revocation: None,
-            lazy_cert_distribution: false,
             ogm_augment_failure_warned: false,
             oversize_drops: 0,
             mcast_group_drops: 0,
@@ -1720,9 +1710,7 @@ impl<
 
     /// The [`set_require_auth`](Self::set_require_auth) counterpart for a
     /// *runtime* override (the management API's `SetConfig`): applies the new
-    /// policy and marks [`runtime_config_active`](Self::runtime_config_active),
-    /// mirroring
-    /// [`apply_runtime_lazy_cert_distribution`](Self::apply_runtime_lazy_cert_distribution).
+    /// policy and marks [`runtime_config_active`](Self::runtime_config_active).
     /// Kept distinct from the plain setter so startup wiring never spuriously
     /// marks the node as running a runtime override.
     ///
@@ -1735,35 +1723,6 @@ impl<
         if was_locked && !self.auth_locked() {
             self.batman.announce();
         }
-    }
-
-    /// Set the lazy-cert-distribution policy: when `true`,
-    /// [`poll`](CentralRouter::poll) emits a cert fingerprint on this node's
-    /// OGMs instead of the full cert. Typically set once at startup from
-    /// [`Config::lazy_cert_distribution`](crate::config::Config::lazy_cert_distribution).
-    /// A flag-day cutover — every node on the mesh must be upgraded (able to
-    /// resolve fingerprints via fetch) before any node flips this to `true`.
-    pub fn set_lazy_cert_distribution(&mut self, lazy: bool) {
-        self.lazy_cert_distribution = lazy;
-    }
-
-    /// The lazy-cert-distribution policy currently in force, for the
-    /// management API to report what an operator is about to change.
-    pub fn lazy_cert_distribution(&self) -> bool {
-        self.lazy_cert_distribution
-    }
-
-    /// The [`set_lazy_cert_distribution`](Self::set_lazy_cert_distribution)
-    /// counterpart for a *runtime* override (the management API's
-    /// `SetConfig`), rather than startup wiring: applies the new policy and
-    /// additionally marks [`runtime_config_active`](Self::runtime_config_active),
-    /// mirroring [`apply_runtime_trickle_config`](Self::apply_runtime_trickle_config).
-    /// Kept distinct from the plain setter so startup wiring (from
-    /// [`Config::lazy_cert_distribution`](crate::config::Config::lazy_cert_distribution))
-    /// never spuriously marks the node as running a runtime override.
-    pub fn apply_runtime_lazy_cert_distribution(&mut self, lazy: bool) {
-        self.lazy_cert_distribution = lazy;
-        self.runtime_config_active = true;
     }
 
     /// Whether this node is required to authenticate but has no membership
@@ -3203,14 +3162,10 @@ impl<
             .map(|p| p.len());
         self.prune_link_quality(now);
         if let Some(len) = produced {
-            // When auth is enabled, append our cert (or, under lazy cert
-            // distribution, just its fingerprint) + OGM signature so peers
+            // When auth is enabled, append our cert + OGM signature so peers
             // can verify this OGM; the engine already wrote the base OGM
             // into tx_buf.
             let final_len = match self.auth.as_mut() {
-                Some(auth) if self.lazy_cert_distribution => {
-                    auth.augment_ogm_lazy(iface_idx, tx_buf, len)
-                }
                 Some(auth) => auth.augment_ogm(iface_idx, tx_buf, len),
                 None => Some(len),
             };
@@ -7915,10 +7870,8 @@ mod ogm_auth_integration {
 }
 
 #[cfg(test)]
-mod lazy_cert_distribution_switchover {
-    //! `Config::lazy_cert_distribution` / `CentralRouter::set_lazy_cert_distribution`
-    //! switch what a node *emits* on its OGMs (full cert vs. fingerprint);
-    //! receiving already tolerates both unconditionally (Phase 3).
+mod auth_posture {
+    //! What an authenticated node emits on its OGMs, and the fail-closed gate.
 
     use super::*;
     use batman::wire::TvlvType;
@@ -7952,10 +7905,10 @@ mod lazy_cert_distribution_switchover {
         r
     }
 
-    /// With the flag off (the default), a router's OGMs still carry the full
-    /// cert, exactly as before this feature existed.
+    /// A router's OGMs carry the full cert, never a fingerprint: lazy
+    /// distribution is gone (wf-xz06).
     #[test]
-    fn flag_off_emits_full_cert() {
+    fn ogms_carry_the_full_cert() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = router_with_auth(&authority, 1);
         let mut tx = [0u8; 1500];
@@ -7968,67 +7921,20 @@ mod lazy_cert_distribution_switchover {
         assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_none());
     }
 
-    /// With the flag on, a router's OGMs carry only the 8-byte fingerprint —
-    /// zero cert bytes on the wire — once its certificate has been announced
-    /// (design 39 §4.2).
-    #[test]
-    fn flag_on_emits_fingerprint_only() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = router_with_auth(&authority, 1);
-        a.set_lazy_cert_distribution(true);
-        a.auth_mut().unwrap().spend_cert_announcement();
-        let mut tx = [0u8; 1500];
-        let ogm = a
-            .poll(core::time::Duration::ZERO, 0, &mut tx)
-            .unwrap()
-            .payload;
-        let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
-        assert!(find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none());
-        assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_some());
-    }
-
-    /// `apply_runtime_lazy_cert_distribution` has the same wire effect as the
-    /// startup setter, but additionally marks `runtime_config_active` —
-    /// distinguishing a live management-API override from startup wiring,
-    /// which `set_lazy_cert_distribution` alone does not.
-    #[test]
-    fn apply_runtime_lazy_cert_distribution_marks_active_and_switches_emission() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = router_with_auth(&authority, 1);
-        assert!(!a.runtime_config_active());
-
-        a.apply_runtime_lazy_cert_distribution(true);
-        assert!(a.runtime_config_active());
-        // Past the full-certificate announcement (design 39 §4.2).
-        a.auth_mut().unwrap().spend_cert_announcement();
-
-        let mut tx = [0u8; 1500];
-        let ogm = a
-            .poll(core::time::Duration::ZERO, 0, &mut tx)
-            .unwrap()
-            .payload;
-        let hdr_len = core::mem::size_of::<batman::wire::BatmanOgmPacket>();
-        assert!(find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_none());
-        assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_some());
-    }
-
-    /// The two posture flags read back what was set, so the management API can
+    /// The posture flag reads back what was set, so the management API can
     /// report the state an operator is about to edit rather than guessing it.
     #[test]
     fn posture_flags_read_back_what_was_set() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = router_with_auth(&authority, 1);
         assert!(!a.require_auth());
-        assert!(!a.lazy_cert_distribution());
 
         a.set_require_auth(true);
-        a.set_lazy_cert_distribution(true);
 
         assert!(a.require_auth());
-        assert!(a.lazy_cert_distribution());
     }
 
-    /// `apply_runtime_require_auth` mirrors the lazy-cert counterpart: same
+    /// `apply_runtime_require_auth` has the same
     /// effect as the startup setter, plus the `runtime_config_active` mark that
     /// distinguishes a live override from startup wiring.
     #[test]
@@ -8072,10 +7978,6 @@ mod lazy_cert_distribution_switchover {
             a.poll(core::time::Duration::ZERO, 0, &mut tx).is_none(),
             "must suppress emission rather than broadcast an unsigned OGM"
         );
-
-        // Same for the lazy path.
-        a.set_lazy_cert_distribution(true);
-        assert!(a.poll(core::time::Duration::ZERO, 0, &mut tx).is_none());
     }
 
     /// A link too small for the certificate and signature fails augmentation

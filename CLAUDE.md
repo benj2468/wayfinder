@@ -163,7 +163,7 @@ invocation from its own directory:
   in by path from the Xtensa boards. The C6 owns it because it is the one ESP
   on an upstream target, so `just ci` lints it too.
 - `libs/*/fuzz` (`wayfinder`, `batman`, `wayfinder-auth`, `wayfinder-encrypt`,
-  `ieee802154`, `lora-link`, `blue`, `rylr998`) —
+  `ieee802154`, `lora-link`, `blue`, `rylr998`, `wayfinder-linksec`) —
   `cargo-fuzz` targets, not unit tests; run explicitly with `cargo fuzz run`,
   not part of any `nextest` invocation.
 
@@ -473,6 +473,10 @@ The workspace splits into the `no_std` routing core, radio drivers, host-side
   every medium gets it.
 
 **Identity & management API**
+- **libs/wayfinder-linksec** — design 27's hop-by-hop link encryption, as design
+  70 §3.3 changes it: frame format, sender keys, replay window and the one-hop
+  key exchange. Sans-I/O, heap-free, transport-agnostic. The router and driver
+  core do not call it yet (wf-b7rd), so nothing is encrypted.
 - **libs/wayfinder-auth** → crypto identity/membership. A mesh is optionally
   segregated by a per-mesh trust anchor (root key); a node belongs iff it holds a
   `MembershipCert` signed by that root (Ed25519 pubkey ↔ MAC ↔ mesh). `no_std`
