@@ -1329,6 +1329,25 @@ message RuntimeConfig {
   // ErrorResponse on a node that is not running in provider mode, which has
   // no enrollment policy to change.
   EnrollmentPolicy enrollment = 5;
+
+  // Present (not unspecified) to change whether this node encrypts user data
+  // hop by hop.  Only a node that stores the setting itself takes it: a board
+  // does, a host node reads it from its config file and rejects this.  On
+  // (check or strict) needs a membership certificate.
+  EncryptionSetting encryption = 6;
+}
+
+// Whether a node encrypts user data hop by hop, as set via SetConfig.
+enum EncryptionSetting {
+  // Leave the setting as it is.
+  ENCRYPTION_SETTING_UNSPECIFIED = 0;
+  // Encrypt nothing.
+  ENCRYPTION_SETTING_OFF = 1;
+  // Encrypt to members that encrypt, and send plain to those that do not, for
+  // upgrading a mesh.
+  ENCRYPTION_SETTING_CHECK = 2;
+  // Neither send nor accept unencrypted user data.
+  ENCRYPTION_SETTING_STRICT = 3;
 }
 
 // A provider-mode node's enrollment policy, as set via SetConfig: how a node

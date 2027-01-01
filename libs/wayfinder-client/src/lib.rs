@@ -70,6 +70,8 @@ use wayfinder_protos::wayfinder::v1alpha::CreateUserInviteResponse;
 use wayfinder_protos::wayfinder::v1alpha::CreateUserRequest;
 use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
 use wayfinder_protos::wayfinder::v1alpha::DenyCsrRequest;
+/// The setting [`Client::set_encryption`] takes.
+pub use wayfinder_protos::wayfinder::v1alpha::EncryptionSetting;
 use wayfinder_protos::wayfinder::v1alpha::EnrollmentPolicy;
 use wayfinder_protos::wayfinder::v1alpha::FinishFirmwareUpdateRequest;
 use wayfinder_protos::wayfinder::v1alpha::FirmwareManifest;
@@ -1168,6 +1170,24 @@ impl Client {
             .request(RequestKind::SetConfig(SetConfigRequest {
                 config: Some(RuntimeConfig {
                     lazy_cert_distribution: Some(enabled),
+                    ..Default::default()
+                }),
+            }))
+            .await?
+        {
+            ResponseKind::Empty(_) => Ok(()),
+            other => Err(unexpected("SetConfig", &other)),
+        }
+    }
+
+    /// Change whether a node that stores the setting itself (a board) encrypts
+    /// user data hop by hop. The node refuses it if it reads the setting from a
+    /// config file, or if asked to encrypt with no membership certificate.
+    pub async fn set_encryption(&mut self, setting: EncryptionSetting) -> anyhow::Result<()> {
+        match self
+            .request(RequestKind::SetConfig(SetConfigRequest {
+                config: Some(RuntimeConfig {
+                    encryption: setting as i32,
                     ..Default::default()
                 }),
             }))

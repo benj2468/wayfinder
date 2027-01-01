@@ -8,6 +8,7 @@
 //! certificate-authority half lives in `authority_task.rs` and is not reachable
 //! from here.
 
+use crate::settings::encryption_mode;
 use core::time::Duration;
 
 use alloc::vec::Vec;
@@ -1843,12 +1844,29 @@ impl<
                 return Err("interface index out of range".to_string());
             }
         }
-        // The two posture flags are recorded as one write before either is
-        // applied, so a request naming both never lands half-durable.
-        if config.require_auth.is_some() || config.lazy_cert_distribution.is_some() {
+        if let Some(encryption) = config.encryption {
+            if !self.settings.as_ref().is_some_and(|s| s.keeps_encryption()) {
+                return Err("this node takes its encryption setting from its config file".into());
+            }
+            if !self.router.can_encrypt() {
+                return Err(
+                    "this node was built without encryption, or has no random source".into(),
+                );
+            }
+            if encryption_mode(encryption).is_some() && self.router.auth().is_none() {
+                return Err("encryption needs a membership certificate".into());
+            }
+        }
+        // The posture settings are recorded as one write before any is
+        // applied, so a request naming several never lands half-durable.
+        if config.require_auth.is_some()
+            || config.lazy_cert_distribution.is_some()
+            || config.encryption.is_some()
+        {
             self.persist_settings(NodeSettings {
                 require_auth: config.require_auth,
                 lazy_cert_distribution: config.lazy_cert_distribution,
+                encryption: config.encryption,
                 ..Default::default()
             })?;
         }
@@ -1857,6 +1875,9 @@ impl<
         }
         if let Some(lazy) = config.lazy_cert_distribution {
             self.router.apply_runtime_lazy_cert_distribution(lazy);
+        }
+        if let Some(encryption) = config.encryption {
+            self.router.set_encryption(encryption_mode(encryption));
         }
         if config.enrollment.is_some() {
             // The authority's state, and the authority no longer shares this
@@ -1983,7 +2004,6 @@ mod tests {
     use wayfinder::interfaces::frame::LinkFrame;
     use wayfinder::interfaces::frame::Mac;
     use wayfinder_protos::service::AuthorityDataProvider as _;
-    #[cfg(feature = "encryption")]
     use wayfinder_protos::service::EncryptionSetting;
     use wayfinder_protos::service::EnrollmentAdmission;
     use wayfinder_protos::service::LinkFeaturesData;
@@ -3353,7 +3373,6 @@ mod tests {
     }
 
     /// Ask a node for `setting`, through `store`.
-    #[cfg(feature = "encryption")]
     fn set_encryption(
         router: &mut CentralRouter,
         store: &mut RecordingStore,
@@ -3368,7 +3387,6 @@ mod tests {
     }
 
     /// A router holding a membership certificate.
-    #[cfg(feature = "encryption")]
     fn certified_router() -> CentralRouter {
         let authority = wayfinder::wayfinder_auth::Authority::from_seed(&[0x5C; 32], 1);
         let kp = wayfinder::wayfinder_auth::Keypair::from_seed(&[1; 32]);
@@ -3383,7 +3401,6 @@ mod tests {
     }
 
     /// The setting is recorded and in force, and can be turned off again.
-    #[cfg(feature = "encryption")]
     #[test]
     fn set_config_encryption_applies_and_persists() {
         use wayfinder::linksec::Mode;
@@ -3407,7 +3424,6 @@ mod tests {
     /// Refused, with nothing recorded: on a node whose store does not keep the
     /// setting, on one with no random seed, and on one with no certificate,
     /// which would stop its user data.
-    #[cfg(feature = "encryption")]
     #[test]
     fn set_config_encryption_is_refused_where_it_cannot_hold() {
         let strict = EncryptionSetting::Strict;

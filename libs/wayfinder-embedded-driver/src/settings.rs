@@ -22,6 +22,8 @@
 
 use alloc::string::String;
 
+use wayfinder::linksec::Mode;
+use wayfinder_protos::service::EncryptionSetting;
 use wayfinder_protos::service::RenewalProviderData;
 use wayfinder_protos::service::RenewalTargetData;
 use wayfinder_protos::service::SharedSecret;
@@ -29,6 +31,7 @@ use wayfinder_protos::service::SharedSecret;
 use wayfinder_server::NodeIdentity;
 use wayfinder_server::NodeSettings;
 use wayfinder_server::SettingsStore;
+use wayfinder_server::encryption_mode;
 use wayfinder_storage::DurableStore;
 use wayfinder_storage::PersistError;
 use wayfinder_storage::Persisted;
@@ -93,6 +96,10 @@ fn project(record: &NodeRecord) -> NodeSettings {
     NodeSettings {
         require_auth: record.require_auth,
         lazy_cert_distribution: record.lazy_cert_distribution,
+        encryption: record.encryption.map(|mode| match mode {
+            Mode::Check => EncryptionSetting::Check,
+            Mode::Strict => EncryptionSetting::Strict,
+        }),
         identity: record
             .cert
             .zip(record.trust_anchor)
@@ -134,6 +141,7 @@ fn apply(base: &NodeRecord, settings: &NodeSettings) -> Result<NodeRecord, Strin
     let mut next = base.clone();
     next.require_auth = settings.require_auth;
     next.lazy_cert_distribution = settings.lazy_cert_distribution;
+    next.encryption = settings.encryption.and_then(encryption_mode);
 
     if let Some(identity) = &settings.identity {
         next.seed = fixed(&identity.seed, "seed")?;
@@ -197,6 +205,10 @@ where
 {
     fn settings(&self) -> &NodeSettings {
         &self.view
+    }
+
+    fn keeps_encryption(&self) -> bool {
+        true
     }
 
     fn persist(&mut self, update: NodeSettings) -> Result<(), String> {

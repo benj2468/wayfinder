@@ -147,6 +147,9 @@ embassy-sync = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
 
 [dev-dependencies]
+# A board's router, for the `SetConfig` encryption tests: the crate's own
+# `wayfinder` dependency does not turn encryption on.
+wayfinder = { workspace = true, features = ["encryption"] }
 # The ring, for this crate's own tests only. A `[dev-dependencies]` feature is
 # not visible to anything downstream, which is the point: a board linking this
 # crate must stay free to build without the ring. See the workspace entry.

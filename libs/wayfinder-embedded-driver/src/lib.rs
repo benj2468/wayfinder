@@ -900,6 +900,21 @@ impl<
         self.router.seed_session(entropy);
     }
 
+    /// Give the router this boot's randomness for hop-by-hop encryption, from
+    /// the board's random source: fresh every boot and never stored. Call it
+    /// before [`restore`](Self::restore), which turns encryption on if the
+    /// record says so. Does nothing without the `encryption` feature.
+    pub fn seed_encryption(&mut self, seed: [u8; 32]) {
+        self.router.seed_encryption(seed);
+    }
+
+    /// Turn encryption on in `mode`, or off with `None`, on a board whose
+    /// setting is built into the image. A board with a management port stores
+    /// it instead, and [`restore`](Self::restore) applies it.
+    pub fn set_encryption(&mut self, mode: Option<wayfinder::linksec::Mode>) {
+        self.router.set_encryption(mode);
+    }
+
     /// Bring this driver up from the record the board loaded: restore the
     /// clock checkpoint, then install the credential the record holds.
     ///
@@ -968,6 +983,12 @@ impl<
                 "the stored clock checkpoint was refused as implausible; this node cannot \
                  judge validity windows"
             );
+        }
+
+        // Before any refusal below: a node told to encrypt that then has no
+        // credential must stop its user data, not send it plain.
+        if record.encryption.is_some() {
+            self.router.set_encryption(record.encryption);
         }
 
         // Fail closed on a revocation of this node. Nothing on a board writes

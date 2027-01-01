@@ -567,3 +567,16 @@ fn exporter_listens_on_loopback_unless_told_otherwise() {
     };
     assert_eq!(listen.to_string(), "0.0.0.0:9000");
 }
+
+#[test]
+fn auth_encryption_parses_each_mode() {
+    assert!(matches!(
+        parse(&["auth", "encryption", "check"]),
+        Command::Auth(AuthCommand::Encryption {
+            mode: wayfinderctl::auth::EncryptionArg::Check
+        })
+    ));
+    assert!(accepts(&["auth", "encryption", "off"]));
+    assert!(accepts(&["auth", "encryption", "strict"]));
+    assert!(!accepts(&["auth", "encryption"]));
+}

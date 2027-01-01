@@ -154,6 +154,7 @@ pub use settings::NodeSettings;
 #[cfg(feature = "std")]
 pub use settings::SettingsFile;
 pub use settings::SettingsStore;
+pub use settings::encryption_mode;
 
 #[cfg(feature = "std")]
 mod ca_store;

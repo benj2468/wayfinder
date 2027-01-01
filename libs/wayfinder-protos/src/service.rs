@@ -335,6 +335,17 @@ pub struct LinkFeaturesData {
     pub track_data: Option<bool>,
 }
 
+/// Whether a node encrypts user data hop by hop (design 70 §7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncryptionSetting {
+    /// Encrypt nothing.
+    Off,
+    /// Encrypt to members that encrypt, and send plain to those that do not.
+    Check,
+    /// Neither send nor accept unencrypted user data.
+    Strict,
+}
+
 /// Intermediate representation of a partial runtime-configuration update,
 /// passed to [`WayfinderDataProvider::set_config`].  Each field is
 /// independently optional: `None` leaves that piece of configuration
@@ -342,6 +353,8 @@ pub struct LinkFeaturesData {
 /// fields, rather than as new provider methods.
 #[derive(Clone, Default)]
 pub struct RuntimeConfigData {
+    /// Present to change the hop-by-hop encryption setting.
+    pub encryption: Option<EncryptionSetting>,
     /// Present to update the Trickle/OGM bounds for one mesh interface.
     pub trickle: Option<TrickleConfigData>,
     /// Present to switch lazy cert distribution on (`true`) or off (`false`).
@@ -2061,6 +2074,19 @@ fn proto_log_level(level: LogLevelData) -> LogLevel {
     }
 }
 
+/// The setting a `RuntimeConfig.encryption` value asks for. Unspecified is
+/// "leave it", and a value from a newer client is refused, not ignored.
+fn encryption_setting(raw: i32) -> Result<Option<EncryptionSetting>, String> {
+    use crate::wayfinder::v1alpha::EncryptionSetting as Wire;
+    Ok(match Wire::try_from(raw) {
+        Ok(Wire::Unspecified) => None,
+        Ok(Wire::Off) => Some(EncryptionSetting::Off),
+        Ok(Wire::Check) => Some(EncryptionSetting::Check),
+        Ok(Wire::Strict) => Some(EncryptionSetting::Strict),
+        Err(_) => return Err("unknown encryption setting".into()),
+    })
+}
+
 /// Convert a wire [`EnrollmentPolicy`] into its validated intermediate form,
 /// or explain why it cannot be honored.
 ///
@@ -2616,6 +2642,14 @@ pub fn handle_router_write<P: RouterWrites + ?Sized>(
                     });
                 }
             };
+            let encryption = match encryption_setting(raw_config.encryption) {
+                Ok(encryption) => encryption,
+                Err(message) => {
+                    return Ok(WayfinderResponse {
+                        response: Some(ResponseKind::Error(ErrorResponse { message })),
+                    });
+                }
+            };
             let config = RuntimeConfigData {
                     trickle: raw_config.trickle.map(|t| TrickleConfigData {
                         iface_idx: t.iface_idx,
@@ -2639,6 +2673,7 @@ pub fn handle_router_write<P: RouterWrites + ?Sized>(
                     }),
                     require_auth: raw_config.require_auth,
                     enrollment,
+                    encryption,
                 };
             match provider.set_config(config) {
                 Ok(_) => ResponseKind::Empty(Empty {}),
