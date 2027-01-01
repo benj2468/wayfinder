@@ -56,7 +56,10 @@ wayfinder-auth = { path = "../../libs/wayfinder-auth", default-features = false,
 ] }
 wayfinder = { path = "../../libs/wayfinder", default-features = false }
 # The *same* HAL-agnostic embedded driver the nRF boards run.
-wayfinder-embedded-driver = { path = "../../libs/wayfinder-embedded-driver" }
+# `encryption`: hop by hop, with the mode built in (`WAYFINDER_ENCRYPTION`).
+wayfinder-embedded-driver = { path = "../../libs/wayfinder-embedded-driver", features = [
+    "encryption",
+] }
 # The A/B flash store the node's identity record lives in (`identity.rs`).
 wayfinder-storage = { path = "../../libs/wayfinder-storage", default-features = false, features = [
     "flash",

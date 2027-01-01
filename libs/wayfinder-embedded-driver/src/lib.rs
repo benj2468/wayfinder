@@ -424,10 +424,10 @@ pub struct Driver<
     clock: C,
     mac: Mac,
     tx_buffer: [u8; FRAME_LEN],
-    /// Where an encrypted frame is opened.
-    rx_scratch: CryptoBuffer<FRAME_LEN>,
-    /// Where an outgoing frame is sealed, once for each interface.
-    seal_buffer: CryptoBuffer<FRAME_LEN>,
+    /// Where an encrypted frame is opened, and where an outgoing one is
+    /// sealed, once for each interface. One buffer for both, since a received
+    /// frame is planned into `stage` (copied) before anything is sealed.
+    crypto_buffer: CryptoBuffer<FRAME_LEN>,
     stage: StageSink<N, FRAME_LEN>,
     /// The node's monotone floor on absolute time.
     ///
@@ -616,13 +616,9 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             identity_seed: None,
             tx_buffer: [0u8; FRAME_LEN],
             #[cfg(feature = "encryption")]
-            rx_scratch: [0; FRAME_LEN],
+            crypto_buffer: [0; FRAME_LEN],
             #[cfg(not(feature = "encryption"))]
-            rx_scratch: [],
-            #[cfg(feature = "encryption")]
-            seal_buffer: [0; FRAME_LEN],
-            #[cfg(not(feature = "encryption"))]
-            seal_buffer: [],
+            crypto_buffer: [],
             stage: StageSink::default(),
             fan_out,
             revocations: None,
@@ -758,8 +754,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             mac,
             wall,
             tx_buffer,
-            rx_scratch,
-            seal_buffer,
+            crypto_buffer,
             stage,
             revocations,
             ..
@@ -795,7 +790,14 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
                 handle_link_result(
-                    now, router, idx, result, rx_scratch, tx_buffer, fan_out, stage,
+                    now,
+                    router,
+                    idx,
+                    result,
+                    crypto_buffer,
+                    tx_buffer,
+                    fan_out,
+                    stage,
                 );
                 now
             }
@@ -809,7 +811,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
 
         // The select's futures are dropped here, freeing `links` to be borrowed
         // mutably again for dispatch.
-        dispatch(links, fan_out, router, *mac, now, stage, seal_buffer).await;
+        dispatch(links, fan_out, router, *mac, now, stage, crypto_buffer).await;
     }
 }
 
@@ -1228,8 +1230,7 @@ impl<
             mac,
             wall,
             tx_buffer,
-            rx_scratch,
-            seal_buffer,
+            crypto_buffer,
             stage,
             identity_seed,
             revocations,
@@ -1257,7 +1258,14 @@ impl<
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
                 handle_link_result(
-                    now, router, idx, result, rx_scratch, tx_buffer, fan_out, stage,
+                    now,
+                    router,
+                    idx,
+                    result,
+                    crypto_buffer,
+                    tx_buffer,
+                    fan_out,
+                    stage,
                 );
                 now
             }
@@ -1356,7 +1364,7 @@ impl<
             }
         };
 
-        dispatch(links, fan_out, router, *mac, now, stage, seal_buffer).await;
+        dispatch(links, fan_out, router, *mac, now, stage, crypto_buffer).await;
     }
 }
 

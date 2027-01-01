@@ -53,6 +53,9 @@ pub struct Identity {
     /// (design 51 §4.4). Drawn fresh on every boot, on the fallback address
     /// too, and never stored or derived from the seed.
     pub session: SessionEntropy,
+    /// This boot's randomness for hop-by-hop encryption, for
+    /// `Driver::seed_encryption`. A draw of its own, never stored.
+    pub encryption_seed: [u8; 32],
 }
 
 /// A locally-administered unicast address derived from the part's 96-bit
@@ -81,6 +84,8 @@ pub fn resolve(flash: Peri<'static, FLASH>, mut rng: Rng<'static, RNG>) -> Ident
     let mut session = [0u8; SESSION_ENTROPY_LEN];
     rng.fill_bytes(&mut session);
     let session = SessionEntropy::from_random_bytes(session);
+    let mut encryption_seed = [0u8; 32];
+    rng.fill_bytes(&mut encryption_seed);
 
     let mint = || {
         let mut seed = [0u8; Keypair::SEED_LEN];
@@ -95,7 +100,7 @@ pub fn resolve(flash: Peri<'static, FLASH>, mut rng: Rng<'static, RNG>) -> Ident
                 ?e,
                 "durable store misconfigured; routing under the factory id"
             );
-            return fallback(session);
+            return fallback(session, encryption_seed);
         }
     };
 
@@ -120,6 +125,7 @@ pub fn resolve(flash: Peri<'static, FLASH>, mut rng: Rng<'static, RNG>) -> Ident
                 mac,
                 record: Some(record),
                 session,
+                encryption_seed,
             }
         }
         // Node-local and permanent for this boot: `error!`.
@@ -128,17 +134,18 @@ pub fn resolve(flash: Peri<'static, FLASH>, mut rng: Rng<'static, RNG>) -> Ident
                 ?e,
                 "durable node record unusable; routing under the factory id"
             );
-            fallback(session)
+            fallback(session, encryption_seed)
         }
     }
 }
 
-fn fallback(session: SessionEntropy) -> Identity {
+fn fallback(session: SessionEntropy, encryption_seed: [u8; 32]) -> Identity {
     let mac = from_uid();
     warn!(?mac, "running under the part's factory id with no seed");
     Identity {
         mac,
         record: None,
         session,
+        encryption_seed,
     }
 }

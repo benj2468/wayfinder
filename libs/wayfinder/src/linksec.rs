@@ -39,8 +39,8 @@ mod imp {
     /// shortcut: sized by the certificate cache, one key for each of `N` neighbours,
     /// so a node that hears `N` members on two interfaces each refuses some; give it
     /// a capacity of its own if that is ever seen.
-    pub(crate) struct HopCrypto<const N: usize> {
-        sec: LinkSec<SeededEntropy, N, N>,
+    pub(crate) struct HopCrypto<const N: usize, const I: usize> {
+        sec: LinkSec<SeededEntropy, N, N, I>,
         /// `None` while encryption is off. The keys and counters are kept, so
         /// turning it back on cannot restart the key stream.
         mode: Option<Mode>,
@@ -48,7 +48,7 @@ mod imp {
         sent_plain: u32,
     }
 
-    impl<const N: usize> HopCrypto<N> {
+    impl<const N: usize, const I: usize> HopCrypto<N, I> {
         /// Drop every key, on a change of credential.
         pub(crate) fn reset(&mut self) {
             self.sec.reset();
@@ -391,5 +391,33 @@ mod off {
         ) -> Option<Opened<'a>> {
             None
         }
+    }
+}
+
+#[cfg(all(test, feature = "encryption"))]
+mod tests {
+    use interfaces::frame::Mac;
+
+    use super::Mode;
+    use crate::CentralRouter;
+
+    /// Turned off again, a router behaves as one never seeded: it accepts plain
+    /// user data and seals nothing.
+    #[test]
+    fn turning_encryption_off_restores_plain_traffic() {
+        let (me, peer) = (Mac([2, 0, 0, 0, 0, 1]), Mac([2, 0, 0, 0, 0, 2]));
+        let mut router = CentralRouter::new(me);
+        router.set_encryption(Some(Mode::Strict));
+        assert_eq!(router.encryption(), None, "no seed, nothing to turn on");
+
+        router.seed_encryption([9; 32]);
+        router.set_encryption(Some(Mode::Strict));
+        assert!(!router.accepts_plain(peer));
+
+        router.set_encryption(None);
+
+        assert!(router.accepts_plain(peer));
+        let mut out = [0u8; 128];
+        assert_eq!(router.seal_hop(0, 512, peer, 0x88B5, b"x", &mut out), None);
     }
 }

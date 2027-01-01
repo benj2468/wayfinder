@@ -102,6 +102,9 @@ pub enum Identity {
         store: BoardStore,
         /// This boot's nonce session; see [`Identity::take_session`].
         session: Option<SessionEntropy>,
+        /// This boot's randomness for hop-by-hop encryption; see
+        /// [`Identity::take_encryption_seed`].
+        encryption_seed: Option<[u8; 32]>,
     },
     /// No usable durable medium. The board routes under its [`from_ficr`]
     /// address with **no seed**, so it cannot hold a credential.
@@ -117,6 +120,9 @@ pub enum Identity {
         store: NullStore,
         /// This boot's nonce session; see [`Identity::take_session`].
         session: Option<SessionEntropy>,
+        /// This boot's randomness for hop-by-hop encryption; see
+        /// [`Identity::take_encryption_seed`].
+        encryption_seed: Option<[u8; 32]>,
     },
 }
 
@@ -149,6 +155,22 @@ impl Identity {
             Identity::Durable { session, .. } | Identity::Ephemeral { session, .. } => {
                 session.take()
             }
+        }
+    }
+
+    /// Take this boot's randomness for hop-by-hop encryption, for
+    /// `Driver::seed_encryption`. A draw of its own from the chip's random
+    /// source, never stored: a repeated seed repeats every key and nonce.
+    ///
+    /// `None` once taken, or on a boot with no true random source.
+    pub fn take_encryption_seed(&mut self) -> Option<[u8; 32]> {
+        match self {
+            Identity::Durable {
+                encryption_seed, ..
+            }
+            | Identity::Ephemeral {
+                encryption_seed, ..
+            } => encryption_seed.take(),
         }
     }
 
@@ -189,6 +211,9 @@ pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base:
     let mut session = [0u8; SESSION_ENTROPY_LEN];
     rng.blocking_fill_bytes(&mut session);
     let session = Some(SessionEntropy::from_random_bytes(session));
+    let mut encryption_seed = [0u8; 32];
+    rng.blocking_fill_bytes(&mut encryption_seed);
+    let encryption_seed = Some(encryption_seed);
 
     let mint = || {
         let mut seed = [0u8; Keypair::SEED_LEN];
@@ -206,7 +231,7 @@ pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base:
                 "durable store misconfigured; this node has no identity of its own and \
                  cannot hold a credential"
             );
-            return ephemeral(session);
+            return ephemeral(session, encryption_seed);
         }
     };
 
@@ -237,6 +262,7 @@ pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base:
                 record,
                 store: RecordSettings::new(persisted),
                 session,
+                encryption_seed,
             }
         }
         // Permanent, not transient — and the two repair outcomes need
@@ -259,7 +285,7 @@ pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base:
                      until its flash is erased"
                 );
             }
-            ephemeral(session)
+            ephemeral(session, encryption_seed)
         }
         // `error!` like its two siblings, and for the same reasons: node-local,
         // unreachable by any peer, not retryable this boot, and it leaves the
@@ -275,18 +301,19 @@ pub fn resolve(flash: &'static SharedFlash, rng: Peri<'static, RNG>, store_base:
                 ?e,
                 "this node's durable record could not be read; it cannot hold a credential"
             );
-            ephemeral(session)
+            ephemeral(session, encryption_seed)
         }
     }
 }
 
 /// The no-store posture: a FICR address and nothing durable behind it.
-fn ephemeral(session: Option<SessionEntropy>) -> Identity {
+fn ephemeral(session: Option<SessionEntropy>, encryption_seed: Option<[u8; 32]>) -> Identity {
     let mac = from_ficr();
     warn!(?mac, "running under the board's FICR address with no seed");
     Identity::Ephemeral {
         mac,
         store: NullStore::default(),
         session,
+        encryption_seed,
     }
 }

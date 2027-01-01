@@ -32,7 +32,11 @@ wayfinder = { path = "../wayfinder", default-features = false }
 # does not run under, which no restart clears. Already in the graph via
 # `wayfinder`; named here because this crate raises against it directly.
 wayfinder-alarm = { path = "../wayfinder-alarm" }
-wayfinder-embedded-driver = { path = "../wayfinder-embedded-driver" }
+# `encryption`: these boards store the hop-by-hop setting and take it over the
+# management API (design 70 §7).
+wayfinder-embedded-driver = { path = "../wayfinder-embedded-driver", features = [
+    "encryption",
+] }
 # By path, like its neighbours: this crate is not a root-workspace member. A
 # zero-dependency `no_std` crate of consts — the build identity this firmware
 # logs at bring-up and reports over `GetNodeInfo`.
