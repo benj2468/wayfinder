@@ -1062,3 +1062,19 @@ fn issue_for_node(
 
     (cert, anchor)
 }
+
+/// A request file written by a `wayfinderctl` from before design 75 has no
+/// `key_binding_sig` key. It must still parse, as an empty binding, so that
+/// the CA's check (design 75 §4.4, step 2) is what refuses it, with a message
+/// that says to upgrade the node, rather than `csr submit` and `cert approve`
+/// calling the file "not valid JSON".
+#[test]
+fn a_request_file_from_before_the_key_binding_still_parses() {
+    let req: SubmitCsrRequest = serde_json::from_str(
+        r#"{"node_mac":[2,0,0,0,0,1],"ed_pubkey":[],"x_pubkey":[],"enrollment_token":""}"#,
+    )
+    .expect("a pre-design-75 request file parses");
+
+    assert!(req.key_binding_sig.is_empty());
+    assert_eq!(req.node_mac, vec![2, 0, 0, 0, 0, 1]);
+}
