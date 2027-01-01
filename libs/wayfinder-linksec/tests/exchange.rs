@@ -461,3 +461,23 @@ fn a_flood_of_spoiled_answers_costs_one_signature_check_per_request() {
     assert_eq!(b.members.verifies.get() - before, 1);
     assert_eq!(b.hear(&resp[0], 200).0, Ok(None));
 }
+
+/// The cost design 27 §4.3.1 item 8 states: while `a`'s renewed certificate is
+/// not yet the one `b` holds, one spoiled copy of the answer spends the
+/// request's one signature check, the genuine answer is refused, and `b` asks
+/// again only once `a`'s answer budget has refilled (wf-qft1's delay).
+#[test]
+fn a_forged_answer_voids_one_carrying_a_certificate_we_do_not_hold() {
+    let (mut a, mut b) = pair();
+    b.members.cache.get_mut(&a.mac.0).unwrap().fingerprint = [7; 8];
+    let req = request(&mut a, &mut b, 0);
+    let (_, resp) = a.hear(&req, 0);
+    let mut spoiled = resp[0].clone();
+    spoil(&mut spoiled, &a);
+    assert!(b.hear(&spoiled, 0).0.is_err());
+    assert_eq!(b.hear(&resp[0], 0).0, Err(Refusal::RateLimited));
+    for now in [6_000, 100_000, 299_000] {
+        assert_eq!(b.hear(&a.broadcast(b"x"), now).1.len(), 0, "at {now} ms");
+    }
+    assert_eq!(b.hear(&a.broadcast(b"x"), 300_001).1.len(), 1);
+}

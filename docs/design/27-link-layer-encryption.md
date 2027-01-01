@@ -487,7 +487,14 @@ the rule the crate follows, and its tests pin it.
    answer, for a MAC that is not a neighbour) before the Ed25519 verify, so a
    flood of spoiled certificates costs one verify per budget. A `KeyResp`
    gets one such verify per outstanding request: its nonce is in the clear
-   until the answer lands.
+   until the answer lands. What it costs: while a neighbour's renewed
+   certificate is not yet the one we hold, an outsider who heard our request
+   spends that verify with one spoiled copy of the answer, and the genuine
+   answer is then refused (`RateLimited`). We ask again only after the
+   neighbour's answer budget refills, up to 5 minutes later: wf-qft1's lost
+   answer, on demand. No limit on unpaid verifies avoids it, since the
+   forger can spend any such limit first. An answer whose certificate we
+   already hold is never checked, so a forgery cannot void it.
 
 ### 4.4 Nonce uniqueness without persistence
 
