@@ -116,6 +116,8 @@ test-workspace:
     # The auth suite again on the boards' rolled SHA-512, so a board and the
     # CA are checked against the same known answers (#73).
     cargo nextest run -p wayfinder-auth --features compact-sha512 --release
+    # The boards' encrypted relay, which no workspace run builds.
+    cargo nextest run -p wayfinder-embedded-driver --features encryption --release
 
 # ---------------------------------------------------------------------------
 # Hardware-in-the-loop (libs/wayfinder-hil)

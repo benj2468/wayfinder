@@ -1610,6 +1610,212 @@ mod tests {
         }
     }
 
+    /// A line of three boards, `a`-`b`-`c`, under strict encryption: a relay
+    /// opens a sealed broadcast and seals it again through its one crypto
+    /// buffer. The host stand-in for an ARP relayed between two real boards.
+    #[cfg(feature = "encryption")]
+    mod encrypted_relay {
+        use super::*;
+        use wayfinder::linksec::Mode;
+        use wayfinder::linksec::PROTOCOL;
+
+        /// One link, as the WL55 has: one staging slot, and one crypto buffer.
+        type Board = Driver<FakeLink, ImmediateClock, 1>;
+
+        /// What `c` is handed for its host: the observer's half of `run_once`,
+        /// which on a board delivers nothing locally.
+        struct Delivering<'a, const STAGE: usize> {
+            stage: &'a mut StageSink<STAGE, { wayfinder::default::MAX_FRAME_LEN }>,
+            delivered: &'a mut Vec<Vec<u8>>,
+        }
+
+        impl<const STAGE: usize> MeshSink for Delivering<'_, STAGE> {
+            fn emit(&mut self, frame: OutgoingFrame<'_>) -> bool {
+                self.stage.emit(frame)
+            }
+
+            fn deliver_local(&mut self, inner: &[u8]) {
+                self.delivered.push(inner.to_vec());
+            }
+        }
+
+        fn board(n: u8) -> Box<Board> {
+            let authority = wayfinder_auth::Authority::from_seed(&[0x5C; 32], 1);
+            let keypair = wayfinder_auth::Keypair::from_seed(&[n; 32]);
+            let mac = keypair.derived_mac();
+            let cert = authority.issue_cert(mac, keypair.ed_pubkey(), keypair.x_pubkey(), 0, 1_000);
+            let mut driver = Box::new(Driver::new(
+                mac,
+                [FakeLink::default()],
+                ImmediateClock {
+                    now: Duration::ZERO,
+                },
+                &[TrickleParams::default()],
+                &[],
+                &[],
+            ));
+            driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([n; 32]));
+            driver.router.set_auth(wayfinder::auth::OgmAuth::new(
+                keypair,
+                cert,
+                authority.trust_anchor(),
+            ));
+            driver.seed_encryption([n; 32]);
+            driver.set_encryption(Some(Mode::Strict));
+            driver
+        }
+
+        struct Line {
+            boards: [Box<Board>; 3],
+            /// Frames in flight, as (receiver, raw link frame).
+            air: std::collections::VecDeque<(usize, Vec<u8>)>,
+            /// Every frame any board put on the air.
+            wire: Vec<Vec<u8>>,
+            delivered: Vec<Vec<u8>>,
+        }
+
+        impl Line {
+            /// Move what board `i` sent onto the air, to its neighbours in line.
+            fn collect(&mut self, i: usize) {
+                let src = self.boards[i].mac;
+                for (dst, protocol, payload) in std::mem::take(&mut self.boards[i].links[0].sent) {
+                    let raw = link_frame_bytes(dst, src, protocol, &payload);
+                    for to in [i.wrapping_sub(1), i + 1] {
+                        if to < 3 && (dst.is_multicast() || dst == self.boards[to].mac) {
+                            self.air.push_back((to, raw.clone()));
+                        }
+                    }
+                    self.wire.push(raw);
+                }
+            }
+
+            fn settle(&mut self) {
+                let mut budget = 500;
+                while let Some((to, raw)) = self.air.pop_front() {
+                    budget -= 1;
+                    assert!(budget > 0, "the line never went quiet");
+                    if to < 2 {
+                        self.boards[to].links[0].to_recv = Some(raw);
+                        futures::executor::block_on(self.boards[to].run_once());
+                        self.boards[to].links[0].to_recv = None;
+                    } else {
+                        self.receive_as_c(&raw);
+                    }
+                    self.collect(to);
+                }
+            }
+
+            fn receive_as_c(&mut self, raw: &[u8]) {
+                let c = &mut *self.boards[2];
+                let now = c.clock.now;
+                c.stage.clear();
+                handle_link_result(
+                    now,
+                    &mut c.router,
+                    0,
+                    Ok(Received {
+                        frame: LinkFrame::ref_from_bytes(raw).expect("valid frame"),
+                        metrics: LinkMetrics::default(),
+                    }),
+                    &mut c.crypto_buffer,
+                    &mut c.tx_buffer,
+                    &c.fan_out,
+                    &mut Delivering {
+                        stage: &mut c.stage,
+                        delivered: &mut self.delivered,
+                    },
+                );
+                futures::executor::block_on(dispatch(
+                    &mut c.links,
+                    &c.fan_out,
+                    &mut c.router,
+                    c.mac,
+                    now,
+                    &mut c.stage,
+                    &mut c.crypto_buffer,
+                ));
+            }
+
+            /// Run every board's timer `secs` times, a second apart.
+            fn run(&mut self, secs: u64) {
+                for _ in 0..secs {
+                    for i in 0..3 {
+                        self.boards[i].clock.now += Duration::from_secs(1);
+                        futures::executor::block_on(self.boards[i].run_once());
+                        self.collect(i);
+                    }
+                    self.settle();
+                }
+            }
+
+            /// Originate `payload` as a broadcast from `a`'s host side.
+            fn broadcast(&mut self, payload: &[u8]) {
+                let a = &mut *self.boards[0];
+                let now = a.clock.now;
+                let mut tx = [0u8; wayfinder::default::MAX_FRAME_LEN];
+                a.stage.clear();
+                let frame = a
+                    .router
+                    .handle_local(now, Mac::BROADCAST, payload, &mut tx)
+                    .expect("a broadcast needs no route");
+                assert!(a.stage.emit(OutgoingFrame {
+                    dst: frame.dst,
+                    protocol: frame.protocol,
+                    payload: frame.payload,
+                    egress: Egress::Auto,
+                }));
+                futures::executor::block_on(dispatch(
+                    &mut a.links,
+                    &a.fan_out,
+                    &mut a.router,
+                    a.mac,
+                    now,
+                    &mut a.stage,
+                    &mut a.crypto_buffer,
+                ));
+                self.collect(0);
+                self.settle();
+            }
+        }
+
+        #[test]
+        fn a_sealed_broadcast_is_opened_and_resealed_by_the_relay() {
+            let mut line = Line {
+                boards: [board(1), board(2), board(3)],
+                air: Default::default(),
+                wire: Vec::new(),
+                delivered: Vec::new(),
+            };
+            line.run(30);
+            // The first frame under an unheld key is lost and asks for it, so a
+            // line of three needs one broadcast for each hop.
+            line.broadcast(b"warm-up one");
+            line.broadcast(b"warm-up two");
+            line.delivered.clear();
+            line.wire.clear();
+
+            line.broadcast(b"who has 10.0.0.3");
+
+            let text = b"who has 10.0.0.3";
+            let got = line.delivered.iter().filter(|f| f.ends_with(text)).count();
+            assert_eq!(got, 1, "c opens it once, intact");
+            assert!(
+                !line
+                    .wire
+                    .iter()
+                    .any(|f| f.windows(text.len()).any(|w| w == text)),
+                "no plain copy under strict"
+            );
+            for hop in [line.boards[0].mac, line.boards[1].mac] {
+                assert!(
+                    line.wire.iter().any(|f| f.get(6..12) == Some(&hop.0[..])
+                        && f.get(12..14) == Some(&PROTOCOL.to_be_bytes()[..])),
+                    "sealed by {hop:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_failed_send_is_counted_on_its_link() {
         let now = Duration::from_secs(30);
