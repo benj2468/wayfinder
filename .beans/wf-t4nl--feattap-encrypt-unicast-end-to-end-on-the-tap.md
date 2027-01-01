@@ -52,3 +52,5 @@ Not done or different:
 - Address refusals raise the `IdentityConflict` alarm rather than a new kind.
 - At most 128 members have sessions (design 70 §6), though a host's router knows 1024.
 - The counters are on `Encryptor` only; the management API is wf-g3sx.
+
+After review: incoming handshakes now pass WireGuard's `RateLimiter` (`mac1`, then a cookie past 10 a second from one source MAC) before any key exchange or session.

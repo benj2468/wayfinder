@@ -15,7 +15,9 @@ mod addr;
 mod claims;
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::net::Ipv6Addr;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -129,6 +131,13 @@ pub struct Stats {
     pub address_refused: u64,
 }
 
+/// This node's end of every session.
+struct Device {
+    secret: StaticSecret,
+    /// WireGuard's handshake defences (`mac1`, cookies).
+    limiter: Arc<RateLimiter>,
+}
+
 /// A WireGuard session with one member.
 struct Session {
     tunn: Tunn,
@@ -139,16 +148,15 @@ struct Session {
 }
 
 impl Session {
-    fn new(own: &StaticSecret, key: [u8; 32]) -> Self {
-        let limiter = RateLimiter::new(&PublicKey::from(own), 100);
+    fn new(own: &Device, key: [u8; 32]) -> Self {
         Self {
             tunn: Tunn::new(
-                own.clone(),
+                own.secret.clone(),
                 PublicKey::from(key),
                 None,
                 None,
                 IndexTable::from_os_rng(),
-                Arc::new(limiter),
+                own.limiter.clone(),
             ),
             key,
             handshake_at: None,
@@ -164,7 +172,7 @@ struct Peer {
 
 impl Peer {
     /// The session under `key`, starting one if there is none.
-    fn session(&mut self, own: &StaticSecret, key: [u8; 32]) -> &mut Session {
+    fn session(&mut self, own: &Device, key: [u8; 32]) -> &mut Session {
         if self.session.as_ref().is_some_and(|s| s.key != key) {
             self.session = None;
         }
@@ -175,7 +183,7 @@ impl Peer {
 /// What exists only while the node is in a mesh.
 struct Joined {
     identity: OwnIdentity,
-    secret: StaticSecret,
+    device: Device,
     swap: Box<KeySwap<Vec<u8>, MAX_MEMBERS>>,
     peers: HashMap<Mac, Peer>,
 }
@@ -212,7 +220,7 @@ fn wg_bytes(packet: WgKind) -> BytesMut {
 /// Seal `frame`, a whole Ethernet frame for `dst`, under its session.
 fn seal(
     peer: &mut Peer,
-    secret: &StaticSecret,
+    device: &Device,
     key: [u8; 32],
     dst: Mac,
     own: Mac,
@@ -224,7 +232,7 @@ fn seal(
     // An MTU of the packet's own length: no padding, for airtime.
     let len = u16::try_from(inner.len()).unwrap_or(u16::MAX);
     if let Some(p) = peer
-        .session(secret, key)
+        .session(device, key)
         .tunn
         .handle_outgoing_packet(inner, || len)
     {
@@ -272,9 +280,14 @@ impl Encryptor {
             self.claims.clear();
             self.joined = identity.map(|identity| {
                 let key = OwnWgKey::new(&identity.seed, identity.mesh.mesh_id);
+                let secret = StaticSecret::from(key.secret_bytes());
+                let limiter = RateLimiter::new(&PublicKey::from(&secret), HANDSHAKE_LIMIT);
                 Joined {
                     identity: identity.clone(),
-                    secret: StaticSecret::from(key.secret_bytes()),
+                    device: Device {
+                        secret,
+                        limiter: Arc::new(limiter),
+                    },
                     swap: Box::new(KeySwap::new(key, self.mode, self.answer_refill)),
                     peers: HashMap::new(),
                 }
@@ -398,7 +411,7 @@ impl Encryptor {
         match j.swap.send(now, dst, frame.to_vec()) {
             Outgoing::Seal { peer_key, frame } => {
                 if let Some(peer) = j.peers.get_mut(&dst) {
-                    seal(peer, &j.secret, peer_key, dst, src, &frame, &mut out);
+                    seal(peer, &j.device, peer_key, dst, src, &frame, &mut out);
                 }
             }
             Outgoing::Queued { request } => {
@@ -485,22 +498,37 @@ impl Encryptor {
             out.mesh.extend(got.answer.map(|a| sealed(src, own, &a)));
             while let Some(frame) = got.ready.pop_front() {
                 if let Some(key) = j.swap.peer_key(src) {
-                    seal(peer, &j.secret, key, src, own, &frame, out);
+                    seal(peer, &j.device, key, src, own, &frame, out);
                 }
             }
             return Ok(None);
         }
 
-        let message = Packet::from_bytes(BytesMut::from(payload))
-            .try_into_wg()
-            .map_err(drop)?;
+        // Before any key exchange or session is spent on a handshake: its
+        // `mac1`, and past the limit a cookie. The limiter wants an address;
+        // the source MAC stands in for one.
+        let mut ip = [0; 16];
+        ip[10..].copy_from_slice(&src.0);
+        let from = SocketAddr::new(IpAddr::from(ip), 0);
+        let message = match j
+            .device
+            .limiter
+            .verify_packet(from, Packet::from_bytes(BytesMut::from(payload)))
+        {
+            Ok(message) => message,
+            Err(TunnResult::WriteToNetwork(cookie)) => {
+                out.mesh.push(sealed(src, own, &wg_bytes(cookie)));
+                return Ok(None);
+            }
+            Err(_) => return Err(()),
+        };
         if peer.session.is_none() {
             if !matches!(message, WgKind::HandshakeInit(_)) {
                 return Err(());
             }
             match j.swap.handshake_from(now, src) {
                 Handshake::Proceed { peer_key } => {
-                    peer.session(&j.secret, peer_key);
+                    peer.session(&j.device, peer_key);
                 }
                 Handshake::Drop { request } => {
                     out.mesh.extend(request.map(|r| sealed(src, own, &r)));
@@ -545,6 +573,8 @@ impl Encryptor {
         let Some(j) = &mut self.joined else {
             return out;
         };
+        // Clears the per-source counts once a second, on the real clock.
+        j.device.limiter.try_reset_count();
         for (mac, peer) in &mut j.peers {
             let Some(session) = &mut peer.session else {
                 continue;
