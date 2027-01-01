@@ -874,6 +874,7 @@ pub struct CentralRouter<
     /// Tracked packets that changed neither ledger, by reason.
     delivery_counters: DeliveryCounters,
     /// Hop-by-hop encryption's keys (design 70 §3.3); `None` when off.
+    #[cfg(feature = "encryption")]
     linksec: Option<linksec::HopCrypto<NEIGHBOR_KEYS>>,
 }
 
@@ -969,6 +970,7 @@ impl<
             sent_ledger: SourceLedger::new(),
             received_ledger: ReceiverLedger::new(),
             delivery_counters: DeliveryCounters::default(),
+            #[cfg(feature = "encryption")]
             linksec: None,
         }
     }
@@ -1878,6 +1880,7 @@ impl<
 
     /// Drop the hop-by-hop keys, which belong to the credential being replaced.
     fn reset_hop_keys(&mut self) {
+        #[cfg(feature = "encryption")]
         if let Some(l) = self.linksec.as_mut() {
             l.reset();
         }
@@ -1885,10 +1888,11 @@ impl<
 
     /// A revocation this node had not seen: drop the revoked nodes' keys and
     /// change this node's own.
-    fn rekey_hop_keys(&mut self, now: core::time::Duration) {
+    fn rekey_hop_keys(&mut self, _now: core::time::Duration) {
+        #[cfg(feature = "encryption")]
         if let (Some(l), Some(auth)) = (self.linksec.as_mut(), self.auth.as_ref()) {
             l.retain(|mac| !auth.is_shunned(mac));
-            l.rekey(now);
+            l.rekey(_now);
         }
     }
 
@@ -3295,6 +3299,7 @@ impl<
         self.link_quality
             .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
         // A key goes with its neighbour's adverts, not with silence.
+        #[cfg(feature = "encryption")]
         if let Some(l) = self.linksec.as_mut() {
             l.retain(|neighbor| batman.originator_table.contains_key(&neighbor));
         }

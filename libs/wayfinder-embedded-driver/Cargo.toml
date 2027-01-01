@@ -13,6 +13,10 @@ workspace = true
 # concrete mesh links ([`LinkT`]) and a [`Clock`]; the board's async executor
 # drives [`Driver::run`].
 
+[features]
+# Hop-by-hop encryption, and the two frame buffers it works in.
+encryption = ["wayfinder/encryption"]
+
 [dependencies]
 wayfinder-driver-core.workspace = true
 # The `no_std` core of the durable-store abstraction: the `Persisted`/`Codec`/

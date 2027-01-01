@@ -273,6 +273,9 @@ pub trait RouterOps {
         out: &mut [u8],
     ) -> Option<usize>;
 
+    /// Forwards to [`CentralRouter::plain_copy_due`].
+    fn plain_copy_due(&mut self, iface: usize, dst: Mac) -> bool;
+
     /// Forwards to [`CentralRouter::open_hop`].
     #[allow(clippy::too_many_arguments)]
     fn open_hop<'a>(
@@ -759,6 +762,10 @@ impl<
         out: &mut [u8],
     ) -> Option<usize> {
         Self::seal_hop(self, iface, max_frame, dst, protocol, payload, out)
+    }
+
+    fn plain_copy_due(&mut self, iface: usize, dst: Mac) -> bool {
+        Self::plain_copy_due(self, iface, dst)
     }
 
     fn open_hop<'a>(

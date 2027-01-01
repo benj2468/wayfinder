@@ -47,6 +47,7 @@ use wayfinder::wayfinder_auth::MembershipCert;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
 use wayfinder_driver_core::OutgoingFrame;
+use wayfinder_driver_core::plain_copy_due;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_challenges;
 use wayfinder_driver_core::poll_due_deliveries;
@@ -642,6 +643,15 @@ impl Driver {
                 &mut sealed,
             ) {
                 self.send_on(idx, staged.dst, protocol, payload, now);
+            }
+            if plain_copy_due(
+                &mut self.router,
+                idx,
+                staged.dst,
+                staged.protocol,
+                &staged.payload,
+            ) {
+                self.send_on(idx, staged.dst, staged.protocol, &staged.payload, now);
             }
         }
     }

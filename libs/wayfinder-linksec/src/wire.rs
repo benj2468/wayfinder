@@ -120,8 +120,12 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The body of a frame an Ethernet card padded to its 60-byte minimum.
+const ETHERNET_MIN_BODY: usize = 46;
+
 /// Parse a body of the link-security protocol. Every byte must be accounted
-/// for.
+/// for, except that padding may follow a key message short enough to be padded:
+/// each kind's length is fixed by its kind and flags.
 pub(crate) fn parse(body: &[u8]) -> Result<Body<'_>, Refusal> {
     let mut r = Reader(body);
     let tci = r.byte()?;
@@ -200,7 +204,7 @@ pub(crate) fn parse(body: &[u8]) -> Result<Body<'_>, Refusal> {
             req_nonce: *r.array()?,
         },
     };
-    if !r.0.is_empty() {
+    if !r.0.is_empty() && body.len() > ETHERNET_MIN_BODY {
         return Err(Refusal::BadTag);
     }
     Ok(Body::Control { port, message })

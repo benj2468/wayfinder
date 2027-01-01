@@ -1555,6 +1555,22 @@ pub fn protect_for<'a, R: RouterOps>(
     Some((linksec::PROTOCOL, out.get(..len)?))
 }
 
+/// Whether [`protect_for`]'s frame for interface `idx` must be followed by the
+/// same `(protocol, payload)` unsealed: `check` mode, for a neighbour that does
+/// not encrypt yet. A shell asks once for each target, after sending the sealed
+/// frame.
+pub fn plain_copy_due<R: RouterOps>(
+    router: &mut R,
+    idx: usize,
+    dst: Mac,
+    protocol: u16,
+    payload: &[u8],
+) -> bool {
+    router.encryption().is_some()
+        && carries_user_data(protocol, payload)
+        && router.plain_copy_due(idx, dst)
+}
+
 /// Plan one mesh link's `recv` outcome into `sink`: a received frame, or a drop
 /// on error.
 ///

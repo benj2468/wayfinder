@@ -64,6 +64,7 @@ use wayfinder_driver_core::OutgoingFrame;
 use wayfinder_driver_core::handle_link_result;
 use wayfinder_driver_core::note_send_result;
 use wayfinder_driver_core::note_staging;
+use wayfinder_driver_core::plain_copy_due;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_all;
 use wayfinder_driver_core::poll_due_renewal;
@@ -318,6 +319,13 @@ impl Default for TrickleParams {
     }
 }
 
+/// A frame buffer only encryption uses: empty without the feature, which also
+/// leaves the router no way to turn it on.
+#[cfg(feature = "encryption")]
+type CryptoBuffer<const N: usize> = [u8; N];
+#[cfg(not(feature = "encryption"))]
+type CryptoBuffer<const N: usize> = [u8; 0];
+
 /// One outgoing frame staged between synchronous planning and async dispatch,
 /// owning its payload so the transmit scratchpad can be reused immediately.
 struct Staged<const FRAME_LEN: usize> {
@@ -417,9 +425,9 @@ pub struct Driver<
     mac: Mac,
     tx_buffer: [u8; FRAME_LEN],
     /// Where an encrypted frame is opened.
-    rx_scratch: [u8; FRAME_LEN],
+    rx_scratch: CryptoBuffer<FRAME_LEN>,
     /// Where an outgoing frame is sealed, once for each interface.
-    seal_buffer: [u8; FRAME_LEN],
+    seal_buffer: CryptoBuffer<FRAME_LEN>,
     stage: StageSink<N, FRAME_LEN>,
     /// The node's monotone floor on absolute time.
     ///
@@ -607,8 +615,14 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             checkpoint_attempted: None,
             identity_seed: None,
             tx_buffer: [0u8; FRAME_LEN],
-            rx_scratch: [0u8; FRAME_LEN],
-            seal_buffer: [0u8; FRAME_LEN],
+            #[cfg(feature = "encryption")]
+            rx_scratch: [0; FRAME_LEN],
+            #[cfg(not(feature = "encryption"))]
+            rx_scratch: [],
+            #[cfg(feature = "encryption")]
+            seal_buffer: [0; FRAME_LEN],
+            #[cfg(not(feature = "encryption"))]
+            seal_buffer: [],
             stage: StageSink::default(),
             fan_out,
             revocations: None,
@@ -1341,7 +1355,7 @@ async fn dispatch<
     mac: Mac,
     now: Duration,
     stage: &mut StageSink<STAGE, FRAME_LEN>,
-    seal_buffer: &mut [u8; FRAME_LEN],
+    seal_buffer: &mut [u8],
 ) {
     if !stage.frames.is_empty() || stage.refused > 0 {
         note_staging(router, stage.frames.len(), stage.refused);
@@ -1376,7 +1390,7 @@ async fn dispatch<
         };
 
         for idx in plan.targets().iter() {
-            let Some((protocol, payload)) = protect_for(
+            if let Some((protocol, payload)) = protect_for(
                 router,
                 idx,
                 dst,
@@ -1384,15 +1398,22 @@ async fn dispatch<
                 plan.payload(),
                 fan_out,
                 seal_buffer,
-            ) else {
-                continue;
-            };
-            let data = LinkFrameData {
-                dst,
-                protocol,
-                payload,
-            };
-            send_on(links, router, idx, mac, &data, now).await;
+            ) {
+                let data = LinkFrameData {
+                    dst,
+                    protocol,
+                    payload,
+                };
+                send_on(links, router, idx, mac, &data, now).await;
+            }
+            if plain_copy_due(router, idx, dst, protocol, plan.payload()) {
+                let data = LinkFrameData {
+                    dst,
+                    protocol,
+                    payload: plan.payload(),
+                };
+                send_on(links, router, idx, mac, &data, now).await;
+            }
         }
     }
 }

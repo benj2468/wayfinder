@@ -480,6 +480,14 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
         }
     }
 
+    /// Whether `mac` is known to encrypt: a frame of its has opened, or it has
+    /// asked for our key and been answered.
+    pub fn encrypts(&self, mac: Mac) -> bool {
+        self.peers
+            .iter()
+            .any(|p| p.mac == mac && (p.sealed || p.answered.is_some()))
+    }
+
     /// Forget a neighbour whose adverts timed out.
     pub fn forget(&mut self, mac: Mac) {
         self.sas.retain(|s| s.mac != mac);

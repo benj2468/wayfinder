@@ -2730,8 +2730,8 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
                 let mut sealed = [0u8; MAX_LINK_FRAME_LEN];
                 plan.targets()
                     .iter()
-                    .filter_map(|idx| {
-                        let (wire, body) = wayfinder_driver_core::protect_for(
+                    .flat_map(|idx| {
+                        let sealed = wayfinder_driver_core::protect_for(
                             &mut guard.router,
                             idx,
                             dst,
@@ -2739,13 +2739,24 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
                             plan.payload(),
                             fan_out,
                             &mut sealed,
-                        )?;
-                        let body = if wire == protocol {
-                            Cow::Borrowed(plan.payload())
-                        } else {
-                            Cow::Owned(body.to_vec())
-                        };
-                        Some((idx, wire, body))
+                        )
+                        .map(|(wire, body)| {
+                            let body = if wire == protocol {
+                                Cow::Borrowed(plan.payload())
+                            } else {
+                                Cow::Owned(body.to_vec())
+                            };
+                            (idx, wire, body)
+                        });
+                        let plain = wayfinder_driver_core::plain_copy_due(
+                            &mut guard.router,
+                            idx,
+                            dst,
+                            protocol,
+                            plan.payload(),
+                        )
+                        .then(|| (idx, protocol, Cow::Borrowed(plan.payload())));
+                        sealed.into_iter().chain(plain)
                     })
                     .collect::<Vec<_>>()
             })
