@@ -167,8 +167,10 @@ fn need_cert_brings_the_certificate_on_the_retry() {
     assert!(b.hear(&a.broadcast(b"x"), 400_001).0.is_ok());
 }
 
+/// A repeat is never answered: a recorded message must not cost airtime, on
+/// any later day.
 #[test]
-fn a_repeated_request_or_response_gets_no_second_wrap_only_cached_bytes() {
+fn a_repeated_request_or_response_gets_no_second_answer() {
     let (mut a, mut b) = pair();
     let req = request(&mut a, &mut b, 0);
     let (_, resp) = a.hear(&req, 0);
@@ -177,11 +179,37 @@ fn a_repeated_request_or_response_gets_no_second_wrap_only_cached_bytes() {
     assert!(out.is_empty());
     let (_, third) = b.hear(&resp[0], 0);
     assert_eq!(third.len(), 1);
-    // The answer to `want` again, byte for byte, once the budget allows.
-    assert_eq!(b.hear(&resp[0], 1).0, Err(Refusal::RateLimited));
-    let (got, again) = b.hear(&resp[0], 300_000);
-    assert_eq!(got, Ok(None));
-    assert_eq!(again, third);
+    // At once, and after the budget has refilled.
+    for now in [1, 300_000] {
+        let (got, again) = b.hear(&resp[0], now);
+        assert_eq!(got, Err(Refusal::Unsolicited), "at {now}");
+        assert!(again.is_empty());
+    }
+}
+
+/// Member certificates cross the air in the clear, so an outsider can replay
+/// any of them with the member's MAC as source.
+#[test]
+fn replayed_certificates_of_non_neighbors_take_no_slot_and_one_answer() {
+    let mut hub = node(2);
+    // One more than the hub's nine peer slots.
+    let mut replayed = Vec::new();
+    for id in 10..20 {
+        let mut member = node(id);
+        member.learn(&hub);
+        let (_, req) = member.hear(&hub.broadcast(b"x"), 0);
+        replayed.push(req[0].clone());
+    }
+    let answers: usize = replayed.iter().map(|f| hub.hear(f, 0).1.len()).sum();
+    assert_eq!(answers, 1);
+    assert_eq!(hub.members.agreements.get(), 1);
+    assert!(hub.members.cache.is_empty(), "nobody became a neighbour");
+
+    let mut b = node(3);
+    hub.learn(&b);
+    b.learn(&hub);
+    assert_eq!(exchange(&mut hub, &mut b, 0).len(), 3);
+    assert!(hub.hear(&b.broadcast(b"b"), 1).0.is_ok());
 }
 
 #[test]
