@@ -38,6 +38,7 @@ mod revocation_log;
 mod revoke;
 mod session;
 mod wg;
+pub mod wg_swap;
 
 #[cfg(feature = "std")]
 mod authority;
@@ -81,6 +82,8 @@ pub use session::SessionEntropy;
 pub use wg::SignedWgKey;
 pub use wg::WG_KEY_SIG_DOMAIN;
 pub use wg::WgKeyMsg;
+pub use wg_swap::KeySwap;
+pub use wg_swap::OwnWgKey;
 
 #[cfg(feature = "std")]
 pub use authority::Authority;

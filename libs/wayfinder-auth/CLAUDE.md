@@ -30,6 +30,12 @@ the certificate it already verified for the sender. Every prefix the identity
 key signs under is listed in `wayfinder::auth`'s `sig_domains` test; a new
 signed message adds its constant there.
 
+`wg_swap.rs` (`KeySwap`) is the `KeyReq`/`KeyAns` state machine `wayfinder-tap`
+drives: pure state, `now` passed in, and the only source of a peer's WireGuard
+key, so an unverified key cannot start a handshake. It also remembers which MACs
+have encrypted, so `check` mode never hands their frames back as plain.
+Boards never construct it.
+
 A node's mesh `Mac` is *derived from its key*, not assigned by the OS
 (`derive_mac`). That is why a node's address survives restarts and TAP
 re-creation. A `MembershipCert` then attests `Ed25519 pubkey ↔ Mac ↔ mesh`, so

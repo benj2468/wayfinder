@@ -47,3 +47,20 @@ Names fixed by wf-k9rv (design 70 §6): the signing prefix is `wf-wg-key-sig-v1`
   the request and answer budgets, resends at 1 s, 2 s and 4 s, the queue of 16,
   dropping the key on revocation), which needs the WireGuard session it feeds
   (wf-t4nl).
+- The swap itself, on `agent/security/wg-key-swap` (stacked on #736):
+  `libs/wayfinder-auth/src/wg_swap.rs`, `KeySwap`, the `KeyReq`/`KeyAns` state
+  machine `wayfinder-tap` drives. Pure state, `now` passed in, tested on a
+  virtual clock: one request in flight per member, resent after 1 s, 2 s and
+  4 s, then given up 11 s after the first send; one more a minute after that; the answer budget (one per
+  tracked member, refilling one a minute, one per member per 10 s); a queue of
+  16 per member; and `remove_member` dropping the key. `OwnWgKey` holds this
+  node's secret and its signed key, built on `Keypair::signed_wg_key`.
+  - Under `check`, a MAC whose key ever verified is never handed back as
+    plain, also after `remove_member`. The record is in memory only, so a node
+    restart forgets it. It holds `N` MACs; past that, nothing is sent plain.
+  - Every key message is verified, with no limit, so a member forging
+    another's `src` cannot stop its key being learned (design 70 §7). A held
+    key and signature are compared, not verified again.
+  - wf-w7vc: a replayed `KeyReq` can starve a rebooted member of an answer.
+- Still left, with wf-t4nl: a node driving `KeySwap` (fetch before the first
+  handshake; revocation ending the session).
