@@ -66,6 +66,10 @@ pub const MAX_MEMBERS: usize = 128;
 /// peer, so this is what lets one whose clock went back return.
 const SESSION_LIFETIME: Duration = Duration::from_secs(180);
 
+/// Initiations and responses one source MAC may send in a second before it
+/// has to echo a cookie. A member retries every 5 s.
+const HANDSHAKE_LIMIT: u64 = 10;
+
 const ETH: usize = 14;
 
 /// This node's identity in the mesh it is in.

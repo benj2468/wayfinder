@@ -256,18 +256,73 @@ fn keys_are_swapped_once_before_the_first_handshake() {
     assert_eq!(firsts.iter().filter(|b| **b >= 0x10).count(), 2);
 }
 
+/// A WireGuard initiation from B to A with a good `mac1`, made by a pair of
+/// throwaway nodes: A's key is the same in every node built from its seed.
+fn init_from_b() -> Vec<u8> {
+    let mut b = node(B, Mode::Strict, &[A, B]);
+    let mut a = node(A, Mode::Strict, &[A, B]);
+    let frame = eth(mac(A), mac(B), OTHER, SECRET);
+    let req = b.from_host(secs(1), &frame).mesh.remove(0);
+    let ans = a.from_mesh(secs(1), &req).mesh.remove(0);
+    let init = b.from_mesh(secs(1), &ans).mesh.remove(0);
+    assert_eq!(init[14], 1);
+    init
+}
+
 /// A handshake from a member whose key is not held asks for the key and goes
 /// no further.
 #[test]
 fn a_handshake_without_a_verified_key_never_starts() {
-    let mut net = Net::new(Mode::Strict, &[A, B]);
-    let mut init = vec![1, 0, 0, 0];
-    init.resize(148, 0);
-    let i = net.at(B);
-    let out = net.nodes[i].from_mesh(secs(1), &eth(mac(B), mac(A), SEALED_ETHERTYPE, &init));
+    let mut a = node(A, Mode::Strict, &[A, B]);
+    let out = a.from_mesh(secs(1), &init_from_b());
     assert!(out.host.is_empty());
     assert_eq!(out.mesh.len(), 1);
     assert_eq!(out.mesh[0][14], 0x10, "only a KeyReq");
+}
+
+/// Anyone can write a member's MAC on a frame. WireGuard's `mac1` is checked
+/// before anything is spent on an initiation.
+#[test]
+fn an_initiation_with_a_bad_mac1_is_ignored() {
+    let mut a = node(A, Mode::Strict, &[A, B]);
+    let mut forged = init_from_b();
+    forged[14 + 20] ^= 1;
+    for _ in 0..50 {
+        let out = a.from_mesh(secs(1), &forged);
+        assert!(out.mesh.is_empty() && out.host.is_empty());
+    }
+    assert_eq!(a.stats().unopened, 50);
+    // It used none of the member's allowance, and left no session behind.
+    let out = a.from_mesh(secs(1), &init_from_b());
+    assert_eq!(out.mesh.len(), 1);
+    assert_eq!(out.mesh[0][14], 0x10);
+}
+
+/// Past the allowance for one source, an initiation earns a cookie reply and
+/// no key exchange, until the second is over.
+#[test]
+fn a_flood_of_initiations_earns_cookie_replies() {
+    let mut net = Net::new(Mode::Strict, &[A, B]);
+    net.a_to_b(OTHER, SECRET);
+    let i = net.at(A);
+    let init = init_from_b();
+    // B's response to A's own handshake, just now, used one.
+    for _ in 1..HANDSHAKE_LIMIT {
+        let out = net.nodes[i].from_mesh(secs(1), &init);
+        assert!(out.mesh.iter().all(|f| f[14] != 3));
+    }
+    let out = net.nodes[i].from_mesh(secs(1), &init_from_b());
+    assert_eq!(out.mesh.len(), 1);
+    assert_eq!(out.mesh[0][14], 3, "a cookie reply, not a response");
+    assert_eq!(out.mesh[0][..6], mac(B).0);
+
+    // The limiter counts real seconds, whether or not a session exists.
+    std::thread::sleep(Duration::from_millis(1100));
+    net.nodes[i].sync(&view(A, &[]));
+    net.nodes[i].sync(&view(A, &[B]));
+    net.nodes[i].tick(secs(3));
+    let out = net.nodes[i].from_mesh(secs(3), &init_from_b());
+    assert!(out.mesh.iter().all(|f| f[14] != 3));
 }
 
 #[test]
