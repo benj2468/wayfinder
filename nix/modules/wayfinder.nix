@@ -210,7 +210,7 @@ in
                   `wayfinder-tap` node configuration, serialized to JSON and passed via
                   `--config`. Same schema as the YAML config the binary accepts
                   directly: `local_egress`, `server`, `links`, and optionally
-                  `provider`/`require_auth`/`lazy_cert_distribution` for mesh
+                  `provider`/`require_auth` for mesh
                   segregation (see `libs/wayfinder-auth`).
 
                   For a segregated mesh (`require_auth = true`), identity/membership

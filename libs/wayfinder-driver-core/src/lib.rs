@@ -5166,7 +5166,7 @@ mod tests {
 
     /// A router with `interfaces` armed interfaces and mesh auth installed,
     /// holding `revoked` freshly arrived revocations.
-    fn signed_router(interfaces: usize, revoked: u8, lazy: bool) -> CentralRouter {
+    fn signed_router(interfaces: usize, revoked: u8) -> CentralRouter {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut router = CentralRouter::new(mac(2));
         for idx in 0..interfaces {
@@ -5178,7 +5178,6 @@ mod tests {
             );
         }
         router.set_auth(member_auth(&authority, 2, mac(2)));
-        router.set_lazy_cert_distribution(lazy);
         for n in 0..revoked {
             assert!(
                 router.ingest_revocation(&authority.revoke(mac(20 + n), 50, 1000), Duration::ZERO)
@@ -5258,7 +5257,7 @@ mod tests {
     /// carries both (wf-233).
     #[test]
     fn an_ogm_with_a_pending_revocation_fits_a_capped_link() {
-        let mut router = signed_router(2, 1, false);
+        let mut router = signed_router(2, 1);
         let ogms = ogms_for(&mut router, &[None, Some(FanOut::broadcast(BLE_CAP))], 10);
 
         assert!(on(&ogms, 1).count() >= 5);
@@ -5273,31 +5272,17 @@ mod tests {
         assert_eq!(revocations_in(on(&ogms, 0).next().unwrap()), [mac(20)]);
     }
 
-    /// The certificate's fingerprint leaves room for one record, so the OGMs
-    /// that have one carry one each, in turn.
-    #[test]
-    fn a_lazy_ogm_on_a_capped_link_carries_what_fits() {
-        let mut router = signed_router(1, 2, true);
-        let ogms = ogms_for(&mut router, &[Some(FanOut::broadcast(BLE_CAP))], 20);
-
-        for ogm in &ogms {
-            assert!(LINK_FRAME_HEADER_LEN + ogm.payload.len() <= BLE_CAP);
-        }
-        let carried: Vec<_> = ogms.iter().map(revocations_in).collect();
-        let mut with_records = carried.iter().filter(|macs| !macs.is_empty());
-        assert_eq!(with_records.next().unwrap(), &[mac(20)]);
-        assert_eq!(with_records.next().unwrap(), &[mac(21)]);
-    }
-
     /// Faster links share the flood budget, and must not spend it before a
     /// capped link has carried every record.
     #[test]
     fn every_record_crosses_a_capped_link_beside_a_fast_one() {
         for fast in [1, 3] {
-            let mut router = signed_router(fast + 1, 4, true);
+            let mut router = signed_router(fast + 1, 4);
             let mut caps = std::vec![None; fast];
             caps.push(Some(FanOut::broadcast(BLE_CAP)));
-            let ogms = ogms_for(&mut router, &caps, 30);
+            // A record fits beside the full certificate on no BLE OGM, so it
+            // rides every second one, in the fingerprint's place: 60 rounds.
+            let ogms = ogms_for(&mut router, &caps, 60);
 
             for n in 20..24 {
                 assert!(
@@ -5315,7 +5300,7 @@ mod tests {
     /// otherwise).
     #[test]
     fn a_cap_below_the_ogm_floor_emits_nothing_and_does_not_panic() {
-        let mut router = signed_router(1, 0, false);
+        let mut router = signed_router(1, 0);
         let groups: Vec<Mac> = (0..16).map(|n| Mac([1, 0, 0x5e, 0, 0, n])).collect();
         router.set_local_mcast_groups(Duration::ZERO, &groups);
 
@@ -5363,9 +5348,9 @@ mod tests {
     /// No cap, and a cap as large as the buffer, change no byte.
     #[test]
     fn an_uncapped_interface_is_built_as_before() {
-        let uncapped = ogms_for(&mut signed_router(1, 4, false), &[None], 10);
+        let uncapped = ogms_for(&mut signed_router(1, 4), &[None], 10);
         let roomy = ogms_for(
-            &mut signed_router(1, 4, false),
+            &mut signed_router(1, 4),
             &[Some(FanOut::broadcast(
                 wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN,
             ))],
@@ -5420,7 +5405,7 @@ mod tests {
     #[test]
     fn an_own_ogm_too_long_for_a_link_carries_the_certificate_or_the_groups() {
         for groups in [2, 16] {
-            let mut router = signed_router(2, 0, false);
+            let mut router = signed_router(2, 0);
             router.set_local_mcast_groups(Duration::ZERO, &joined(groups));
             let ogms = ogms_for(&mut router, &[None, Some(FanOut::broadcast(BLE_CAP))], 40);
 
@@ -5439,37 +5424,14 @@ mod tests {
         }
     }
 
-    /// With lazy certificates the few OGMs that carry one keep it, since all the
-    /// others name the groups.
-    #[test]
-    fn a_lazy_announcement_too_long_for_a_link_keeps_the_certificate() {
-        let mut router = signed_router(1, 0, true);
-        router.set_local_mcast_groups(Duration::ZERO, &joined(4));
-        let ogms = ogms_for(&mut router, &[Some(FanOut::broadcast(BLE_CAP))], 40);
-        let got: Vec<_> = ogms.iter().map(carries).collect();
-        assert_eq!(
-            got[..4],
-            [
-                ONLY_CERTIFICATE,
-                ONLY_CERTIFICATE,
-                ONLY_CERTIFICATE,
-                ONLY_GROUPS
-            ]
-        );
-        assert!(
-            got.iter()
-                .all(|c| [ONLY_CERTIFICATE, ONLY_GROUPS].contains(c))
-        );
-    }
-
-    /// From 10 groups on, a revocation has no room beside them even with the
-    /// fingerprint. Every second OGM leaves them out for it, until every record
-    /// has crossed (wf-anmm).
+    /// A revocation has no room beside many groups even with the fingerprint.
+    /// Every second OGM leaves them out for it, until every record has crossed
+    /// (wf-anmm).
     #[test]
     fn a_revocation_crosses_a_capped_link_from_a_node_in_many_groups() {
-        for (lazy, groups) in [(true, 10), (true, 16), (false, 16)] {
-            let case = std::format!("lazy: {lazy}, {groups} groups");
-            let mut router = signed_router(1, 2, lazy);
+        for groups in [10, 16] {
+            let case = std::format!("{groups} groups");
+            let mut router = signed_router(1, 2);
             router.set_local_mcast_groups(Duration::ZERO, &joined(groups));
             let ogms = ogms_for(&mut router, &[Some(FanOut::broadcast(BLE_CAP))], 40);
 
@@ -5486,7 +5448,7 @@ mod tests {
 
     /// The address of a node in `groups` groups, and full-certificate OGMs of its.
     fn origin_in(groups: u8) -> (Mac, Vec<Captured>) {
-        let mut origin = signed_router(1, 0, false);
+        let mut origin = signed_router(1, 0);
         origin.set_local_mcast_groups(Duration::ZERO, &joined(groups));
         let sent = ogms_for(&mut origin, &[None], 20);
         assert!(sent.iter().all(|ogm| carries(ogm) == WHOLE));
@@ -5496,10 +5458,9 @@ mod tests {
 
     /// What a relay sends on an uncapped link and on BLE when it passes on the
     /// `nth` OGM of `origin`, and whether that OGM waited first.
-    fn relayed(origin: &(Mac, Vec<Captured>), nth: usize, lazy: bool) -> (Vec<Captured>, bool) {
+    fn relayed(origin: &(Mac, Vec<Captured>), nth: usize) -> (Vec<Captured>, bool) {
         let (origin_mac, sent) = origin;
         let mut relay = CentralRouter::new(mac(9));
-        relay.set_lazy_cert_distribution(lazy);
         for idx in 0..2 {
             relay.configure_interface_ogm(
                 idx,
@@ -5567,7 +5528,7 @@ mod tests {
             let mut certificates = 0;
             for nth in 1..=12 {
                 let case = std::format!("{groups} groups, OGM {nth}");
-                let (sent, waited) = relayed(&origin, nth, false);
+                let (sent, waited) = relayed(&origin, nth);
                 assert_eq!(waited, waits, "{case}");
                 let elsewhere = if waits {
                     Egress::Iface(0)
@@ -5599,23 +5560,12 @@ mod tests {
         }
     }
 
-    /// What the relay itself does with its certificate says nothing about how
-    /// often the origin sends one, so it takes turns all the same.
-    #[test]
-    fn a_lazy_relay_passes_on_the_groups_too() {
-        let origin = origin_in(1);
-        let kinds: Vec<_> = (1..=12)
-            .map(|nth| carries(on(&relayed(&origin, nth, true).0, 1).next().unwrap()))
-            .collect();
-        assert!(kinds.contains(&ONLY_CERTIFICATE) && kinds.contains(&ONLY_GROUPS));
-    }
-
     /// The copy that goes out on every link at once skips one it does not fit,
     /// which is sent its own. Otherwise that link would refuse it, and count an
     /// error each time.
     #[test]
     fn a_flooded_ogm_is_not_planned_for_a_link_it_does_not_fit() {
-        let (sent, _) = relayed(&origin_in(5), 1, false);
+        let (sent, _) = relayed(&origin_in(5), 1);
         let whole = sent.iter().find(|f| f.egress == Egress::Auto).unwrap();
         let mut buf = [0u8; wayfinder::interfaces::frame::MAX_LINK_FRAME_LEN];
         let len = whole.payload.len();
@@ -5637,7 +5587,7 @@ mod tests {
     /// An OGM that fits goes on unchanged.
     #[test]
     fn a_relayed_ogm_that_fits_keeps_its_certificate() {
-        let (sent, _) = relayed(&origin_in(0), 1, false);
+        let (sent, _) = relayed(&origin_in(0), 1);
         assert_eq!(sent.len(), 2);
         assert!(sent.iter().all(|ogm| carries(ogm) == WHOLE));
         assert_eq!(sent[0].payload, sent[1].payload);

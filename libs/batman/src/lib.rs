@@ -943,6 +943,28 @@ pub struct OriginatorRecord {
     ///
     /// Counted in OGMs rather than time because one byte then holds it.
     pub idle_rounds: u8,
+    /// Who handed this node a packet for this originator, this node itself
+    /// included: the low nibble since its last OGM, the high one in the round
+    /// before, one bit per [`sender_bit`] bucket. A full table breaks a tie in
+    /// [`idle_rounds`](Self::idle_rounds) by how many buckets are set, so a
+    /// route several neighbours send through outlives one a single busy member
+    /// keeps as fresh (wf-l485, design 63 §4).
+    ///
+    /// Four buckets, not a count of neighbours: two that share one count once.
+    /// A sim over 32 seeds lost nothing to that against an exact count.
+    pub senders: u8,
+}
+
+/// The bit of [`OriginatorRecord::senders`]' low nibble that `sender` sets:
+/// its MAC folded to a byte and mixed, so that neighbouring addresses spread.
+pub(crate) fn sender_bit(sender: Mac) -> u8 {
+    let h = sender.0.iter().fold(0u8, |h, b| h.rotate_left(3) ^ b);
+    1 << (h.wrapping_mul(0x9d) >> 6)
+}
+
+/// How many buckets of [`OriginatorRecord::senders`] are set, over both rounds.
+pub(crate) fn sender_count(senders: u8) -> u32 {
+    ((senders | senders >> 4) & 0x0f).count_ones()
 }
 
 /// The most [`OriginatorRecord::unflooded`] counts: the newest number and every
