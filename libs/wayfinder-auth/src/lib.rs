@@ -38,7 +38,7 @@ mod revocation_log;
 mod revoke;
 mod session;
 mod wg;
-mod wg_swap;
+pub mod wg_swap;
 
 #[cfg(feature = "std")]
 mod authority;
@@ -82,17 +82,8 @@ pub use session::SessionEntropy;
 pub use wg::SignedWgKey;
 pub use wg::WG_KEY_SIG_DOMAIN;
 pub use wg::WgKeyMsg;
-pub use wg_swap::Due;
-pub use wg_swap::Handshake;
 pub use wg_swap::KeySwap;
-pub use wg_swap::MEMBER_QUEUE;
-pub use wg_swap::Message;
-pub use wg_swap::Mode;
-pub use wg_swap::Outgoing;
 pub use wg_swap::OwnWgKey;
-pub use wg_swap::Received;
-pub use wg_swap::SwapStats;
-pub use wg_swap::Waiting;
 
 #[cfg(feature = "std")]
 pub use authority::Authority;
