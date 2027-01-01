@@ -9,6 +9,10 @@
 # which exists only with encryption on, and the default `strict` mode neither
 # sends nor accepts anything unsealed.
 #
+# The wire is checked too: each ping carries a marker, and the mesh frames on
+# the bridge are captured. The marker must show before encryption is on (or the
+# capture proves nothing) and must not show after.
+#
 # Needs docker with compose, and /dev/net/tun. Builds the images from this
 # checkout unless WAYFINDER_TAP_IMAGE and WAYFINDER_CTL_IMAGE name some.
 set -euo pipefail
@@ -17,6 +21,9 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 project=wayfinder-encryption-check
 seed=/var/lib/wayfinder/identity.seed
+tools=$project-tools
+marker=WAYFINDERPLAINTX
+marker_hex=$(printf %s "$marker" | od -An -tx1 | tr -d ' \n')
 
 if [ -z "${WAYFINDER_TAP_IMAGE:-}" ]; then
     WAYFINDER_TAP_IMAGE=$project-tap
@@ -26,6 +33,10 @@ if [ -z "${WAYFINDER_CTL_IMAGE:-}" ]; then
     WAYFINDER_CTL_IMAGE=$project-ctl
     docker build -f "$repo/containers/Dockerfile" --target ctl -t "$WAYFINDER_CTL_IMAGE" "$repo"
 fi
+
+# ping, ip and tcpdump, which the distroless node image does not have.
+printf 'FROM alpine:3\nRUN apk add --no-cache iproute2 iputils-ping tcpdump\n' |
+    docker build -t "$tools" -
 
 cp "$repo/containers/node.yml" "$work/node.yml"
 
@@ -91,11 +102,28 @@ try() {
     done
 }
 
-# in_netns <node> <command...>: a tool the distroless image does not have.
+# in_netns <node> <command...>: a tool in that node's network namespace.
 in_netns() {
     local n=$1
     shift
-    docker run --rm --network "container:$(compose ps -q "$n")" --cap-add NET_RAW busybox:stable "$@"
+    docker run --rm --network "container:$(compose ps -q "$n")" \
+        --cap-add NET_ADMIN --cap-add NET_RAW "$tools" "$@"
+}
+
+# on_wire <node> <address>: ping the address from the node while capturing its
+# mesh frames. Prints "plain" if the ping's payload is readable in them.
+on_wire() {
+    # shellcheck disable=SC2016 # expanded inside the container
+    in_netns "$1" sh -ec '
+        tcpdump -Z root -p -i eth0 -U -w /tmp/c ether proto 0xfafa 2>/dev/null &
+        sleep 1
+        ping -6 -c 3 -W 2 -p "$2" "$1" >&2
+        sleep 1
+        kill $!
+        wait $! || true
+        [ "$(wc -c </tmp/c)" -gt 200 ] || { echo "captured no mesh frames" >&2; exit 1; }
+        if grep -aqF "$3" /tmp/c; then echo plain; else echo sealed; fi
+    ' sh "$2" "$marker_hex" "$marker"
 }
 
 computed_address() {
@@ -119,14 +147,28 @@ for n in a b; do
         --unsafe-allow-untrustworthy-clock
 done
 
+# The control: without encryption the capture does see the payload.
+in_netns a ip addr add fd00::a/64 dev wayfinder0 nodad
+in_netns b ip addr add fd00::b/64 dev wayfinder0 nodad
+try 120 in_netns a ping -6 -c 1 -W 2 fd00::b
+seen=$(on_wire a fd00::b)
+[ "$seen" = plain ] || { echo "the capture cannot see a plain ping: $seen" >&2; exit 1; }
+
 printf 'encryption: {}\n' >>"$work/node.yml"
 compose up -d --force-recreate a b
 
 for n in a b; do
     try 60 computed_address "$n"
+    # The line node.yml tells the operator to look for.
+    compose logs "$n" | grep -q "end-to-end encryption on"
 done
 a=$(computed_address a)
 b=$(computed_address b)
 try 120 in_netns a ping -6 -c 1 -W 2 "$b"
 try 60 in_netns b ping -6 -c 1 -W 2 "$a"
-echo "ok: $a and $b reach each other, encrypted"
+for pair in "a $b" "b $a"; do
+    # shellcheck disable=SC2086 # two words: node and address
+    seen=$(on_wire $pair)
+    [ "$seen" = sealed ] || { echo "readable on the wire: $pair" >&2; exit 1; }
+done
+echo "ok: $a and $b reach each other, sealed on the wire"
