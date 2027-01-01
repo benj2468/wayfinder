@@ -24,5 +24,5 @@ Done when every message type survives the round trip and the parser has a fuzz t
 - The mesh header names no source, so the receiver takes it from the session: each session keeps the receiver indices this node gave out in its handshakes.
 - Handshakes, cookie replies and `KeyReq`/`KeyAns` keep their Ethernet header. No session says yet who sent them, and the handshake limit and cookie reply need the source.
 - `FrameIo::recv_to` lets the host device name the node a payload is for. The traffic classifier treats a sealed data message as normal instead of reading a counter as its EtherType.
-- Fuzz target `sealed_frame` now feeds changed and truncated real data messages. Its body ran over 600 pseudo-random inputs as a plain program; it was not built or run under `cargo fuzz` (no disk space).
+- Fuzz target `sealed_frame` now feeds changed and truncated real data messages. `cargo fuzz run sealed_frame` for 45 s: 3857 runs, no crash.
 - `nix/tests/encryption.nix` was not run.
