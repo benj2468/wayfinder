@@ -95,7 +95,6 @@ where
 fn project(record: &NodeRecord) -> NodeSettings {
     NodeSettings {
         require_auth: record.require_auth,
-        lazy_cert_distribution: record.lazy_cert_distribution,
         encryption: record.encryption.map(|mode| match mode {
             Mode::Check => EncryptionSetting::Check,
             Mode::Strict => EncryptionSetting::Strict,
@@ -140,7 +139,6 @@ fn project(record: &NodeRecord) -> NodeSettings {
 fn apply(base: &NodeRecord, settings: &NodeSettings) -> Result<NodeRecord, String> {
     let mut next = base.clone();
     next.require_auth = settings.require_auth;
-    next.lazy_cert_distribution = settings.lazy_cert_distribution;
     next.encryption = settings.encryption.and_then(encryption_mode);
 
     if let Some(identity) = &settings.identity {

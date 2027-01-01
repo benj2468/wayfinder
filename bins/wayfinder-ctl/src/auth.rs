@@ -1,10 +1,9 @@
 //! This node's own membership credential: what it holds, how it got it, and
 //! how it advertises it.
 //!
-//! One subject that used to be four unrelated top-level commands — `security`
-//! read the posture, `set-auth` replaced the credential, `enroll` obtained one,
-//! and `set-lazy-cert-distribution` changed how it is put on the wire. The read
-//! and the writes of one thing now sit together.
+//! One subject that used to be three unrelated top-level commands — `security`
+//! read the posture, `set-auth` replaced the credential and `enroll` obtained
+//! one. The read and the writes of one thing now sit together.
 //!
 //! `status` keeps the name the TUI tab and the web tab both use, and `security`
 //! remains a top-level spelling for it (see `Command::Security`), so the three
@@ -75,22 +74,6 @@ pub enum AuthCommand {
         /// `off`, `check` (while upgrading a mesh) or `strict`.
         #[arg(value_enum)]
         mode: EncryptionArg,
-    },
-    /// Switch lazy cert distribution on or off at runtime: emit an 8-byte cert
-    /// fingerprint on OGMs instead of the full membership cert. Applied in
-    /// memory only — it does not persist across a restart. A flag-day, wire-
-    /// incompatible switch with un-upgraded auth nodes: only flip this on a
-    /// mesh where every node has already been upgraded.
-    LazyCerts {
-        /// `true` to emit the fingerprint; `false` to emit the full cert as
-        /// before.
-        ///
-        /// Takes an explicit value rather than being a bare presence flag.
-        /// As a flag there was no way to spell `false` at all, so the switch
-        /// this command exists to operate could be thrown in one direction
-        /// only.
-        #[arg(long, action = clap::ArgAction::Set)]
-        enabled: bool,
     },
 }
 
@@ -216,16 +199,6 @@ pub async fn run(
                 .await
                 .context("failed to set encryption")?;
             format!("encryption set to {mode:?}").to_lowercase()
-        }
-        AuthCommand::LazyCerts { enabled } => {
-            client
-                .set_lazy_cert_distribution(enabled)
-                .await
-                .context("failed to set lazy cert distribution")?;
-            format!(
-                "lazy cert distribution {}",
-                if enabled { "enabled" } else { "disabled" }
-            )
         }
         AuthCommand::Enroll(EnrollArgs {
             mac,

@@ -139,10 +139,10 @@ message GetSecurityStatusResponse {
   // Settable at runtime via SetConfig's RuntimeConfig.require_auth.
   bool require_auth = 7;
 
-  // Whether this node's OGMs carry an 8-byte cert fingerprint instead of the
-  // full membership cert.  Settable at runtime via SetConfig's
-  // RuntimeConfig.lazy_cert_distribution.
-  bool lazy_cert_distribution = 8;
+  // Field 8 reported lazy cert distribution, which is removed (wf-xz06):
+  // every node's OGMs carry the full membership cert.
+  reserved 8;
+  reserved "lazy_cert_distribution";
 
   // The enrollment policy in force, present only on a node running in
   // provider (certificate-authority) mode.  Absent on a plain member, which
@@ -258,11 +258,9 @@ message RenewalProviderStatus {
 // GetSecurityStatus, and the anchor is the verification key GetTrustAnchor
 // already hands to a stranger.
 //
-// Deliberately *not* argued from "it travels on the air anyway": under
-// lazy_cert_distribution this node's OGMs carry an 8-byte fingerprint in place
-// of the certificate, so that reasoning would be false in a configuration this
-// build supports.  (It remains fetchable from the medium in that mode, but on
-// demand and only by a peer the anchor already verifies.)
+// Deliberately *not* argued from "it travels on the air anyway": an OGM may
+// carry an 8-byte fingerprint in place of the certificate (over BLE, while a
+// revocation takes its room), so that reasoning would not always hold.
 //
 // What this saves is a round trip to the certificate authority: a client that
 // holds the node's
@@ -1307,13 +1305,11 @@ message RuntimeConfig {
   // Present to update the Trickle/OGM bounds for one mesh interface.
   TrickleConfig trickle = 1;
 
-  // Present to switch lazy cert distribution on or off: whether this node's
-  // OGMs carry an 8-byte cert fingerprint (true) instead of the full
-  // membership cert (false), fetching the full cert on demand when a peer
-  // can't resolve the fingerprint. A flag-day, wire-incompatible switch with
-  // un-upgraded auth nodes — see the design doc before flipping it on a live
-  // mesh.
-  optional bool lazy_cert_distribution = 2;
+  // Field 2 switched lazy cert distribution, which is removed (wf-xz06).  An
+  // older client that still sets it is ignored: the node keeps sending its
+  // full membership cert.
+  reserved 2;
+  reserved "lazy_cert_distribution";
 
   // Present to update the participation features for one mesh interface.
   LinkFeatures link_features = 3;

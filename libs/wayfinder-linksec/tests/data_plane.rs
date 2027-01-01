@@ -156,6 +156,8 @@ fn a_key_accepted_on_one_interface_is_unknown_on_another() {
 fn two_ports_of_one_sender_interleave_without_late() {
     let (mut a, mut b) = pair();
     a.sec.enable(1, RADIO);
+    // `b` is on both of `a`'s interfaces.
+    a.learn_on(1, &b);
     exchange(&mut a, &mut b, 0);
     // The second port's first frame pulls its key.
     let f = a.send(1, Mac::BROADCAST, b"port 1");

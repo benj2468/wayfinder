@@ -819,6 +819,7 @@ impl<
                 }
                 keys.held_until = slot.held_until;
                 keys.direct_until = keys.direct_until.max(slot.direct_until);
+                keys.direct_ifaces |= slot.direct_ifaces;
             }
             *slot = keys;
         } else if self.neighbors.push(keys).is_err() {

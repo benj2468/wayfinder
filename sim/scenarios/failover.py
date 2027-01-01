@@ -78,6 +78,7 @@ from wayfinder_sim.showcase import (
     SetupNode,
     Showcase,
     downsample,
+    spread,
     write_showcase,
 )
 from wayfinder_sim.topology import shared_lan
@@ -119,9 +120,9 @@ It is the run whose victim is n12, on team-n12-n01-hq, which is the relay and
 path the published sandbox scenario kills on its own seed (`SANDBOX_SEED`):
 the page's "Kill a relay" preset is that document, so the lab's story and the
 sandbox's are one. Seed 37's reroute (1.8 s) is the default setting's median over
-seeds 0-159. The first two headlines are the sweep's, over
-every seed; the rejoin headline, the summary's reroute time and the first two
-charts are this run's."""
+seeds 0-159. Every headline and the summary are the sweep's, over every seed
+(the default setting's failures reboot their relay, for the rejoin time); only
+the setup drawing and the first two charts are this run's."""
 
 SANDBOX_SEED = 1
 """The seed the published sandbox scenario runs on, which is not the lab's.
@@ -412,6 +413,17 @@ class SweepPoint:
         return max(self.recoveries_s)
 
     @property
+    def rejoins_s(self) -> list[float]:
+        """Each run's time to rejoin, for a point whose runs reboot the relay.
+        A reboot that never rejoined fails loudly, as a missing recovery does."""
+        missing = [r.seed for r in self.runs if r.rejoin_s is None]
+        if missing:
+            raise RuntimeError(
+                f"{self.family} {self.setting_ms} ms: seeds {missing} never rejoined"
+            )
+        return [r.rejoin_s for r in self.runs if r.rejoin_s is not None]
+
+    @property
     def median_lost(self) -> float:
         return statistics.median(r.lost for r in self.runs)
 
@@ -425,13 +437,16 @@ def run_sweep(seeds: Sequence[int] = SWEEP_SEEDS) -> list[SweepPoint]:
         # A slow schedule converges and heals slowly; give it room in
         # proportion, so the window never truncates a recovery.
         scale = max(1.0, i_max / 2000)
+        # The default setting's failures also reboot the relay, so the page's
+        # rejoin time is a median over seeds rather than the drawn run's.
+        reboot = i_max == DEFAULT_TRICKLE[1]
         runs = tuple(
             run_failover(
                 seed,
                 trickle,
                 fail_at_s=FAIL_AT_S * scale,
-                recover_at_s=None,
-                duration_s=FAIL_AT_S * scale + 60 * scale,
+                recover_at_s=RECOVER_AT_S if reboot else None,
+                duration_s=DURATION_S if reboot else FAIL_AT_S * scale + 60 * scale,
             )
             for seed in seeds
         )
@@ -557,14 +572,15 @@ def showcase(run: FailoverRun, sweep: Sequence[SweepPoint]) -> Showcase:
                 f"+{(best_ka.overhead_fps / default.overhead_fps - 1) * 100:.0f}% control traffic",
             ),
             Headline(
-                _fmt_s(run.rejoin_s),
+                f"{statistics.median(default.rejoins_s):.2f} s",
                 "to rejoin after a reboot",
+                f"median over {len(default.runs)} reboots ({spread(default.rejoins_s, '.2f')} s); "
                 "the relay comes back with an empty routing table",
             ),
         ],
         summary=(
             f"Kill the relay carrying the stream and the mesh reroutes by itself in "
-            f"{_fmt_s(run.recovered_s)}. Keep-alive heartbeats every {best_ka.setting_ms} ms cut the "
+            f"{default.median_s:.1f} s (median). Keep-alive heartbeats every {best_ka.setting_ms} ms cut the "
             f"worst case from {default.worst_s:.1f} s to {best_ka.worst_s:.1f} s."
         ),
         method=(

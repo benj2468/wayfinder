@@ -503,8 +503,8 @@ Two stores, split by *what owns the thing*, not by convenience:
   the certificates it governs. `CertAuthority::set_enrollment_policy` records
   the override, then re-runs `apply_policy_overrides` — the same overlay a
   restart performs, so the live path and the restart path cannot drift apart.
-- **Everything node-wide** (the fail-closed gate, lazy cert distribution, an
-  identity installed by `SetAuth`) goes to `settings.rs`, injected into
+- **Everything node-wide** (the fail-closed gate, an identity installed by
+  `SetAuth`) goes to `settings.rs`, injected into
   `RouterAdapter` via `.with_settings(...)`. The CA, by contrast, is no longer
   injected here at all — see *Provider mode (the CA)*.
 

@@ -13,8 +13,10 @@
 //!
 //! # What is persisted, and what is not
 //!
-//! Only settings whose lifetime is the node's: the fail-closed gate, lazy cert
-//! distribution, and the mesh identity installed by `SetAuth`. Per-interface
+//! Only settings whose lifetime is the node's: the fail-closed gate and the
+//! mesh identity installed by `SetAuth`. A file that still records lazy cert
+//! distribution, from before its removal (wf-xz06), loads with that field
+//! ignored. Per-interface
 //! knobs (Trickle bounds, participation gates) are deliberately left in memory
 //! — they are keyed by interface *index*, which is a position in the startup
 //! config's link list, so a persisted override would silently re-point at a
@@ -72,9 +74,6 @@ pub struct NodeIdentity {
 pub struct NodeSettings {
     /// Whether the node fails closed while it holds no membership cert.
     pub require_auth: Option<bool>,
-    /// Whether the node's OGMs carry a cert fingerprint rather than the full
-    /// membership cert.
-    pub lazy_cert_distribution: Option<bool>,
     /// The hop-by-hop encryption setting. Only a store that
     /// [keeps it](SettingsStore::keeps_encryption) is ever handed one.
     pub encryption: Option<EncryptionSetting>,
@@ -106,9 +105,6 @@ impl NodeSettings {
         if let Some(require_auth) = update.require_auth {
             self.require_auth = Some(require_auth);
         }
-        if let Some(lazy) = update.lazy_cert_distribution {
-            self.lazy_cert_distribution = Some(lazy);
-        }
         if let Some(encryption) = update.encryption {
             self.encryption = Some(encryption);
         }
@@ -129,7 +125,6 @@ impl NodeSettings {
     /// node with no persisted state starts from.
     pub fn is_empty(&self) -> bool {
         self.require_auth.is_none()
-            && self.lazy_cert_distribution.is_none()
             && self.encryption.is_none()
             && self.identity.is_none()
             && self.self_revocation.is_none()
@@ -227,9 +222,6 @@ mod file {
         /// Whether the node fails closed with no cert installed.
         #[serde(default)]
         require_auth: Option<bool>,
-        /// Whether OGMs carry a cert fingerprint rather than the full cert.
-        #[serde(default)]
-        lazy_cert_distribution: Option<bool>,
         /// The mesh identity installed at runtime.
         #[serde(default)]
         identity: Option<IdentityRecord>,
@@ -333,7 +325,6 @@ mod file {
             let state = SettingsState {
                 version: CURRENT_SETTINGS_VERSION,
                 require_auth: value.require_auth,
-                lazy_cert_distribution: value.lazy_cert_distribution,
                 self_revocation: value.self_revocation.clone(),
                 identity: value.identity.as_ref().map(|i| IdentityRecord {
                     seed: i.seed.clone(),
@@ -356,7 +347,6 @@ mod file {
             let state = parse_state(bytes, self.path.as_deref())?;
             Ok(NodeSettings {
                 require_auth: state.require_auth,
-                lazy_cert_distribution: state.lazy_cert_distribution,
                 encryption: None,
                 self_revocation: state.self_revocation,
                 identity: state.identity.map(|i| NodeIdentity {
@@ -708,11 +698,24 @@ mod tests {
         let store = SettingsFile::load(Some(path.clone())).unwrap();
         assert_eq!(store.settings().require_auth, Some(true));
         assert_eq!(store.settings().identity, Some(identity()));
-        assert_eq!(
-            store.settings().lazy_cert_distribution,
-            None,
-            "a setting never changed keeps following the startup config"
-        );
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// A settings file written before lazy certificates were removed
+    /// (wf-xz06) still loads, with the rest of what it recorded: the retired
+    /// field is ignored, never a reason to refuse the node its identity.
+    #[test]
+    fn a_file_recording_lazy_certificates_still_loads() {
+        let path = unique_path("lazy-retired");
+        std::fs::write(
+            &path,
+            br#"{"version":1,"require_auth":true,"lazy_cert_distribution":true}"#,
+        )
+        .unwrap();
+
+        let store = SettingsFile::load(Some(path.clone())).unwrap();
+        assert_eq!(store.settings().require_auth, Some(true));
 
         std::fs::remove_file(&path).ok();
     }
@@ -732,13 +735,13 @@ mod tests {
             .unwrap();
         store
             .persist(NodeSettings {
-                lazy_cert_distribution: Some(true),
+                identity: Some(identity()),
                 ..Default::default()
             })
             .unwrap();
 
         assert_eq!(store.settings().require_auth, Some(true));
-        assert_eq!(store.settings().lazy_cert_distribution, Some(true));
+        assert_eq!(store.settings().identity, Some(identity()));
 
         std::fs::remove_file(&path).ok();
     }
