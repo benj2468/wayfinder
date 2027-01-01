@@ -47,3 +47,17 @@ path = "fuzz_targets/fit_relayed_ogm.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cert_exchange"
+path = "fuzz_targets/cert_exchange.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "renewal"
+path = "fuzz_targets/renewal.rs"
+test = false
+doc = false
+bench = false
