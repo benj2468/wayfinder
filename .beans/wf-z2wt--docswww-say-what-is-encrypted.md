@@ -12,6 +12,8 @@ updated_at: 2026-12-31T13:53:58Z
 parent: wf-w1rg
 blocked_by:
     - wf-q8hw
+    - wf-t4nl
+    - wf-b7rd
 ---
 
 🤖 Design 70 §6. The website says traffic is not encrypted. Once wf-q8hw is in, say: unicast end to end, broadcast and multicast hop by hop, routing messages signed but readable.
@@ -24,6 +26,8 @@ Done:
 
 - `www/content.md`: a "Security note" under the Security section. The page had lost its "not encrypted" claim in #669 and said nothing about encryption.
 - `README.md`: replaced "payloads are never encrypted by the router".
+
+Checked against the unmerged implementation branches: the key is a top-level `encryption`, `{}` means `strict`, and a `RawL2Egress` node refuses to start in `strict`.
 
 Left:
 

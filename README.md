@@ -79,18 +79,23 @@ to stay connected.
 
 **Encryption**
 
-Off by default, and only for a mesh with certificates
-(`encryption: {}` in a Linux node's config). In `strict` mode:
+Off by default, and only for a mesh with certificates. `encryption: {}` in a
+Linux node's config turns it on in `strict` mode:
 
 | Traffic | Protection | Who can read it |
 | --- | --- | --- |
 | Unicast between Linux nodes with a TAP | encrypted end to end | the two nodes, not the relays |
-| Broadcast and multicast | encrypted hop by hop | every node that relays it, in the group or not |
+| Broadcast | encrypted hop by hop | every member, which is who it is addressed to |
+| Multicast | encrypted hop by hop | the group, and the relays between its members |
 | Routing messages | signed, not encrypted | anyone in range |
 
-Who talks to whom, when and how much is not hidden. Machines bridged behind a
-node are not covered end to end. `mode: check`, for upgrading a mesh, still
-sends unencrypted to nodes that do not answer. See
+Who talks to whom, when and how much is not hidden.
+
+Unicast that cannot be encrypted end to end does not work in `strict` mode. That
+covers machines bridged behind a node, and nodes using `RawL2Egress` instead of
+a TAP (such a node refuses to start in `strict`). `mode: check`, for upgrading a
+mesh, lets that traffic through unencrypted, and still exchanges unencrypted
+data with nodes that have never encrypted. See
 [design 70](./docs/design/70-encrypt-all-traffic.md).
 
 **Observability**
