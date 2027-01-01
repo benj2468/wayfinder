@@ -544,6 +544,27 @@ ring / one left at the end of a number.
 - Removing the narrowing brings case 3 to 112, but loops design 66's grid, a ring
   that stays on an all-new clean mesh. So the narrowing stays, and finding one that
   costs case 3 nothing is `wf-tjx8`.
+- **`wf-tjx8`, narrowed further.** Without a refusal or a mark, a path in good
+  order now keeps its status against the guess, unless a shorter path that says
+  nothing holds an older number than it. That is the pair design 66's grid test
+  needs (`a_shorter_path_of_an_older_number_that_says_nothing_still_wins_at_tq_0`).
+  With the same number the pair cannot be that loop: after a re-flood, design
+  47's bound already stops two nodes taking each other's offer of one number.
+  Against a shorter one of the same number, whose silence may be an old relay's,
+  the path in good order wins
+  (`a_route_in_good_order_is_not_left_for_a_shorter_one_of_its_number_that_says_nothing`).
+  Only a *shorter* path of an older number counts: a longer one says nothing
+  that could lead back through this node, and letting it put the path in good
+  order back under the guess hands the route to a shorter path that says
+  nothing (`a_longer_path_of_an_older_number_that_says_nothing_leaves_good_order_alone`).
+  Without that TTL condition, rings of any numbers rise from 11,282 to 11,661
+  in case 1 and from 7,968 to 8,214 in case 3, about 3% each.
+  The harness is `libs/batman/src/rings_tests.rs`. Rings of one number / any /
+  left at the end, cases 0 to 7: 61 / 16,873 / 629, 213 / 11,282 / 918,
+  22 / 11,771 / 1,174, **116** / 7,968 / 1,232, and 4 to 7 as built. Every case
+  is at or below now in rings of one number and rings left at the end. Rings of
+  any numbers rise against as built in cases 1 and 3 (11,282 against 10,409,
+  7,968 against 7,313), where they were already above now.
 - Before the mark counted in `rank` (the round-1 head), cases 0 to 3 were 237,
   295, 94 and 174; 4 to 7 are unchanged by it.
 
