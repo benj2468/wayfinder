@@ -102,6 +102,7 @@ batman = { path = "./libs/batman" }
 wayfinder-auth = { path = "./libs/wayfinder-auth", default-features = false }
 wayfinder-fwupdate = { path = "./libs/wayfinder-fwupdate" }
 wayfinder = { path = "./libs/wayfinder" }
+wayfinder-linksec = { path = "./libs/wayfinder-linksec" }
 wayfinder-protos = { path = "./libs/wayfinder-protos" }
 wayfinder-server = { path = "./libs/wayfinder-server" }
 wayfinder-tls-mgmt = { path = "./libs/wayfinder-tls-mgmt" }

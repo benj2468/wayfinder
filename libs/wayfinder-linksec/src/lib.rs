@@ -48,6 +48,43 @@ pub trait Entropy {
     fn fill(&mut self, out: &mut [u8]);
 }
 
+/// [`Entropy`] expanded from one random seed, for a caller that holds no
+/// generator of its own: keyed BLAKE2s over a counter.
+///
+/// The seed must be fresh randomness at every boot, and never derived from the
+/// identity seed (design 27 §4.1).
+pub struct SeededEntropy {
+    seed: [u8; 32],
+    counter: u64,
+}
+
+impl SeededEntropy {
+    /// Expand `seed`.
+    pub fn new(seed: [u8; 32]) -> Self {
+        Self { seed, counter: 0 }
+    }
+}
+
+impl Entropy for SeededEntropy {
+    fn fill(&mut self, out: &mut [u8]) {
+        for chunk in out.chunks_mut(32) {
+            #[expect(
+                clippy::expect_used,
+                reason = "BLAKE2s accepts every key of 1 to 32 bytes; this one is 32"
+            )]
+            let mut h = <Blake2sMac<U32>>::new_from_slice(&self.seed)
+                .expect("a 32-byte key is a valid BLAKE2s key");
+            h.update(b"wayfinder-linksec-entropy-v1");
+            h.update(&self.counter.to_be_bytes());
+            let block: [u8; 32] = h.finalize().into_bytes().into();
+            for (o, b) in chunk.iter_mut().zip(block) {
+                *o = b;
+            }
+            self.counter += 1;
+        }
+    }
+}
+
 /// What the exchange needs about a certified neighbour.
 #[derive(Clone, Copy)]
 pub struct Neighbor {
@@ -460,6 +497,14 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             let mac = self.sas[i].mac;
             self.forget(mac);
         }
+        self.rekey(now_ms);
+    }
+
+    /// Mint a new sender key on every secured interface and refill its
+    /// budgets: the second half of [`on_revocation`](Self::on_revocation), for
+    /// a caller that knows revoked nodes by MAC and has
+    /// [`retain`](Self::retain)ed only the others.
+    pub fn rekey(&mut self, now_ms: u64) {
         for n in 0..MAX_INTERFACES {
             let cap = self.peer_count(n as u8);
             if let Some(i) = self.interfaces[n].as_mut() {
@@ -469,6 +514,22 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
                 i.refilled_ms = now_ms;
             }
         }
+    }
+
+    /// [`forget`](Self::forget) every neighbour `keep` refuses.
+    pub fn retain(&mut self, mut keep: impl FnMut(Mac) -> bool) {
+        self.sas.retain(|s| keep(s.mac));
+        self.peers.retain(|p| keep(p.mac));
+        self.clamp_budgets();
+    }
+
+    /// Drop every neighbour and sender key, as on a change of credential. Each
+    /// interface must be [`enable`](Self::enable)d again; the entropy source
+    /// carries on, so no key repeats.
+    pub fn reset(&mut self) {
+        self.sas.clear();
+        self.peers.clear();
+        self.interfaces = [None; MAX_INTERFACES];
     }
 
     /// Neighbour keys held.

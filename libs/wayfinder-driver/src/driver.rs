@@ -14,6 +14,7 @@
 //!   for tests: drive the periodic broadcast at a chosen instant, then drain
 //!   every already-pending frame in one non-blocking sweep.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -546,6 +547,8 @@ pub struct Driver<Local: FrameIo, R: RouterOps = CentralRouter> {
     rx_buffer: [u8; MAX_LINK_FRAME_LEN],
     /// Transmit scratchpad the router builds outgoing frames into.
     tx_buffer: [u8; MAX_LINK_FRAME_LEN],
+    /// Where an encrypted frame is opened.
+    rx_scratch: [u8; MAX_LINK_FRAME_LEN],
     /// Where accepted security settings are recorded so they outlive a
     /// restart (set via [`set_settings_store`](Self::set_settings_store)).
     /// Absent ⇒ a runtime change applies in memory only.
@@ -750,6 +753,7 @@ impl<Local: FrameIo, R: RouterOps> Driver<Local, R> {
             authority: wayfinder_server::AuthorityComms::new(clock.now_unix(Duration::ZERO)),
             rx_buffer: [0u8; MAX_LINK_FRAME_LEN],
             tx_buffer: [0u8; MAX_LINK_FRAME_LEN],
+            rx_scratch: [0u8; MAX_LINK_FRAME_LEN],
             settings: None,
             revocations: None,
             authority_tx: None,
@@ -1338,6 +1342,7 @@ impl<
             clock_trusted_tx: _,
             rx_buffer,
             tx_buffer,
+            rx_scratch,
             settings,
             auth_snapshot_rx,
             authority,
@@ -1422,7 +1427,8 @@ impl<
                     let now = woke_at();
                     guard.router.set_auth_time(now, clock.wall(now));
                     wayfinder_driver_core::handle_link_result(
-                        now, &mut guard.router, idx, result, tx_buffer, fan_out, &mut out,
+                        now, &mut guard.router, idx, result, rx_scratch, tx_buffer, fan_out,
+                        &mut out,
                     );
                     (now, out)
                 },
@@ -2207,6 +2213,7 @@ impl<
                     &mut self.shared.write().await.router,
                     idx,
                     result,
+                    &mut self.rx_scratch,
                     &mut self.tx_buffer,
                     &self.fan_out,
                     &mut output,
@@ -2704,7 +2711,10 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
         // by up to one frame for the length of the send. Accepted — the rate is
         // a decaying EWMA and the next sample corrects it — and strictly better
         // than the alternative, which is holding the lock across the radio.
-        let plan = {
+        // Every target is sealed under the same guard, since each takes a
+        // counter from its own interface's key. Nothing is copied with
+        // encryption off.
+        let planned = {
             let mut guard = shared.write().await;
             wayfinder_driver_core::plan_dispatch(
                 &mut guard.router,
@@ -2716,30 +2726,52 @@ async fn dispatch<Local: FrameIo, R: RouterOps>(
                 &mut payload,
                 fan_out,
             )
+            .map(|plan| {
+                let mut sealed = [0u8; MAX_LINK_FRAME_LEN];
+                plan.targets()
+                    .iter()
+                    .filter_map(|idx| {
+                        let (wire, body) = wayfinder_driver_core::protect_for(
+                            &mut guard.router,
+                            idx,
+                            dst,
+                            protocol,
+                            plan.payload(),
+                            fan_out,
+                            &mut sealed,
+                        )?;
+                        let body = if wire == protocol {
+                            Cow::Borrowed(plan.payload())
+                        } else {
+                            Cow::Owned(body.to_vec())
+                        };
+                        Some((idx, wire, body))
+                    })
+                    .collect::<Vec<_>>()
+            })
         };
-        let Some(plan) = plan else {
+        let Some(planned) = planned else {
             continue;
-        };
-
-        let data = LinkFrameData {
-            dst,
-            protocol,
-            payload: plan.payload(),
         };
 
         // Collected rather than recorded as they go, so the lock is taken once
         // per frame instead of once per interface — and, more importantly, only
         // after every send has finished.
         let mut results = Vec::new();
-        for idx in plan.targets().iter() {
+        for (idx, protocol, body) in &planned {
             // A failed send drops this frame and never propagates out of the
             // event loop. Link errors are transient by contract (a reconnecting
             // transport returns `Io` until a later call succeeds), so stopping
             // here would kill the node before the link's own recovery ever ran;
             // the mesh's own redundancy (OGM cadence, retransmits) covers the
             // lost frame.
-            if let Some(iface) = interfaces.get_mut(idx) {
-                results.push((idx, iface.send(mac, &data).await));
+            if let Some(iface) = interfaces.get_mut(*idx) {
+                let data = LinkFrameData {
+                    dst,
+                    protocol: *protocol,
+                    payload: body,
+                };
+                results.push((*idx, iface.send(mac, &data).await));
             }
         }
         if !results.is_empty() {

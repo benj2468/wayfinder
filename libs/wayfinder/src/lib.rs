@@ -208,6 +208,7 @@ pub mod delivery;
 /// allocation-free core so the router can gate traffic on every deployment.
 pub mod features;
 pub mod link;
+pub mod linksec;
 pub mod load;
 
 #[cfg(test)]
@@ -872,6 +873,8 @@ pub struct CentralRouter<
     received_ledger: ReceiverLedger<REPORTING_SOURCES>,
     /// Tracked packets that changed neither ledger, by reason.
     delivery_counters: DeliveryCounters,
+    /// Hop-by-hop encryption's keys (design 70 §3.3); `None` when off.
+    linksec: Option<linksec::HopCrypto<NEIGHBOR_KEYS>>,
 }
 
 impl CentralRouter {
@@ -966,6 +969,7 @@ impl<
             sent_ledger: SourceLedger::new(),
             received_ledger: ReceiverLedger::new(),
             delivery_counters: DeliveryCounters::default(),
+            linksec: None,
         }
     }
 
@@ -1662,6 +1666,7 @@ impl<
             );
         }
         self.auth = Some(auth);
+        self.reset_hop_keys();
         self.forget_deliveries();
         // A next hop must now prove itself before it can be selected. Gated on
         // auth being enabled because proof rests on pairwise keys: requiring it
@@ -1867,7 +1872,24 @@ impl<
             self.dropped_revocations_generation = auth.revocations_generation();
             self.nonce_session = auth.take_session();
         }
+        self.reset_hop_keys();
         self.forget_deliveries();
+    }
+
+    /// Drop the hop-by-hop keys, which belong to the credential being replaced.
+    fn reset_hop_keys(&mut self) {
+        if let Some(l) = self.linksec.as_mut() {
+            l.reset();
+        }
+    }
+
+    /// A revocation this node had not seen: drop the revoked nodes' keys and
+    /// change this node's own.
+    fn rekey_hop_keys(&mut self, now: core::time::Duration) {
+        if let (Some(l), Some(auth)) = (self.linksec.as_mut(), self.auth.as_ref()) {
+            l.retain(|mac| !auth.is_shunned(mac));
+            l.rekey(now);
+        }
     }
 
     /// Seed the node's next-hop nonce session with this boot's entropy.
@@ -1963,6 +1985,7 @@ impl<
             );
             self.batman.reset_ogm_timers(now);
             self.purge_revoked(now);
+            self.rekey_hop_keys(now);
         }
         newly
     }
@@ -2573,6 +2596,7 @@ impl<
         {
             self.batman.reset_ogm_timers(now);
             self.purge_revoked(now);
+            self.rekey_hop_keys(now);
         }
         false
     }
@@ -3270,6 +3294,10 @@ impl<
         let batman = &self.batman;
         self.link_quality
             .retain_live(|neighbor| batman.originator_table.contains_key(&neighbor));
+        // A key goes with its neighbour's adverts, not with silence.
+        if let Some(l) = self.linksec.as_mut() {
+            l.retain(|neighbor| batman.originator_table.contains_key(&neighbor));
+        }
         self.link_quality.expire_silent(Millis::from_duration(now));
     }
 

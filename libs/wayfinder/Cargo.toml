@@ -17,6 +17,8 @@ interfaces.workspace = true
 zerocopy.workspace = true
 batman.workspace = true
 wayfinder-auth.workspace = true
+# Hop-by-hop encryption; the router owns its keys (design 70 §3.3).
+wayfinder-linksec.workspace = true
 # The node's alarm board, for the one condition this crate detects that an
 # operator has to be told about: two identity keys claiming one mesh address.
 # `wayfinder-alarm` is unconditionally `no_std`-capable — it declares no

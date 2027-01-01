@@ -67,6 +67,7 @@ use wayfinder_driver_core::note_staging;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_all;
 use wayfinder_driver_core::poll_due_renewal;
+use wayfinder_driver_core::protect_for;
 use wayfinder_fwupdate::proto::FirmwareService;
 
 pub mod identity;
@@ -415,6 +416,10 @@ pub struct Driver<
     clock: C,
     mac: Mac,
     tx_buffer: [u8; FRAME_LEN],
+    /// Where an encrypted frame is opened.
+    rx_scratch: [u8; FRAME_LEN],
+    /// Where an outgoing frame is sealed, once for each interface.
+    seal_buffer: [u8; FRAME_LEN],
     stage: StageSink<N, FRAME_LEN>,
     /// The node's monotone floor on absolute time.
     ///
@@ -602,6 +607,8 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             checkpoint_attempted: None,
             identity_seed: None,
             tx_buffer: [0u8; FRAME_LEN],
+            rx_scratch: [0u8; FRAME_LEN],
+            seal_buffer: [0u8; FRAME_LEN],
             stage: StageSink::default(),
             fan_out,
             revocations: None,
@@ -737,6 +744,8 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             mac,
             wall,
             tx_buffer,
+            rx_scratch,
+            seal_buffer,
             stage,
             revocations,
             ..
@@ -771,7 +780,9 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             Either::First((result, idx)) => {
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
-                handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage);
+                handle_link_result(
+                    now, router, idx, result, rx_scratch, tx_buffer, fan_out, stage,
+                );
                 now
             }
             Either::Second(()) => {
@@ -784,7 +795,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
 
         // The select's futures are dropped here, freeing `links` to be borrowed
         // mutably again for dispatch.
-        dispatch(links, fan_out, router, *mac, now, stage).await;
+        dispatch(links, fan_out, router, *mac, now, stage, seal_buffer).await;
     }
 }
 
@@ -1182,6 +1193,8 @@ impl<
             mac,
             wall,
             tx_buffer,
+            rx_scratch,
+            seal_buffer,
             stage,
             identity_seed,
             revocations,
@@ -1208,7 +1221,9 @@ impl<
             Either3::First((result, idx)) => {
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
-                handle_link_result(now, router, idx, result, tx_buffer, fan_out, stage);
+                handle_link_result(
+                    now, router, idx, result, rx_scratch, tx_buffer, fan_out, stage,
+                );
                 now
             }
             Either3::Second(()) => {
@@ -1306,7 +1321,7 @@ impl<
             }
         };
 
-        dispatch(links, fan_out, router, *mac, now, stage).await;
+        dispatch(links, fan_out, router, *mac, now, stage, seal_buffer).await;
     }
 }
 
@@ -1326,6 +1341,7 @@ async fn dispatch<
     mac: Mac,
     now: Duration,
     stage: &mut StageSink<STAGE, FRAME_LEN>,
+    seal_buffer: &mut [u8; FRAME_LEN],
 ) {
     if !stage.frames.is_empty() || stage.refused > 0 {
         note_staging(router, stage.frames.len(), stage.refused);
@@ -1359,13 +1375,23 @@ async fn dispatch<
             continue; // auth on but untaggable — drop rather than emit in clear
         };
 
-        let data = LinkFrameData {
-            dst,
-            protocol,
-            payload: plan.payload(),
-        };
-
         for idx in plan.targets().iter() {
+            let Some((protocol, payload)) = protect_for(
+                router,
+                idx,
+                dst,
+                protocol,
+                plan.payload(),
+                fan_out,
+                seal_buffer,
+            ) else {
+                continue;
+            };
+            let data = LinkFrameData {
+                dst,
+                protocol,
+                payload,
+            };
             send_on(links, router, idx, mac, &data, now).await;
         }
     }
@@ -1586,6 +1612,7 @@ mod tests {
             mac(1),
             Duration::from_secs(1),
             &mut stage,
+            &mut [0; 64],
         ));
         assert_eq!(router.staging_drops(), 3);
 

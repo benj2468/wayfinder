@@ -241,7 +241,9 @@ fn two_revocations_a_minute_apart_leave_every_broadcast_readable() {
             let router = h.get_machine_mut(name).router_mut();
             assert!(router.ingest_revocation(&record, Duration::from_secs(at)));
         }
-        h.clock = Duration::from_secs(at);
+        // An OGM round, as a running mesh has: a key is asked only of a
+        // neighbour heard lately.
+        converge_at(&mut h, Duration::from_secs(at));
         let text = [b"after revocation ".as_slice(), &[b'0' + n]].concat();
         for _ in 0..3 {
             send_and_settle(&mut h, "machine1", Mac::BROADCAST, &text);
@@ -266,7 +268,9 @@ fn forged_frames_cost_no_more_than_the_budget() {
 
     // Sealed-looking frames under key ids nobody holds, in a member's name and
     // in a stranger's.
-    for id in 0..200u32 {
+    // Twenty seconds in all, so a request could be repeated every five were
+    // the budget not spent, and no neighbour goes unheard too long to be asked.
+    for id in 0..100u32 {
         let mut body = vec![0x20];
         body.extend_from_slice(&id.to_be_bytes());
         body.extend_from_slice(&[0; 40]);
@@ -274,6 +278,7 @@ fn forged_frames_cost_no_more_than_the_budget() {
             let f = crate::test_router::build_frame(src, Mac::BROADCAST, PROTOCOL, &body);
             comms.egress.try_send(f).unwrap();
         }
+        h.clock += Duration::from_millis(200);
         h.settle();
     }
 
@@ -283,7 +288,7 @@ fn forged_frames_cost_no_more_than_the_budget() {
         .filter(|f| f.get(6..12) == Some(&m2.0[..]))
         .filter(|f| f.get(12..14) == Some(&PROTOCOL.to_be_bytes()[..]))
         .count();
-    assert!(asked <= 1, "machine2 asked {asked} times");
+    assert_eq!(asked, 1, "machine2 asks once, for the one member it hears");
 
     // An honest node still gets its keys.
     send_and_settle(&mut h, "machine3", Mac::BROADCAST, b"honest");
@@ -300,4 +305,29 @@ fn a_key_is_forgotten_when_its_neighbours_adverts_time_out() {
     h.disconnect_machine("machine3");
     age_out(&mut h);
     assert!(h.get_machine("machine2").router().encryption_keys_held() < held);
+}
+
+/// A neighbour spent its answer on this node before the reboot, so it answers
+/// again only once its radio budget refills, five minutes later.
+#[test]
+fn a_rebooted_node_is_keyed_again_once_the_answer_budgets_refill() {
+    setup();
+    let authority = Authority::from_seed(&[1; 32], 0xABCD);
+    let mut h = encrypted_line(Mode::Strict);
+    warm_up(&mut h);
+    h.disconnect_machine("machine2");
+    h.reconnect_machine("machine2");
+    let relay = h.get_machine_mut("machine2");
+    seed_session(relay, 2);
+    enable_auth_unseeded(relay, &authority, 1);
+    encrypt(relay, 99, Mode::Strict);
+    for secs in 9..13 {
+        converge_at(&mut h, Duration::from_secs(secs * 40));
+    }
+    warm_up(&mut h);
+
+    for (from, to) in [("machine1", "machine3"), ("machine3", "machine1")] {
+        send_and_settle(&mut h, from, Mac::BROADCAST, b"back again");
+        assert_eq!(delivered(&h, to, b"back again"), 1, "{from} to {to}");
+    }
 }
