@@ -83,6 +83,46 @@ def test_a_skippable_step_hashes_what_its_tests_read(step, read):
     )
 
 
+def reads_out_of_crate():
+    """Every file the root workspace's crates compile in or open from outside
+    their own directory: each `include_str!`/`include_bytes!` literal (relative
+    to its source file) and each `"../../…"` literal (relative to the crate,
+    as `CARGO_MANIFEST_DIR` joins it). A literal naming no file is test data."""
+    crates, _ = ci_input_hash.crate_closure(ROOT / "Cargo.toml", None)
+    include = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"')
+    relative = re.compile(r'"(\.\./\.\.[^"]*)"')
+    reads = set()
+    for crate in crates:
+        for source in crate.rglob("*.rs"):
+            if "target" in source.relative_to(crate).parts:
+                continue
+            text = source.read_text()
+            found = [source.parent / p for p in include.findall(text)]
+            found += [crate / p for p in relative.findall(text)]
+            for path in found:
+                path = path.resolve()
+                # The repo root itself: `wayfinder-hil`'s `#[ignore]`d runs.
+                if path == ROOT or not path.exists() or path.is_relative_to(crate):
+                    continue
+                reads.add(str(path.relative_to(ROOT)))
+    return sorted(reads)
+
+
+@pytest.mark.parametrize("step", ["clippy", "rust"])
+def test_a_workspace_step_hashes_every_file_its_crates_read_from_outside(step):
+    """A hand list of these is how wf-rddt happened: a board's `memory.x` read
+    by a root-workspace test, skipped as unchanged."""
+    reads = reads_out_of_crate()
+    assert "bins/wayfinder-nrf52840/memory.x" in reads, "moved: update this test"
+    hashed = hashed_paths(step)
+    missed = [
+        read
+        for read in reads
+        if not any(read == spec or read.startswith(f"{spec}/") for spec in hashed)
+    ]
+    assert not missed
+
+
 def test_the_static_step_hashes_every_root_nix_builds_crates_from():
     """`crateRoots` in nix/default.nix is what the static binaries are built
     from; one it gains that the step does not hash would skip a real change."""
