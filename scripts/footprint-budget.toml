@@ -42,9 +42,11 @@ heap = 32_768
 
 # nRF52840 dongle. CI measured flash 335,028, statics 101,824. Design 31
 # §3.6's A/B layout would give it a 420 KiB (430,080 B) ACTIVE slot, which
-# this budget stays inside.
+# this budget stays inside. The flash budget was set again on 2027-01-01 for
+# hop-by-hop encryption (design 70, wf-q8hw): 384,332 in a local build with
+# CI's toolchain, 365,056 without the feature. Set to the DK's budget.
 [boards.nrf52840-dongle]
-flash = 368_640
+flash = 403_456
 statics = 112_640
 heap = 32_768
 
@@ -63,10 +65,16 @@ heap = 1_024
 # 2026-12-30: CI measured 232,676 on `main` (e60a2c08), over the old budget of
 # 232,448, once #682 had merged beside #686. Not measured + 10% this time: that
 # would land within 2 KiB of the 252 KiB FLASH region in `memory.x`, where the
-# budget would no longer warn of anything. 232 KiB leaves 20 KiB of the part.
+# budget would no longer warn of anything.
+#
+# Both budgets were set again on 2027-01-01 for hop-by-hop encryption (design
+# 70, wf-q8hw), which CI builds in `strict`: flash 250,528 and statics 35,400
+# in a local build with CI's toolchain, 234,908 and 33,468 without the feature.
+# 248 KiB leaves 4 KiB of the FLASH region. The stack gate passes this image by
+# one byte, so the next static or frame added must make room first.
 [boards.wl55jc]
-flash = 237_568
-statics = 33_792
+flash = 253_952
+statics = 36_864
 heap = 2_048
 
 # ESP32-C6. CI measured flash 427,594, statics 87,476 on Rust 1.100.1. On

@@ -866,7 +866,7 @@ pub struct CentralRouter<
     delivery_counters: DeliveryCounters,
     /// Hop-by-hop encryption's keys (design 70 §3.3); `None` when off.
     #[cfg(feature = "encryption")]
-    linksec: Option<linksec::HopCrypto<NEIGHBOR_KEYS>>,
+    linksec: Option<linksec::HopCrypto<NEIGHBOR_KEYS, INTERFACES>>,
 }
 
 impl CentralRouter {

@@ -256,6 +256,10 @@ pub async fn run(
     if let Some(session) = identity.take_session() {
         driver.seed_session(session);
     }
+    // Also before the restore, which turns encryption on if the record says to.
+    if let Some(seed) = identity.take_encryption_seed() {
+        driver.seed_encryption(seed);
+    }
 
     // Come back from what the last run wrote down: the clock checkpoint, then
     // the credential. Before the LED and before anything is emitted, so this

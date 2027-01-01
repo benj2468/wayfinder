@@ -31,6 +31,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wayfinder::linksec::Mode;
+use wayfinder_protos::service::EncryptionSetting;
 use wayfinder_protos::service::RenewalProviderData;
 
 /// The mesh identity material a node was handed at runtime: the same three
@@ -72,6 +74,9 @@ pub struct NodeIdentity {
 pub struct NodeSettings {
     /// Whether the node fails closed while it holds no membership cert.
     pub require_auth: Option<bool>,
+    /// The hop-by-hop encryption setting. Only a store that
+    /// [keeps it](SettingsStore::keeps_encryption) is ever handed one.
+    pub encryption: Option<EncryptionSetting>,
     /// The mesh identity installed over the management API.
     pub identity: Option<NodeIdentity>,
     /// The root-signed revocation naming this node, if it has heard one: raw
@@ -100,6 +105,9 @@ impl NodeSettings {
         if let Some(require_auth) = update.require_auth {
             self.require_auth = Some(require_auth);
         }
+        if let Some(encryption) = update.encryption {
+            self.encryption = Some(encryption);
+        }
         if let Some(identity) = update.identity {
             self.identity = Some(identity);
         }
@@ -116,7 +124,19 @@ impl NodeSettings {
     /// Whether this carries any override at all — false for the settings a
     /// node with no persisted state starts from.
     pub fn is_empty(&self) -> bool {
-        self.require_auth.is_none() && self.identity.is_none() && self.self_revocation.is_none()
+        self.require_auth.is_none()
+            && self.encryption.is_none()
+            && self.identity.is_none()
+            && self.self_revocation.is_none()
+    }
+}
+
+/// The router's mode for `setting`, `None` being off.
+pub fn encryption_mode(setting: EncryptionSetting) -> Option<Mode> {
+    match setting {
+        EncryptionSetting::Off => None,
+        EncryptionSetting::Check => Some(Mode::Check),
+        EncryptionSetting::Strict => Some(Mode::Strict),
     }
 }
 
@@ -126,6 +146,13 @@ impl NodeSettings {
 /// target, the same way [`MeshAuthority`](crate::MeshAuthority) keeps the CA's
 /// host half out of the `no_std` layer.
 pub trait SettingsStore {
+    /// Whether this store records [`NodeSettings::encryption`] and the node
+    /// applies it at boot. A host does not: its config file holds the setting,
+    /// so a change over the management API is refused.
+    fn keeps_encryption(&self) -> bool {
+        false
+    }
+
     /// The settings currently recorded.
     fn settings(&self) -> &NodeSettings;
 
@@ -320,6 +347,7 @@ mod file {
             let state = parse_state(bytes, self.path.as_deref())?;
             Ok(NodeSettings {
                 require_auth: state.require_auth,
+                encryption: None,
                 self_revocation: state.self_revocation,
                 identity: state.identity.map(|i| NodeIdentity {
                     seed: i.seed,

@@ -49,6 +49,7 @@ use panic_halt as _;
 use tracing::error;
 use tracing::info;
 use wayfinder::interfaces::frame::Mac;
+use wayfinder::linksec::Mode;
 use wayfinder::wayfinder_auth::SessionEntropy;
 use wayfinder_embedded_driver::Clock;
 use wayfinder_embedded_driver::Driver;
@@ -97,6 +98,20 @@ const RADIO: RadioConfig = RadioConfig {
     // Conservative: well inside what the high-power PA can do, and inside EU
     // limits without relying on a governor that does not exist yet.
     output_power: 14,
+};
+
+/// Hop-by-hop encryption (design 70 §7), built in because this board has no
+/// management port to take it over: `WAYFINDER_ENCRYPTION` at build time,
+/// `off` (the default), `check` or `strict`. With it on and no stored
+/// certificate, the node carries no user data.
+const ENCRYPTION: Option<Mode> = match option_env!("WAYFINDER_ENCRYPTION") {
+    None => None,
+    Some(mode) => match mode.as_bytes() {
+        b"off" => None,
+        b"check" => Some(Mode::Check),
+        b"strict" => Some(Mode::Strict),
+        _ => panic!("WAYFINDER_ENCRYPTION must be off, check or strict"),
+    },
 };
 
 wayfinder::define_profile! {
@@ -245,9 +260,10 @@ async fn main(spawner: Spawner) {
         mac,
         record,
         session,
+        encryption_seed,
     } = resolve_identity(p.FLASH, Rng::new(p.RNG, Irqs));
     let mut slot = None;
-    let driver = build_node(&mut slot, mac, session);
+    let driver = build_node(&mut slot, mac, session, encryption_seed);
     if let Some(record) = record {
         restore_node(driver, record);
     }
@@ -287,7 +303,12 @@ fn resolve_identity(
 /// challenge nonces to this boot, so an answer recorded before a reboot does
 /// not prove a neighbour again (wf-qnp6, design 51 §4.4).
 #[inline(never)]
-fn build_node(slot: &mut Option<Node>, mac: Mac, session: SessionEntropy) -> &mut Node {
+fn build_node(
+    slot: &mut Option<Node>,
+    mac: Mac,
+    session: SessionEntropy,
+    encryption_seed: [u8; 32],
+) -> &mut Node {
     // The mesh address the link and the router both key on. Its low two bytes
     // are the `src_id` every fragment carries, so it must differ between
     // boards, which a seed per board (or, failing that, the factory id)
@@ -301,6 +322,8 @@ fn build_node(slot: &mut Option<Node>, mac: Mac, session: SessionEntropy) -> &mu
     let driver =
         Driver::init_with_capacities(slot, mac, [link], EmbassyClock, &trickle, &[], &["lora"]);
     driver.seed_session(session);
+    driver.seed_encryption(encryption_seed);
+    driver.set_encryption(ENCRYPTION);
     driver
 }
 

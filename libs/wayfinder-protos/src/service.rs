@@ -335,6 +335,19 @@ pub struct LinkFeaturesData {
     pub track_data: Option<bool>,
 }
 
+/// Whether a node encrypts user data hop by hop (design 70 §7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncryptionSetting {
+    /// Encrypt nothing, which leaves the encrypted mesh: neighbours that
+    /// encrypt refuse this node's plain user data, and it opens none of theirs,
+    /// so it relays none, while they still route through it.
+    Off,
+    /// Encrypt to members that encrypt, and send plain to those that do not.
+    Check,
+    /// Neither send nor accept unencrypted user data.
+    Strict,
+}
+
 /// Intermediate representation of a partial runtime-configuration update,
 /// passed to [`WayfinderDataProvider::set_config`].  Each field is
 /// independently optional: `None` leaves that piece of configuration
@@ -342,6 +355,8 @@ pub struct LinkFeaturesData {
 /// fields, rather than as new provider methods.
 #[derive(Clone, Default)]
 pub struct RuntimeConfigData {
+    /// Present to change the hop-by-hop encryption setting.
+    pub encryption: Option<EncryptionSetting>,
     /// Present to update the Trickle/OGM bounds for one mesh interface.
     pub trickle: Option<TrickleConfigData>,
     /// Present to override the participation features for one mesh interface.
@@ -2056,6 +2071,19 @@ fn proto_log_level(level: LogLevelData) -> LogLevel {
     }
 }
 
+/// The setting a `RuntimeConfig.encryption` value asks for. Unspecified is
+/// "leave it", and a value from a newer client is refused, not ignored.
+fn encryption_setting(raw: i32) -> Result<Option<EncryptionSetting>, String> {
+    use crate::wayfinder::v1alpha::EncryptionSetting as Wire;
+    Ok(match Wire::try_from(raw) {
+        Ok(Wire::Unspecified) => None,
+        Ok(Wire::Off) => Some(EncryptionSetting::Off),
+        Ok(Wire::Check) => Some(EncryptionSetting::Check),
+        Ok(Wire::Strict) => Some(EncryptionSetting::Strict),
+        Err(_) => return Err("unknown encryption setting".into()),
+    })
+}
+
 /// Convert a wire [`EnrollmentPolicy`] into its validated intermediate form,
 /// or explain why it cannot be honored.
 ///
@@ -2610,6 +2638,14 @@ pub fn handle_router_write<P: RouterWrites + ?Sized>(
                     });
                 }
             };
+            let encryption = match encryption_setting(raw_config.encryption) {
+                Ok(encryption) => encryption,
+                Err(message) => {
+                    return Ok(WayfinderResponse {
+                        response: Some(ResponseKind::Error(ErrorResponse { message })),
+                    });
+                }
+            };
             let config = RuntimeConfigData {
                     trickle: raw_config.trickle.map(|t| TrickleConfigData {
                         iface_idx: t.iface_idx,
@@ -2632,6 +2668,7 @@ pub fn handle_router_write<P: RouterWrites + ?Sized>(
                     }),
                     require_auth: raw_config.require_auth,
                     enrollment,
+                    encryption,
                 };
             match provider.set_config(config) {
                 Ok(_) => ResponseKind::Empty(Empty {}),
@@ -4004,6 +4041,43 @@ mod tests {
             ResponseKind::Empty(_) => {}
             other => panic!("expected Empty, got {:?}", proto_kind_name(&other)),
         }
+    }
+
+    /// The encryption setting reaches the provider from the wire. Unspecified
+    /// leaves it alone, and a value this build does not know is refused.
+    #[test]
+    fn set_config_decodes_the_encryption_setting() {
+        use crate::wayfinder::v1alpha::EncryptionSetting as Wire;
+
+        let mut service = WayfinderService::new(MockProvider::default());
+        for (wire, want) in [
+            (Wire::Unspecified, None),
+            (Wire::Off, Some(EncryptionSetting::Off)),
+            (Wire::Check, Some(EncryptionSetting::Check)),
+            (Wire::Strict, Some(EncryptionSetting::Strict)),
+        ] {
+            service.handle(WayfinderRequest {
+                request: Some(RequestKind::SetConfig(SetConfigRequest {
+                    config: Some(RuntimeConfig {
+                        encryption: wire as i32,
+                        ..Default::default()
+                    }),
+                })),
+            });
+            let got = service.provider.last_set_config.take().unwrap().encryption;
+            assert_eq!(got, want, "{wire:?}");
+        }
+
+        let response = service.handle(WayfinderRequest {
+            request: Some(RequestKind::SetConfig(SetConfigRequest {
+                config: Some(RuntimeConfig {
+                    encryption: 99,
+                    ..Default::default()
+                }),
+            })),
+        });
+        assert!(matches!(response.response, Some(ResponseKind::Error(_))));
+        assert!(service.provider.last_set_config.is_none());
     }
 
     /// **`installer_unix` reaches the provider from the wire, on both request

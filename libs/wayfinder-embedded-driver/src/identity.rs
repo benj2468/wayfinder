@@ -52,6 +52,7 @@
 //! written over.
 
 use wayfinder::interfaces::frame::Mac;
+use wayfinder::linksec::Mode;
 use wayfinder::wayfinder_auth::Keypair;
 use wayfinder::wayfinder_auth::MembershipCert;
 use wayfinder::wayfinder_auth::RevocationRecord;
@@ -65,6 +66,15 @@ use wayfinder_storage::Persisted;
 /// so a blob written by a future format fails closed rather than having its
 /// bytes read as a seed.
 pub const RECORD_VERSION: u8 = 2;
+
+/// The version of a record that stores an encryption mode: a version 2 layout
+/// followed by one mode byte.
+///
+/// Written only while encryption is on, so a node that never turned it on
+/// keeps a record that firmware from before the setting can still read. That
+/// firmware refuses a version 3 record as unknown, and mints a new identity:
+/// turn encryption off before rolling a board back.
+pub const ENCRYPTION_VERSION: u8 = 3;
 
 /// The version byte written by this module's predecessor, whose blob was
 /// `[1, mac0..mac5]` and held no key at all.
@@ -103,7 +113,9 @@ pub const MAX_RECORD_LEN: usize = RECORD_HEADER_LEN
     // The renewal authority's pinned Ed25519 key, which is a public key and so
     // exactly a seed's width. Named through `Keypair::SEED_LEN` like every
     // other length here, rather than as a local `32`.
-    + Keypair::SEED_LEN;
+    + Keypair::SEED_LEN
+    // The encryption mode byte of a version 3 record.
+    + 1;
 
 /// Read buffer size for loading a record. `DurableStore::load`'s own contract
 /// already forbids overflowing a too-small `out` buffer regardless of size (an
@@ -115,6 +127,11 @@ pub const MAX_RECORD_LEN: usize = RECORD_HEADER_LEN
 /// ("caller under-sized the read"). Both fail closed; the slack picks the more
 /// informative one.
 pub const RECORD_READ_BUF_LEN: usize = MAX_RECORD_LEN + 1;
+
+/// The mode byte of a version 3 record: [`Mode::Check`].
+const MODE_CHECK: u8 = 1;
+/// The mode byte of a version 3 record: [`Mode::Strict`].
+const MODE_STRICT: u8 = 2;
 
 bitflags::bitflags! {
     /// The record's flags byte: which optional blobs follow the header, and
@@ -251,6 +268,9 @@ pub struct NodeRecord {
     /// `None` means the operator has never set it, leaving the build's default
     /// authoritative.
     pub require_auth: Option<bool>,
+    /// The hop-by-hop encryption mode the management API set, or `None` for
+    /// off (design 70 §7).
+    pub encryption: Option<Mode>,
 }
 
 impl NodeRecord {
@@ -265,6 +285,7 @@ impl NodeRecord {
             self_revocation: None,
             renewal_provider_key: None,
             require_auth: None,
+            encryption: None,
         }
     }
 
@@ -303,6 +324,7 @@ impl core::fmt::Debug for NodeRecord {
             .field("self_revocation", &self.self_revocation.is_some())
             .field("renewal_provider", &self.renewal_provider_key.is_some())
             .field("require_auth", &self.require_auth)
+            .field("encryption", &self.encryption)
             .finish()
     }
 }
@@ -341,6 +363,9 @@ pub enum RecordCodecError {
     },
     /// The leading version byte wasn't one this build understands.
     UnknownVersion(u8),
+    /// A version 3 record names an encryption mode this build does not know.
+    /// Refused rather than read as "off".
+    UnknownEncryption(u8),
     /// The blob is this module's predecessor's: `[1, mac0..mac5]`, a
     /// FICR-derived address and no key.
     ///
@@ -369,7 +394,10 @@ impl Codec<NodeRecord> for RecordCodec {
             flags.set(RecordFlags::REQUIRE_AUTH, require_auth);
         }
 
-        bytes[0] = RECORD_VERSION;
+        bytes[0] = match value.encryption {
+            Some(_) => ENCRYPTION_VERSION,
+            None => RECORD_VERSION,
+        };
         bytes[1] = flags.bits();
         bytes[2..2 + Keypair::SEED_LEN].copy_from_slice(&value.seed);
         bytes[2 + Keypair::SEED_LEN..RECORD_HEADER_LEN]
@@ -389,12 +417,20 @@ impl Codec<NodeRecord> for RecordCodec {
             at += blob.len();
         }
 
+        if let Some(mode) = value.encryption {
+            bytes[at] = match mode {
+                Mode::Check => MODE_CHECK,
+                Mode::Strict => MODE_STRICT,
+            };
+            at += 1;
+        }
+
         Ok(EncodedRecord { bytes, len: at })
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<NodeRecord, Self::Error> {
         match bytes.first() {
-            Some(&RECORD_VERSION) => {}
+            Some(&RECORD_VERSION | &ENCRYPTION_VERSION) => {}
             Some(&LEGACY_MAC_VERSION) => return Err(RecordCodecError::LegacyMacBlob),
             Some(&other) => return Err(RecordCodecError::UnknownVersion(other)),
             // An empty blob cannot even name a version. A store that has never
@@ -415,12 +451,14 @@ impl Codec<NodeRecord> for RecordCodec {
         }
 
         let flags = RecordFlags::from_bits_retain(bytes[1]);
+        let has_mode = bytes[0] == ENCRYPTION_VERSION;
         let blob_len = |flag: RecordFlags, len: usize| if flags.contains(flag) { len } else { 0 };
         let expected = RECORD_HEADER_LEN
             + blob_len(RecordFlags::CERT, MembershipCert::SERIALIZED_LEN)
             + blob_len(RecordFlags::ANCHOR, TrustAnchor::SERIALIZED_LEN)
             + blob_len(RecordFlags::REVOKE, RevocationRecord::SERIALIZED_LEN)
-            + blob_len(RecordFlags::PROVIDER, Keypair::SEED_LEN);
+            + blob_len(RecordFlags::PROVIDER, Keypair::SEED_LEN)
+            + usize::from(has_mode);
         // The flags byte and the total length are two independent statements
         // about the same layout, and a record is only well-formed when they
         // agree. Trusting the flags alone would hand a caller a truncated
@@ -459,8 +497,16 @@ impl Codec<NodeRecord> for RecordCodec {
         );
         let provider_at = take(flags.contains(RecordFlags::PROVIDER), Keypair::SEED_LEN);
 
+        let encryption = match has_mode.then(|| bytes[expected - 1]) {
+            None => None,
+            Some(MODE_CHECK) => Some(Mode::Check),
+            Some(MODE_STRICT) => Some(Mode::Strict),
+            Some(other) => return Err(RecordCodecError::UnknownEncryption(other)),
+        };
+
         Ok(NodeRecord {
             seed,
+            encryption,
             checkpoint_unix: u64::from_be_bytes(checkpoint),
             cert: cert_at.map(|at| {
                 let mut b = [0u8; MembershipCert::SERIALIZED_LEN];
@@ -629,6 +675,7 @@ mod tests {
     use super::*;
     use core::cell::RefCell;
     use std::rc::Rc;
+    use wayfinder::linksec::Mode;
     use wayfinder::wayfinder_auth::Keypair;
 
     /// A distinct 32-byte seed per test, from one byte.
@@ -771,6 +818,7 @@ mod tests {
             self_revocation: None,
             renewal_provider_key: None,
             require_auth: Some(false),
+            encryption: None,
         };
         let encoded = RecordCodec.encode(&record).unwrap();
         // Set: ANCHOR (1), REQUIRE_AUTH_SET (3).
@@ -843,6 +891,7 @@ mod tests {
             self_revocation: Some(revoke_bytes(0xC3)),
             renewal_provider_key: Some([0xD4; 32]),
             require_auth: Some(true),
+            encryption: None,
         };
 
         let encoded = RecordCodec.encode(&record).unwrap();
@@ -874,6 +923,7 @@ mod tests {
                 self_revocation: (bits & 4 != 0).then(|| revoke_bytes(3)),
                 renewal_provider_key: (bits & 8 != 0).then_some([4u8; 32]),
                 require_auth: None,
+                encryption: None,
             };
 
             let encoded = RecordCodec.encode(&record).unwrap();
@@ -918,6 +968,57 @@ mod tests {
                 .checkpoint_unix,
             u64::MAX - 1
         );
+    }
+
+    /// A stored encryption mode survives a round trip, in a version 3 record
+    /// with one more byte.
+    #[test]
+    fn the_encryption_mode_round_trips() {
+        for mode in [Mode::Check, Mode::Strict] {
+            let record = NodeRecord {
+                encryption: Some(mode),
+                ..NodeRecord::fresh(seed(0x57))
+            };
+
+            let encoded = RecordCodec.encode(&record).unwrap();
+
+            assert_eq!(encoded.as_ref()[0], ENCRYPTION_VERSION);
+            assert_eq!(encoded.as_ref().len(), RECORD_HEADER_LEN + 1);
+            assert_eq!(RecordCodec.decode(encoded.as_ref()), Ok(record));
+        }
+    }
+
+    /// With encryption off the record is still version 2, byte for byte, so a
+    /// firmware rollback can read it rather than erasing the identity.
+    #[test]
+    fn a_record_without_encryption_stays_version_two() {
+        let encoded = RecordCodec.encode(&NodeRecord::fresh(seed(0x58))).unwrap();
+        assert_eq!(encoded.as_ref()[0], RECORD_VERSION);
+        assert_eq!(encoded.as_ref().len(), RECORD_HEADER_LEN);
+    }
+
+    /// A mode byte this build does not know, and a version 3 record with no
+    /// mode byte, are both refused rather than read as "off".
+    #[test]
+    fn decode_rejects_a_bad_or_missing_encryption_mode() {
+        let record = NodeRecord {
+            encryption: Some(Mode::Strict),
+            ..NodeRecord::fresh(seed(0x59))
+        };
+        let mut blob = RecordCodec.encode(&record).unwrap().as_ref().to_vec();
+
+        for bad in [0u8, 3, 0xFF] {
+            *blob.last_mut().unwrap() = bad;
+            assert_eq!(
+                RecordCodec.decode(&blob),
+                Err(RecordCodecError::UnknownEncryption(bad))
+            );
+        }
+        blob.pop();
+        assert!(matches!(
+            RecordCodec.decode(&blob),
+            Err(RecordCodecError::WrongLength { .. })
+        ));
     }
 
     /// A blob from a format this build does not understand fails closed,

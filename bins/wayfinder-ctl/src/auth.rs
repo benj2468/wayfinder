@@ -10,6 +10,7 @@
 //! dashboards still answer to the same word.
 
 use std::path::PathBuf;
+use wayfinder_client::EncryptionSetting;
 
 use anyhow::Context;
 use anyhow::bail;
@@ -67,6 +68,25 @@ pub enum AuthCommand {
     /// Needs the node and the provider to be mutually reachable. When they are
     /// not, the `csr` commands carry the request out-of-band instead.
     Enroll(EnrollArgs),
+    /// Set whether a board encrypts user data hop by hop. The board stores it.
+    /// A host node takes it from its config file and refuses this.
+    Encryption {
+        /// `off`, `check` (while upgrading a mesh) or `strict`.
+        #[arg(value_enum)]
+        mode: EncryptionArg,
+    },
+}
+
+/// The values of `auth encryption`.
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+pub enum EncryptionArg {
+    /// Encrypt nothing. Leaves the encrypted mesh: no user data crosses this
+    /// node to or from neighbours that encrypt.
+    Off,
+    /// Send plain only to members that do not encrypt.
+    Check,
+    /// Send and accept no unencrypted user data.
+    Strict,
 }
 
 /// The arguments to an enrollment.
@@ -167,6 +187,18 @@ pub async fn run(
                 credential.anchor.mesh_id,
                 credential.cert.not_after.get(),
             )
+        }
+        AuthCommand::Encryption { mode } => {
+            let setting = match mode {
+                EncryptionArg::Off => EncryptionSetting::Off,
+                EncryptionArg::Check => EncryptionSetting::Check,
+                EncryptionArg::Strict => EncryptionSetting::Strict,
+            };
+            client
+                .set_encryption(setting)
+                .await
+                .context("failed to set encryption")?;
+            format!("encryption set to {mode:?}").to_lowercase()
         }
         AuthCommand::Enroll(EnrollArgs {
             mac,

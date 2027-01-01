@@ -39,14 +39,16 @@ mod imp {
     /// shortcut: sized by the certificate cache, one key for each of `N` neighbours,
     /// so a node that hears `N` members on two interfaces each refuses some; give it
     /// a capacity of its own if that is ever seen.
-    pub(crate) struct HopCrypto<const N: usize> {
-        sec: LinkSec<SeededEntropy, N, N>,
-        mode: Mode,
+    pub(crate) struct HopCrypto<const N: usize, const I: usize> {
+        sec: LinkSec<SeededEntropy, N, N, I>,
+        /// `None` while encryption is off. The keys and counters are kept, so
+        /// turning it back on cannot restart the key stream.
+        mode: Option<Mode>,
         refused: u32,
         sent_plain: u32,
     }
 
-    impl<const N: usize> HopCrypto<N> {
+    impl<const N: usize, const I: usize> HopCrypto<N, I> {
         /// Drop every key, on a change of credential.
         pub(crate) fn reset(&mut self) {
             self.sec.reset();
@@ -117,25 +119,56 @@ mod imp {
     {
         /// Encrypt user data hop by hop from now on.
         ///
-        /// `seed` must be fresh randomness at every boot, never derived from the
-        /// identity seed: a repeated seed repeats every key and nonce. A node with
-        /// no membership certificate can open nothing, so its user data stops.
-        /// A second call is ignored, so nothing can restart the key stream.
+        /// [`seed_encryption`](Self::seed_encryption) and then
+        /// [`set_encryption`](Self::set_encryption), for a caller that never
+        /// turns it off. A second call is ignored.
         pub fn enable_encryption(&mut self, seed: [u8; 32], mode: Mode) {
+            if self.linksec.is_none() {
+                self.seed_encryption(seed);
+                self.set_encryption(Some(mode));
+            }
+        }
+
+        /// Give the router this boot's randomness for the sender keys, leaving
+        /// encryption off until [`set_encryption`](Self::set_encryption).
+        ///
+        /// `seed` must be fresh randomness at every boot, never derived from the
+        /// identity seed: a repeated seed repeats every key and nonce. A second
+        /// call is ignored, so nothing can restart the key stream.
+        pub fn seed_encryption(&mut self, seed: [u8; 32]) {
             if self.linksec.is_none() {
                 let mac = self.self_ident();
                 self.linksec = Some(HopCrypto {
                     sec: LinkSec::new(mac, SeededEntropy::new(seed)),
-                    mode,
+                    mode: None,
                     refused: 0,
                     sent_plain: 0,
                 });
             }
         }
 
+        /// Whether [`set_encryption`](Self::set_encryption) can turn it on: the
+        /// router has been seeded.
+        pub fn can_encrypt(&self) -> bool {
+            self.linksec.is_some()
+        }
+
+        /// Turn encryption on in `mode`, or off with `None`. Ignored on a router
+        /// that was never seeded. A node with no membership certificate can open
+        /// nothing, so while on its user data stops.
+        ///
+        /// Off leaves the encrypted mesh: neighbours that encrypt refuse this
+        /// node's plain user data and it drops their sealed frames, while its
+        /// OGMs keep them routing through it (design 70 §7).
+        pub fn set_encryption(&mut self, mode: Option<Mode>) {
+            if let Some(l) = self.linksec.as_mut() {
+                l.mode = mode;
+            }
+        }
+
         /// The encryption mode, or `None` when this node encrypts nothing.
         pub fn encryption(&self) -> Option<Mode> {
-            self.linksec.as_ref().map(|l| l.mode)
+            self.linksec.as_ref()?.mode
         }
 
         /// The id of the key this node seals with on `iface`. It changes with the
@@ -166,9 +199,10 @@ mod imp {
         /// encryption off, never under [`Mode::Strict`], and under [`Mode::Check`]
         /// until `src` has sent a sealed frame.
         pub fn accepts_plain(&self, src: Mac) -> bool {
-            self.linksec
-                .as_ref()
-                .is_none_or(|l| l.sec.accept_plain(l.mode, src).is_ok())
+            self.linksec.as_ref().is_none_or(|l| {
+                l.mode
+                    .is_none_or(|mode| l.sec.accept_plain(mode, src).is_ok())
+            })
         }
 
         /// User-data frames sent plain under [`Mode::Check`].
@@ -186,7 +220,7 @@ mod imp {
             let Some(l) = self.linksec.as_mut() else {
                 return false;
             };
-            if l.mode != Mode::Check {
+            if l.mode != Some(Mode::Check) {
                 return false;
             }
             let due = if dst.is_multicast() {
@@ -220,7 +254,7 @@ mod imp {
         ) -> Option<usize> {
             let speed = self.link_speeds.get(iface).copied().unwrap_or_default();
             let iface = u8::try_from(iface).ok()?;
-            let l = self.linksec.as_mut()?;
+            let l = self.linksec.as_mut().filter(|l| l.mode.is_some())?;
             l.secure(iface, speed, max_frame);
             l.sec.seal(iface, dst, protocol, payload, out).ok()
         }
@@ -245,7 +279,7 @@ mod imp {
         ) -> Option<Opened<'a>> {
             let speed = self.link_speeds.get(iface).copied().unwrap_or_default();
             let port = u8::try_from(iface).ok()?;
-            let l = self.linksec.as_mut()?;
+            let l = self.linksec.as_mut().filter(|l| l.mode.is_some())?;
             let auth = self.auth.as_mut()?;
             l.secure(port, speed, max_frame);
             match l
@@ -304,6 +338,17 @@ mod off {
             REPORTING_SOURCES,
         >
     {
+        /// Does nothing: built without the `encryption` feature.
+        pub fn seed_encryption(&mut self, _seed: [u8; 32]) {}
+
+        /// Always `false`.
+        pub fn can_encrypt(&self) -> bool {
+            false
+        }
+
+        /// Does nothing: there is nothing to turn on.
+        pub fn set_encryption(&mut self, _mode: Option<Mode>) {}
+
         /// Always `None`: built without the `encryption` feature.
         pub fn encryption(&self) -> Option<Mode> {
             None
@@ -350,5 +395,33 @@ mod off {
         ) -> Option<Opened<'a>> {
             None
         }
+    }
+}
+
+#[cfg(all(test, feature = "encryption"))]
+mod tests {
+    use interfaces::frame::Mac;
+
+    use super::Mode;
+    use crate::CentralRouter;
+
+    /// Turned off again, a router behaves as one never seeded: it accepts plain
+    /// user data and seals nothing.
+    #[test]
+    fn turning_encryption_off_restores_plain_traffic() {
+        let (me, peer) = (Mac([2, 0, 0, 0, 0, 1]), Mac([2, 0, 0, 0, 0, 2]));
+        let mut router = CentralRouter::new(me);
+        router.set_encryption(Some(Mode::Strict));
+        assert_eq!(router.encryption(), None, "no seed, nothing to turn on");
+
+        router.seed_encryption([9; 32]);
+        router.set_encryption(Some(Mode::Strict));
+        assert!(!router.accepts_plain(peer));
+
+        router.set_encryption(None);
+
+        assert!(router.accepts_plain(peer));
+        let mut out = [0u8; 128];
+        assert_eq!(router.seal_hop(0, 512, peer, 0x88B5, b"x", &mut out), None);
     }
 }

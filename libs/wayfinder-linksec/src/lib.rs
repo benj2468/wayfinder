@@ -343,31 +343,37 @@ type Identity = ([u8; 8], [u8; 32]);
 
 /// One node's link security: exchange state for `PEERS` neighbours (counted per
 /// interface) and `SAS` neighbour keys.
-pub struct LinkSec<E, const PEERS: usize, const SAS: usize> {
+pub struct LinkSec<E, const PEERS: usize, const SAS: usize, const IFACES: usize = MAX_INTERFACES> {
     mac: Mac,
     entropy: E,
-    interfaces: [Option<Interface>; MAX_INTERFACES],
+    interfaces: [Option<Interface>; IFACES],
     peers: Vec<Peer, PEERS>,
     sas: Vec<Sa, SAS>,
 }
 
-impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
+impl<E: Entropy, const PEERS: usize, const SAS: usize, const IFACES: usize>
+    LinkSec<E, PEERS, SAS, IFACES>
+{
     /// A node whose own MAC is `mac`, with no interface secured yet.
     pub fn new(mac: Mac, entropy: E) -> Self {
         Self {
             mac,
             entropy,
-            interfaces: [None; MAX_INTERFACES],
+            interfaces: [None; IFACES],
             peers: Vec::new(),
             sas: Vec::new(),
         }
     }
 
     /// Secure interface `iface` and mint its sender key. `false` if `iface` is
-    /// not below [`MAX_INTERFACES`].
+    /// not below `IFACES` and [`MAX_INTERFACES`].
     pub fn enable(&mut self, iface: u8, config: LinkConfig) -> bool {
         let sender = mint(&mut self.entropy);
-        let Some(slot) = self.interfaces.get_mut(usize::from(iface)) else {
+        let Some(slot) = self
+            .interfaces
+            .get_mut(usize::from(iface))
+            .filter(|_| usize::from(iface) < MAX_INTERFACES)
+        else {
             return false;
         };
         *slot = Some(Interface {
@@ -518,7 +524,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
     /// a caller that knows revoked nodes by MAC and has
     /// [`retain`](Self::retain)ed only the others.
     pub fn rekey(&mut self, now_ms: u64) {
-        for n in 0..MAX_INTERFACES {
+        for n in 0..IFACES {
             let cap = self.peer_count(n as u8);
             if let Some(i) = self.interfaces[n].as_mut() {
                 i.sender = mint(&mut self.entropy);
@@ -542,7 +548,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
     pub fn reset(&mut self) {
         self.sas.clear();
         self.peers.clear();
-        self.interfaces = [None; MAX_INTERFACES];
+        self.interfaces = [None; IFACES];
     }
 
     /// Neighbour keys held.
@@ -559,7 +565,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
     }
 
     fn clamp_budgets(&mut self) {
-        for n in 0..MAX_INTERFACES {
+        for n in 0..IFACES {
             let cap = self.peer_count(n as u8);
             if let Some(i) = self.interfaces[n].as_mut() {
                 i.requests = i.requests.min(cap);
@@ -1182,6 +1188,14 @@ mod tests {
             }
         }
         let mut sec: LinkSec<Count, 1, 1> = LinkSec::new(Mac([2; 6]), Count(0));
+        // A table sized for one interface refuses a second.
+        let mut one: LinkSec<Count, 1, 1, 1> = LinkSec::new(Mac([2; 6]), Count(0));
+        let config = LinkConfig {
+            refill_ms: 1,
+            max_frame: 512,
+        };
+        assert!(one.enable(0, config));
+        assert!(!one.enable(1, config));
         sec.enable(
             0,
             LinkConfig {

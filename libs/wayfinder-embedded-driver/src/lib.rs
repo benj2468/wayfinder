@@ -424,10 +424,10 @@ pub struct Driver<
     clock: C,
     mac: Mac,
     tx_buffer: [u8; FRAME_LEN],
-    /// Where an encrypted frame is opened.
-    rx_scratch: CryptoBuffer<FRAME_LEN>,
-    /// Where an outgoing frame is sealed, once for each interface.
-    seal_buffer: CryptoBuffer<FRAME_LEN>,
+    /// Where an encrypted frame is opened, and where an outgoing one is
+    /// sealed, once for each interface. One buffer for both, since a received
+    /// frame is planned into `stage` (copied) before anything is sealed.
+    crypto_buffer: CryptoBuffer<FRAME_LEN>,
     stage: StageSink<N, FRAME_LEN>,
     /// The node's monotone floor on absolute time.
     ///
@@ -616,13 +616,9 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             identity_seed: None,
             tx_buffer: [0u8; FRAME_LEN],
             #[cfg(feature = "encryption")]
-            rx_scratch: [0; FRAME_LEN],
+            crypto_buffer: [0; FRAME_LEN],
             #[cfg(not(feature = "encryption"))]
-            rx_scratch: [],
-            #[cfg(feature = "encryption")]
-            seal_buffer: [0; FRAME_LEN],
-            #[cfg(not(feature = "encryption"))]
-            seal_buffer: [],
+            crypto_buffer: [],
             stage: StageSink::default(),
             fan_out,
             revocations: None,
@@ -758,8 +754,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
             mac,
             wall,
             tx_buffer,
-            rx_scratch,
-            seal_buffer,
+            crypto_buffer,
             stage,
             revocations,
             ..
@@ -795,7 +790,14 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
                 handle_link_result(
-                    now, router, idx, result, rx_scratch, tx_buffer, fan_out, stage,
+                    now,
+                    router,
+                    idx,
+                    result,
+                    crypto_buffer,
+                    tx_buffer,
+                    fan_out,
+                    stage,
                 );
                 now
             }
@@ -809,7 +811,7 @@ impl<L: LinkT, C: Clock, const N: usize, const FRAME_LEN: usize, R: RouterAuthOp
 
         // The select's futures are dropped here, freeing `links` to be borrowed
         // mutably again for dispatch.
-        dispatch(links, fan_out, router, *mac, now, stage, seal_buffer).await;
+        dispatch(links, fan_out, router, *mac, now, stage, crypto_buffer).await;
     }
 }
 
@@ -900,6 +902,21 @@ impl<
         self.router.seed_session(entropy);
     }
 
+    /// Give the router this boot's randomness for hop-by-hop encryption, from
+    /// the board's random source: fresh every boot and never stored. Call it
+    /// before [`restore`](Self::restore), which turns encryption on if the
+    /// record says so. Does nothing without the `encryption` feature.
+    pub fn seed_encryption(&mut self, seed: [u8; 32]) {
+        self.router.seed_encryption(seed);
+    }
+
+    /// Turn encryption on in `mode`, or off with `None`, on a board whose
+    /// setting is built into the image. A board with a management port stores
+    /// it instead, and [`restore`](Self::restore) applies it.
+    pub fn set_encryption(&mut self, mode: Option<wayfinder::linksec::Mode>) {
+        self.router.set_encryption(mode);
+    }
+
     /// Bring this driver up from the record the board loaded: restore the
     /// clock checkpoint, then install the credential the record holds.
     ///
@@ -968,6 +985,12 @@ impl<
                 "the stored clock checkpoint was refused as implausible; this node cannot \
                  judge validity windows"
             );
+        }
+
+        // Before any refusal below: a node told to encrypt that then has no
+        // credential must stop its user data, not send it plain.
+        if record.encryption.is_some() {
+            self.router.set_encryption(record.encryption);
         }
 
         // Fail closed on a revocation of this node. Nothing on a board writes
@@ -1207,8 +1230,7 @@ impl<
             mac,
             wall,
             tx_buffer,
-            rx_scratch,
-            seal_buffer,
+            crypto_buffer,
             stage,
             identity_seed,
             revocations,
@@ -1236,7 +1258,14 @@ impl<
                 let now = clock.now();
                 router.set_auth_time(now, wall.posture(now));
                 handle_link_result(
-                    now, router, idx, result, rx_scratch, tx_buffer, fan_out, stage,
+                    now,
+                    router,
+                    idx,
+                    result,
+                    crypto_buffer,
+                    tx_buffer,
+                    fan_out,
+                    stage,
                 );
                 now
             }
@@ -1335,7 +1364,7 @@ impl<
             }
         };
 
-        dispatch(links, fan_out, router, *mac, now, stage, seal_buffer).await;
+        dispatch(links, fan_out, router, *mac, now, stage, crypto_buffer).await;
     }
 }
 
@@ -1578,6 +1607,212 @@ mod tests {
 
         async fn recv(&mut self) -> Result<Received<'_>, LinkError> {
             core::future::pending().await
+        }
+    }
+
+    /// A line of three boards, `a`-`b`-`c`, under strict encryption: a relay
+    /// opens a sealed broadcast and seals it again through its one crypto
+    /// buffer. The host stand-in for an ARP relayed between two real boards.
+    #[cfg(feature = "encryption")]
+    mod encrypted_relay {
+        use super::*;
+        use wayfinder::linksec::Mode;
+        use wayfinder::linksec::PROTOCOL;
+
+        /// One link, as the WL55 has: one staging slot, and one crypto buffer.
+        type Board = Driver<FakeLink, ImmediateClock, 1>;
+
+        /// What `c` is handed for its host: the observer's half of `run_once`,
+        /// which on a board delivers nothing locally.
+        struct Delivering<'a, const STAGE: usize> {
+            stage: &'a mut StageSink<STAGE, { wayfinder::default::MAX_FRAME_LEN }>,
+            delivered: &'a mut Vec<Vec<u8>>,
+        }
+
+        impl<const STAGE: usize> MeshSink for Delivering<'_, STAGE> {
+            fn emit(&mut self, frame: OutgoingFrame<'_>) -> bool {
+                self.stage.emit(frame)
+            }
+
+            fn deliver_local(&mut self, inner: &[u8]) {
+                self.delivered.push(inner.to_vec());
+            }
+        }
+
+        fn board(n: u8) -> Box<Board> {
+            let authority = wayfinder_auth::Authority::from_seed(&[0x5C; 32], 1);
+            let keypair = wayfinder_auth::Keypair::from_seed(&[n; 32]);
+            let mac = keypair.derived_mac();
+            let cert = authority.issue_cert(mac, keypair.ed_pubkey(), keypair.x_pubkey(), 0, 1_000);
+            let mut driver = Box::new(Driver::new(
+                mac,
+                [FakeLink::default()],
+                ImmediateClock {
+                    now: Duration::ZERO,
+                },
+                &[TrickleParams::default()],
+                &[],
+                &[],
+            ));
+            driver.seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([n; 32]));
+            driver.router.set_auth(wayfinder::auth::OgmAuth::new(
+                keypair,
+                cert,
+                authority.trust_anchor(),
+            ));
+            driver.seed_encryption([n; 32]);
+            driver.set_encryption(Some(Mode::Strict));
+            driver
+        }
+
+        struct Line {
+            boards: [Box<Board>; 3],
+            /// Frames in flight, as (receiver, raw link frame).
+            air: std::collections::VecDeque<(usize, Vec<u8>)>,
+            /// Every frame any board put on the air.
+            wire: Vec<Vec<u8>>,
+            delivered: Vec<Vec<u8>>,
+        }
+
+        impl Line {
+            /// Move what board `i` sent onto the air, to its neighbours in line.
+            fn collect(&mut self, i: usize) {
+                let src = self.boards[i].mac;
+                for (dst, protocol, payload) in std::mem::take(&mut self.boards[i].links[0].sent) {
+                    let raw = link_frame_bytes(dst, src, protocol, &payload);
+                    for to in [i.wrapping_sub(1), i + 1] {
+                        if to < 3 && (dst.is_multicast() || dst == self.boards[to].mac) {
+                            self.air.push_back((to, raw.clone()));
+                        }
+                    }
+                    self.wire.push(raw);
+                }
+            }
+
+            fn settle(&mut self) {
+                let mut budget = 500;
+                while let Some((to, raw)) = self.air.pop_front() {
+                    budget -= 1;
+                    assert!(budget > 0, "the line never went quiet");
+                    if to < 2 {
+                        self.boards[to].links[0].to_recv = Some(raw);
+                        futures::executor::block_on(self.boards[to].run_once());
+                        self.boards[to].links[0].to_recv = None;
+                    } else {
+                        self.receive_as_c(&raw);
+                    }
+                    self.collect(to);
+                }
+            }
+
+            fn receive_as_c(&mut self, raw: &[u8]) {
+                let c = &mut *self.boards[2];
+                let now = c.clock.now;
+                c.stage.clear();
+                handle_link_result(
+                    now,
+                    &mut c.router,
+                    0,
+                    Ok(Received {
+                        frame: LinkFrame::ref_from_bytes(raw).expect("valid frame"),
+                        metrics: LinkMetrics::default(),
+                    }),
+                    &mut c.crypto_buffer,
+                    &mut c.tx_buffer,
+                    &c.fan_out,
+                    &mut Delivering {
+                        stage: &mut c.stage,
+                        delivered: &mut self.delivered,
+                    },
+                );
+                futures::executor::block_on(dispatch(
+                    &mut c.links,
+                    &c.fan_out,
+                    &mut c.router,
+                    c.mac,
+                    now,
+                    &mut c.stage,
+                    &mut c.crypto_buffer,
+                ));
+            }
+
+            /// Run every board's timer `secs` times, a second apart.
+            fn run(&mut self, secs: u64) {
+                for _ in 0..secs {
+                    for i in 0..3 {
+                        self.boards[i].clock.now += Duration::from_secs(1);
+                        futures::executor::block_on(self.boards[i].run_once());
+                        self.collect(i);
+                    }
+                    self.settle();
+                }
+            }
+
+            /// Originate `payload` as a broadcast from `a`'s host side.
+            fn broadcast(&mut self, payload: &[u8]) {
+                let a = &mut *self.boards[0];
+                let now = a.clock.now;
+                let mut tx = [0u8; wayfinder::default::MAX_FRAME_LEN];
+                a.stage.clear();
+                let frame = a
+                    .router
+                    .handle_local(now, Mac::BROADCAST, payload, &mut tx)
+                    .expect("a broadcast needs no route");
+                assert!(a.stage.emit(OutgoingFrame {
+                    dst: frame.dst,
+                    protocol: frame.protocol,
+                    payload: frame.payload,
+                    egress: Egress::Auto,
+                }));
+                futures::executor::block_on(dispatch(
+                    &mut a.links,
+                    &a.fan_out,
+                    &mut a.router,
+                    a.mac,
+                    now,
+                    &mut a.stage,
+                    &mut a.crypto_buffer,
+                ));
+                self.collect(0);
+                self.settle();
+            }
+        }
+
+        #[test]
+        fn a_sealed_broadcast_is_opened_and_resealed_by_the_relay() {
+            let mut line = Line {
+                boards: [board(1), board(2), board(3)],
+                air: Default::default(),
+                wire: Vec::new(),
+                delivered: Vec::new(),
+            };
+            line.run(30);
+            // The first frame under an unheld key is lost and asks for it, so a
+            // line of three needs one broadcast for each hop.
+            line.broadcast(b"warm-up one");
+            line.broadcast(b"warm-up two");
+            line.delivered.clear();
+            line.wire.clear();
+
+            line.broadcast(b"who has 10.0.0.3");
+
+            let text = b"who has 10.0.0.3";
+            let got = line.delivered.iter().filter(|f| f.ends_with(text)).count();
+            assert_eq!(got, 1, "c opens it once, intact");
+            assert!(
+                !line
+                    .wire
+                    .iter()
+                    .any(|f| f.windows(text.len()).any(|w| w == text)),
+                "no plain copy under strict"
+            );
+            for hop in [line.boards[0].mac, line.boards[1].mac] {
+                assert!(
+                    line.wire.iter().any(|f| f.get(6..12) == Some(&hop.0[..])
+                        && f.get(12..14) == Some(&PROTOCOL.to_be_bytes()[..])),
+                    "sealed by {hop:?}"
+                );
+            }
         }
     }
 
@@ -3104,6 +3339,27 @@ mod restore_tests {
             driver.router.auth().unwrap().renewal_authority(),
             Some(wayfinder::wayfinder_auth::derive_mac(&[0x0B; 32])),
         );
+    }
+
+    /// A stored encryption mode is in force as soon as the record is restored,
+    /// also when its credential is refused: plain user data must not go out.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn restore_applies_the_stored_encryption_mode() {
+        use wayfinder::linksec::Mode;
+
+        let now = Duration::from_secs(30);
+        let record = NodeRecord {
+            encryption: Some(Mode::Strict),
+            ..NodeRecord::fresh([0x24; 32])
+        };
+        let mut driver = driver_at(now, record.mac());
+        driver.seed_encryption([9; 32]);
+        assert_eq!(driver.router.encryption(), None, "seeding turns nothing on");
+
+        driver.restore(&record);
+
+        assert_eq!(driver.router.encryption(), Some(Mode::Strict));
     }
 
     /// A record with no provider arms no renewal: the board asks nobody rather

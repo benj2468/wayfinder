@@ -116,6 +116,8 @@ test-workspace:
     # The auth suite again on the boards' rolled SHA-512, so a board and the
     # CA are checked against the same known answers (#73).
     cargo nextest run -p wayfinder-auth --features compact-sha512 --release
+    # The boards' encrypted relay, which no workspace run builds.
+    cargo nextest run -p wayfinder-embedded-driver --features encryption --release
 
 # ---------------------------------------------------------------------------
 # Hardware-in-the-loop (libs/wayfinder-hil)
@@ -574,6 +576,9 @@ stack-budget-nrf52840-dongle: (_ci-rust "bins/wayfinder-nrf52840-dongle" "cargo 
 [doc("Check the NUCLEO-F411RE image's stack budget.")]
 stack-budget-stm32f411: (_ci-rust "bins/wayfinder-stm32f411" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabihf/release/wayfinder-stm32f411 --memory-x memory.x --chip stm32f411re")
 
+# Built with encryption on, so that the gate and `footprint` measure the image
+# that carries it (the default image leaves it off).
+#
 # `--task-poll-pct 12` rather than the 8% default, from measurements: this
 # board's stack region (37,968 bytes) is under a quarter of the nRF52840's, so
 # 8% would leave the `main` task's 2,788-byte poll only 249 bytes of room. 12%
@@ -581,7 +586,7 @@ stack-budget-stm32f411: (_ci-rust "bins/wayfinder-stm32f411" "cargo build --rele
 # 6,820-byte poll this board once had. The node-lifetime polls plus the deepest
 # transient chain peak near 17.5 KB, ~54% margin. Keep CI's step in step.
 [doc("Static stack-budget check for the NUCLEO-WL55JC firmware.")]
-stack-budget-wl55jc: (_ci-rust "bins/wayfinder-wl55jc" "cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabi/release/wayfinder-wl55jc --memory-x memory.x --chip stm32wl55jc --task-poll-pct 12")
+stack-budget-wl55jc: (_ci-rust "bins/wayfinder-wl55jc" "WAYFINDER_ENCRYPTION=strict cargo build --release --locked && python3 ../../scripts/stack-budget.py target/thumbv7em-none-eabi/release/wayfinder-wl55jc --memory-x memory.x --chip stm32wl55jc --task-poll-pct 12")
 
 # The loose drivers build into the root target directory, so `clean-workspace`
 # already covers them.

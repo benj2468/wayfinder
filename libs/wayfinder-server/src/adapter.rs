@@ -8,6 +8,7 @@
 //! certificate-authority half lives in `authority_task.rs` and is not reachable
 //! from here.
 
+use crate::settings::encryption_mode;
 use core::time::Duration;
 
 use alloc::vec::Vec;
@@ -1842,15 +1843,33 @@ impl<
                 return Err("interface index out of range".to_string());
             }
         }
-        // Recorded before it is applied (persist before applying).
-        if config.require_auth.is_some() {
+        if let Some(encryption) = config.encryption {
+            if !self.settings.as_ref().is_some_and(|s| s.keeps_encryption()) {
+                return Err("this node takes its encryption setting from its config file".into());
+            }
+            if !self.router.can_encrypt() {
+                return Err(
+                    "this node was built without encryption, or has no random source".into(),
+                );
+            }
+            if encryption_mode(encryption).is_some() && self.router.auth().is_none() {
+                return Err("encryption needs a membership certificate".into());
+            }
+        }
+        // The posture settings are recorded as one write before any is
+        // applied, so a request naming several never lands half-durable.
+        if config.require_auth.is_some() || config.encryption.is_some() {
             self.persist_settings(NodeSettings {
                 require_auth: config.require_auth,
+                encryption: config.encryption,
                 ..Default::default()
             })?;
         }
         if let Some(require_auth) = config.require_auth {
             self.router.apply_runtime_require_auth(require_auth);
+        }
+        if let Some(encryption) = config.encryption {
+            self.router.set_encryption(encryption_mode(encryption));
         }
         if config.enrollment.is_some() {
             // The authority's state, and the authority no longer shares this
@@ -1977,6 +1996,7 @@ mod tests {
     use wayfinder::interfaces::frame::LinkFrame;
     use wayfinder::interfaces::frame::Mac;
     use wayfinder_protos::service::AuthorityDataProvider as _;
+    use wayfinder_protos::service::EncryptionSetting;
     use wayfinder_protos::service::EnrollmentAdmission;
     use wayfinder_protos::service::LinkFeaturesData;
     use wayfinder_protos::service::TrickleConfigData;
@@ -3323,6 +3343,8 @@ mod tests {
         settings: NodeSettings,
         /// Every update handed to `persist`, in order.
         writes: alloc::vec::Vec<NodeSettings>,
+        /// Stands in for a board's store, which keeps the encryption setting.
+        keeps_encryption: bool,
         /// When set, `persist` fails with this message and records nothing —
         /// standing in for a full disk or an unwritable path.
         fail_with: Option<String>,
@@ -3333,6 +3355,10 @@ mod tests {
             &self.settings
         }
 
+        fn keeps_encryption(&self) -> bool {
+            self.keeps_encryption
+        }
+
         fn persist(&mut self, update: NodeSettings) -> Result<(), String> {
             if let Some(message) = &self.fail_with {
                 return Err(message.clone());
@@ -3341,6 +3367,85 @@ mod tests {
             self.settings.merge(update);
             Ok(())
         }
+    }
+
+    /// Ask a node for `setting`, through `store`.
+    fn set_encryption(
+        router: &mut CentralRouter,
+        store: &mut RecordingStore,
+        setting: EncryptionSetting,
+    ) -> Result<(), String> {
+        RouterAdapter::new(router, Duration::ZERO)
+            .with_settings(store)
+            .set_config(RuntimeConfigData {
+                encryption: Some(setting),
+                ..Default::default()
+            })
+    }
+
+    /// A router holding a membership certificate.
+    fn certified_router() -> CentralRouter {
+        let authority = wayfinder::wayfinder_auth::Authority::from_seed(&[0x5C; 32], 1);
+        let kp = wayfinder::wayfinder_auth::Keypair::from_seed(&[1; 32]);
+        let cert = authority.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 0, 1_000);
+        let mut router = CentralRouter::new(mac(1));
+        router.set_auth(wayfinder::auth::OgmAuth::new(
+            kp,
+            cert,
+            authority.trust_anchor(),
+        ));
+        router
+    }
+
+    /// The setting is recorded and in force, and can be turned off again.
+    #[test]
+    fn set_config_encryption_applies_and_persists() {
+        use wayfinder::linksec::Mode;
+
+        let mut router = certified_router();
+        router.seed_encryption([9; 32]);
+        let mut store = RecordingStore {
+            keeps_encryption: true,
+            ..Default::default()
+        };
+
+        set_encryption(&mut router, &mut store, EncryptionSetting::Check).unwrap();
+        assert_eq!(router.encryption(), Some(Mode::Check));
+        assert_eq!(store.settings().encryption, Some(EncryptionSetting::Check));
+
+        set_encryption(&mut router, &mut store, EncryptionSetting::Off).unwrap();
+        assert_eq!(router.encryption(), None);
+        assert_eq!(store.settings().encryption, Some(EncryptionSetting::Off));
+    }
+
+    /// Refused, with nothing recorded: on a node whose store does not keep the
+    /// setting, on one with no random seed, and on one with no certificate,
+    /// which would stop its user data.
+    #[test]
+    fn set_config_encryption_is_refused_where_it_cannot_hold() {
+        let strict = EncryptionSetting::Strict;
+        let keeping = || RecordingStore {
+            keeps_encryption: true,
+            ..Default::default()
+        };
+
+        let mut router = certified_router();
+        router.seed_encryption([9; 32]);
+        let mut host = RecordingStore::default();
+        assert!(set_encryption(&mut router, &mut host, strict).is_err());
+
+        let mut unseeded = certified_router();
+        let mut store = keeping();
+        assert!(set_encryption(&mut unseeded, &mut store, strict).is_err());
+
+        let mut uncertified = CentralRouter::new(mac(1));
+        uncertified.seed_encryption([9; 32]);
+        assert!(set_encryption(&mut uncertified, &mut store, strict).is_err());
+        assert!(set_encryption(&mut uncertified, &mut store, EncryptionSetting::Off).is_ok());
+
+        assert_eq!(router.encryption(), None);
+        assert!(host.writes.is_empty());
+        assert_eq!(store.settings().encryption, Some(EncryptionSetting::Off));
     }
 
     /// The fail-closed gate reaches the router *and* the store, so it is in

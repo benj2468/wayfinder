@@ -397,3 +397,42 @@ fn check_mode_stops_sending_plain_once_its_neighbours_encrypt() {
     );
     assert_eq!(delivered(&h, "machine2", b"top secret"), 1);
 }
+
+/// Off leaves the encrypted mesh. The node still advertises itself, so its
+/// neighbours go on routing through it, but neither their user data nor its
+/// plain user data crosses until it is turned on again.
+#[test]
+fn a_relay_turned_off_carries_no_user_data_until_it_is_on_again() {
+    for mode in [Mode::Check, Mode::Strict] {
+        setup();
+        let mut h = encrypted_line(mode);
+        warm_up(&mut h);
+        let [m1, m3] = ["machine1", "machine3"].map(|n| h.get_machine(n).ident);
+        h.get_machine_mut("machine2")
+            .router_mut()
+            .set_encryption(None);
+        for secs in 5..9 {
+            converge_at(&mut h, Duration::from_secs(secs * 40));
+        }
+
+        send_and_settle(&mut h, "machine1", Mac::BROADCAST, b"into the gap");
+        send_and_settle(&mut h, "machine1", m3, b"through it");
+        send_and_settle(&mut h, "machine2", Mac::BROADCAST, b"its own");
+        send_and_settle(&mut h, "machine2", m1, b"its own, to one");
+        assert_eq!(delivered(&h, "machine2", b"into the gap"), 0, "{mode:?}");
+        assert_eq!(delivered(&h, "machine3", b"into the gap"), 0, "{mode:?}");
+        assert_eq!(delivered(&h, "machine3", b"through it"), 0, "{mode:?}");
+        assert_eq!(delivered(&h, "machine1", b"its own"), 0, "{mode:?}");
+        assert_eq!(delivered(&h, "machine1", b"its own, to one"), 0, "{mode:?}");
+        assert!(
+            h.get_machine("machine1").router().originator_count() >= 2,
+            "{mode:?}: machine3 is still routed through the relay"
+        );
+
+        h.get_machine_mut("machine2")
+            .router_mut()
+            .set_encryption(Some(mode));
+        send_and_settle(&mut h, "machine1", m3, b"back on");
+        assert_eq!(delivered(&h, "machine3", b"back on"), 1, "{mode:?}");
+    }
+}

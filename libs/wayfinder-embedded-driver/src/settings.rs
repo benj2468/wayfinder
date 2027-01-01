@@ -22,6 +22,8 @@
 
 use alloc::string::String;
 
+use wayfinder::linksec::Mode;
+use wayfinder_protos::service::EncryptionSetting;
 use wayfinder_protos::service::RenewalProviderData;
 use wayfinder_protos::service::RenewalTargetData;
 use wayfinder_protos::service::SharedSecret;
@@ -29,6 +31,7 @@ use wayfinder_protos::service::SharedSecret;
 use wayfinder_server::NodeIdentity;
 use wayfinder_server::NodeSettings;
 use wayfinder_server::SettingsStore;
+use wayfinder_server::encryption_mode;
 use wayfinder_storage::DurableStore;
 use wayfinder_storage::PersistError;
 use wayfinder_storage::Persisted;
@@ -92,6 +95,10 @@ where
 fn project(record: &NodeRecord) -> NodeSettings {
     NodeSettings {
         require_auth: record.require_auth,
+        encryption: record.encryption.map(|mode| match mode {
+            Mode::Check => EncryptionSetting::Check,
+            Mode::Strict => EncryptionSetting::Strict,
+        }),
         identity: record
             .cert
             .zip(record.trust_anchor)
@@ -132,6 +139,7 @@ fn project(record: &NodeRecord) -> NodeSettings {
 fn apply(base: &NodeRecord, settings: &NodeSettings) -> Result<NodeRecord, String> {
     let mut next = base.clone();
     next.require_auth = settings.require_auth;
+    next.encryption = settings.encryption.and_then(encryption_mode);
 
     if let Some(identity) = &settings.identity {
         next.seed = fixed(&identity.seed, "seed")?;
@@ -197,6 +205,10 @@ where
         &self.view
     }
 
+    fn keeps_encryption(&self) -> bool {
+        true
+    }
+
     fn persist(&mut self, update: NodeSettings) -> Result<(), String> {
         let mut merged = self.view.clone();
         merged.merge(update);
@@ -238,10 +250,12 @@ mod tests {
     use alloc::vec::Vec;
     use core::cell::RefCell;
     use std::rc::Rc;
+    use wayfinder::linksec::Mode;
     use wayfinder::wayfinder_auth::Keypair;
     use wayfinder::wayfinder_auth::MembershipCert;
     use wayfinder::wayfinder_auth::RevocationRecord;
     use wayfinder::wayfinder_auth::TrustAnchor;
+    use wayfinder_protos::service::EncryptionSetting;
     use wayfinder_server::NodeIdentity;
     use wayfinder_server::NodeSettings;
     use wayfinder_server::SettingsStore;
@@ -337,6 +351,42 @@ mod tests {
         let (record, _) =
             load_or_init_record(store, || panic!("already provisioned"), &mut buf).unwrap();
         RecordSettings::new(record)
+    }
+
+    /// The encryption setting lands in the record, survives a later write,
+    /// and "off" leaves the record without one.
+    #[test]
+    fn the_encryption_setting_persists_across_writes() {
+        let (mut store, medium) = fresh(0x12);
+        assert!(store.keeps_encryption());
+
+        store
+            .persist(NodeSettings {
+                encryption: Some(EncryptionSetting::Strict),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .persist(NodeSettings {
+                identity: Some(identity(0x13)),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut reloaded = reload(medium);
+        assert_eq!(reloaded.record().encryption, Some(Mode::Strict));
+        assert_eq!(
+            reloaded.settings().encryption,
+            Some(EncryptionSetting::Strict)
+        );
+
+        reloaded
+            .persist(NodeSettings {
+                encryption: Some(EncryptionSetting::Off),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(reloaded.record().encryption, None);
     }
 
     /// A `NodeIdentity` naming `seed_byte`'s seed, with well-formed blobs.

@@ -256,6 +256,15 @@ pub trait RouterOps {
     /// Forwards to [`CentralRouter::encryption`].
     fn encryption(&self) -> Option<Mode>;
 
+    /// Forwards to [`CentralRouter::seed_encryption`].
+    fn seed_encryption(&mut self, seed: [u8; 32]);
+
+    /// Forwards to [`CentralRouter::can_encrypt`].
+    fn can_encrypt(&self) -> bool;
+
+    /// Forwards to [`CentralRouter::set_encryption`].
+    fn set_encryption(&mut self, mode: Option<Mode>);
+
     /// Forwards to [`CentralRouter::accepts_plain`].
     fn accepts_plain(&self, src: Mac) -> bool;
 
@@ -742,6 +751,18 @@ impl<
 
     fn encryption(&self) -> Option<Mode> {
         Self::encryption(self)
+    }
+
+    fn seed_encryption(&mut self, seed: [u8; 32]) {
+        Self::seed_encryption(self, seed)
+    }
+
+    fn can_encrypt(&self) -> bool {
+        Self::can_encrypt(self)
+    }
+
+    fn set_encryption(&mut self, mode: Option<Mode>) {
+        Self::set_encryption(self, mode)
     }
 
     fn accepts_plain(&self, src: Mac) -> bool {
