@@ -17,10 +17,18 @@ Everything derives from one 32-byte seed (`key.rs`):
 
 ```
 seed ──> Ed25519 keypair  ──> signs OGMs, signs certs
-     └─> X25519 secret    ──> pairwise_key(neighbor) for data-plane tags
-             │
-             └─> pubkey ──(Blake2s256 + domain label)──> Mac   (mac.rs)
+     ├─> X25519 secret    ──> pairwise_key(neighbor) for data-plane tags
+     │       │
+     │       └─> pubkey ──(Blake2s256 + domain label)──> Mac   (mac.rs)
+     └─> WireGuard X25519 ──> signed by the Ed25519 key       (wg.rs)
 ```
+
+WireGuard's key is a third, independent derivation (design 70 §6), never the
+certificate's X25519 key. It is not in the certificate: a node signs it under
+`WG_KEY_SIG_DOMAIN`, and a receiver checks it with `SignedWgKey::verify` against
+the certificate it already verified for the sender. Every prefix the identity
+key signs under is listed in `wayfinder::auth`'s `sig_domains` test; a new
+signed message adds its constant there.
 
 A node's mesh `Mac` is *derived from its key*, not assigned by the OS
 (`derive_mac`). That is why a node's address survives restarts and TAP
