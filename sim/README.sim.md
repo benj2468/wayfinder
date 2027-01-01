@@ -1159,6 +1159,9 @@ run's headline depends on the OGM schedule it draws. They take `--seeds` and
   networks deliver 95%, is 14 on each of three sets of 15 networks (seeds 0-14,
   15-29 and 30-44). 10, 11 and 9 of the 15 deliver there. The count for three
   networks in four read 8, 2 and 6, so the page does not quote it.
+- `jammer_map.py` (5 seeds): the strong jammer halves traffic from 47 to 49 of
+  154 positions over seeds 0-9 and 46 to 48 over 10-15. The weak jammer's one
+  position and the strong one's 875 m reach are the same on all sixteen.
 
 `mountain_relay.py` and `satellite_relay.py` take `--export DIR` too, for the
 page's range-and-terrain section; with it they write the JSON and skip their

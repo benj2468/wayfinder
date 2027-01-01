@@ -21,12 +21,18 @@ Two jammer powers are mapped: a few-milliwatt hobby jammer, and a hundred-
 milliwatt unit. The difference is the radius of denial — the distance inside
 which a receiver can no longer hear its 450 m neighbour.
 
-Run: `uv run --group sim python sim/scenarios/jammer_map.py [--export DIR]`
+Both maps are run on `--seeds` seeds, each its own OGM schedule. The page draws
+the seed with the median count of positions where the strong jammer halves
+traffic, and quotes the range over every seed. Over seeds 0-9 that count was
+47 to 49 of 154 and 46 to 48 over seeds 10-15. The weak jammer's one damaging
+position and the strong one's 875 m reach did not move on any of them.
+
+Run: `uv run --group sim python sim/scenarios/jammer_map.py [--seeds N] [--export DIR]`
 """
 
 from __future__ import annotations
 
-import argparse
+import functools
 import statistics
 import sys
 from collections.abc import Sequence
@@ -42,8 +48,10 @@ from wayfinder_sim.showcase import (
     Heatmap,
     Series,
     Showcase,
+    spread,
     write_showcase,
 )
+from wayfinder_sim.sweep import arguments, median_by, run_over
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import failover as field
@@ -55,6 +63,7 @@ POWERS_DBM = (5.0, 20.0)
 STEP_M = 150.0
 MARGIN_M = 300.0
 SEED = 0
+SEEDS = 5
 
 
 def grid_axes(step_m: float = STEP_M) -> tuple[list[float], list[float]]:
@@ -137,9 +146,36 @@ def run_position(
     )
 
 
-def run_map(power_dbm: float, step_m: float = STEP_M) -> list[JamRun]:
+def run_map(
+    power_dbm: float, step_m: float = STEP_M, *, seed: int = SEED
+) -> list[JamRun]:
     xs, ys = grid_axes(step_m)
-    return [run_position(x, y, power_dbm) for y in ys for x in xs]
+    return [run_position(x, y, power_dbm, seed=seed) for y in ys for x in xs]
+
+
+@dataclass(frozen=True)
+class SeedMaps:
+    """Every map of one seed, and its no-jammer baseline."""
+
+    seed: int
+    baseline: JamRun
+    maps: dict[float, list[JamRun]]
+
+
+def run_seed(seed: int, step_m: float = STEP_M) -> list[SeedMaps]:
+    """One seed's baseline and a map per power, as `run_over` collects them."""
+    return [
+        SeedMaps(
+            seed=seed,
+            baseline=run_position(None, None, 0.0, seed=seed),
+            maps={p: run_map(p, step_m, seed=seed) for p in POWERS_DBM},
+        )
+    ]
+
+
+def halved(runs: Sequence[JamRun]) -> int:
+    """Positions where delivery fell below half."""
+    return sum(r.delivered < 0.5 for r in runs)
 
 
 def heatmap_for(runs: Sequence[JamRun], step_m: float = STEP_M) -> Heatmap:
@@ -173,25 +209,38 @@ def where_damaging(reach_m: float, step_m: float = STEP_M) -> str:
     return "on top of HQ" if reach_m < step_m else f"within {reach_m:.0f} m of HQ"
 
 
-def print_summary(baseline: JamRun, maps: dict[float, list[JamRun]]) -> None:
+def print_summary(seeds: Sequence[SeedMaps]) -> None:
     print(
         f"Jammer map — {len(node_sites())} radios, every node streaming to HQ at {RATE_HZ:g}/s"
     )
-    print(f"  no jammer: {baseline.delivered:.1%} delivered")
-    for power, runs in maps.items():
-        worst = min(runs, key=lambda r: r.delivered)
-        print(
-            f"  {power:>4.0f} dBm: median {statistics.median(r.delivered for r in runs):.1%}, worst {worst.delivered:.1%} "
-            f"at ({worst.x:.0f}, {worst.y:.0f}); positions below 50%: {sum(r.delivered < 0.5 for r in runs)}/{len(runs)}; "
-            f"farthest damaging position from HQ ≈ {damage_reach_m(runs):.0f} m"
-        )
+    for s in seeds:
+        print(f"  seed {s.seed}: no jammer {s.baseline.delivered:.1%} delivered")
+        for power, runs in s.maps.items():
+            worst = min(runs, key=lambda r: r.delivered)
+            print(
+                f"    {power:>4.0f} dBm: median {statistics.median(r.delivered for r in runs):.1%}, worst {worst.delivered:.1%} "
+                f"at ({worst.x:.0f}, {worst.y:.0f}); positions below 50%: {halved(runs)}/{len(runs)}; "
+                f"farthest damaging position from HQ ≈ {damage_reach_m(runs):.0f} m"
+            )
 
 
-def showcase(
-    baseline: JamRun, maps: dict[float, list[JamRun]], step_m: float = STEP_M
-) -> Showcase:
+def showcase(seeds: Sequence[SeedMaps], step_m: float = STEP_M) -> Showcase:
+    """The page: the maps of the seed with the median strong-jammer count,
+    and each headline's range over every seed."""
     sites = node_sites()
-    weak, strong = min(maps), max(maps)
+    weak, strong = min(seeds[0].maps), max(seeds[0].maps)
+    drawn = median_by(seeds, lambda s: halved(s.maps[strong]))
+    baseline, maps = drawn.baseline, drawn.maps
+
+    def over(values: Sequence[float], unit: str = "") -> str:
+        low, high = min(values), max(values)
+        if f"{low:.0f}" == f"{high:.0f}":
+            return f"the same in all {len(values)} runs"
+        return f"{spread(values, '.0f')}{unit} over {len(values)} runs"
+
+    strong_counts = [halved(s.maps[strong]) for s in seeds]
+    strong_reaches = [damage_reach_m(s.maps[strong]) for s in seeds]
+    weak_counts = [halved(s.maps[weak]) for s in seeds]
     node_series = [
         Series(
             "radios",
@@ -212,8 +261,8 @@ def showcase(
         return keys, [statistics.median(buckets[k]) for k in keys]
 
     weak_runs, strong_runs = maps[weak], maps[strong]
-    weak_bad = sum(r.delivered < 0.5 for r in weak_runs)
-    strong_bad = sum(r.delivered < 0.5 for r in strong_runs)
+    weak_bad = halved(weak_runs)
+    strong_bad = halved(strong_runs)
     strong_median = statistics.median(r.delivered for r in strong_runs)
     return Showcase(
         slug="jammer-map",
@@ -225,19 +274,23 @@ def showcase(
             Headline(
                 f"{weak_bad} of {len(weak_runs)}",
                 f"positions where a {weak:.0f} dBm jammer halves traffic",
-                f"only {where_damaging(damage_reach_m(weak_runs), step_m)}; elsewhere the mesh routes around it",
+                f"only {where_damaging(damage_reach_m(weak_runs), step_m)}; elsewhere the mesh routes around it "
+                f"({over(weak_counts)})",
             ),
             Headline(
                 f"{strong_bad} of {len(strong_runs)}",
                 f"positions where a {strong:.0f} dBm jammer halves traffic",
-                f"median delivery across all positions {strong_median:.0%}",
+                f"{over(strong_counts)}; median delivery across all positions {strong_median:.0%}",
             ),
             Headline(
                 f"{damage_reach_m(strong_runs):.0f} m",
                 f"from HQ is the farthest a {strong:.0f} dBm jammer still halved traffic",
-                f"{damage_reach_m(weak_runs):.0f} m for a {weak:.0f} dBm one (its only damaging spot)"
-                if damage_reach_m(weak_runs) < step_m
-                else f"{damage_reach_m(weak_runs):.0f} m for a {weak:.0f} dBm one",
+                f"{over(strong_reaches, ' m')}; "
+                + (
+                    f"{damage_reach_m(weak_runs):.0f} m for a {weak:.0f} dBm one (its only damaging spot)"
+                    if damage_reach_m(weak_runs) < step_m
+                    else f"{damage_reach_m(weak_runs):.0f} m for a {weak:.0f} dBm one"
+                ),
             ),
         ],
         summary=(
@@ -256,7 +309,9 @@ def showcase(
             f"wideband noise source radiating {weak:.0f} or {strong:.0f} dBm with free-space loss, on "
             f"for {JAM_FOR_S:.0f} s. A reception survives only if its signal exceeds the jammer's "
             f"power at the receiver by a 6 dB capture margin. Each cell is a separate run, every "
-            f"{step_m:.0f} m."
+            f"{step_m:.0f} m. Every map is run on {len(seeds)} seeds, each with its own OGM "
+            f"schedule; the maps drawn are the seed with the median count of positions the "
+            f"{strong:.0f} dBm jammer halves, and the headlines give the range over all of them."
         ),
         charts=[
             Chart(
@@ -293,25 +348,27 @@ def showcase(
             "grid_step_m": step_m,
             "jam_seconds": JAM_FOR_S,
             "baseline_delivery": round(baseline.delivered, 4),
+            "seeds": len(seeds),
+            "drawn_seed": drawn.seed,
         },
     )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
-    parser.add_argument(
-        "--export", type=Path, help="write showcase JSON into this directory"
-    )
+    # No --mac-offset: `failover.build_simulation` draws the OGM schedule from
+    # the seed itself, so a new schedule is a new seed.
+    parser = arguments(__doc__, seeds=SEEDS, mac_offset=False)
     parser.add_argument("--quick", action="store_true", help="coarse 300 m grid")
     args = parser.parse_args(argv)
     wf.init_tracing()
 
     step = 300.0 if args.quick else STEP_M
-    baseline = run_position(None, None, 0.0)
-    maps = {p: run_map(p, step) for p in POWERS_DBM}
-    print_summary(baseline, maps)
+    seeds, _ = run_over(
+        functools.partial(run_seed, step_m=step), range(args.seeds), jobs=args.jobs
+    )
+    print_summary(seeds)
     if args.export:
-        print(f"wrote {write_showcase(showcase(baseline, maps, step), args.export)}")
+        print(f"wrote {write_showcase(showcase(seeds, step), args.export)}")
 
 
 if __name__ == "__main__":
