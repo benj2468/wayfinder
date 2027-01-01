@@ -22,3 +22,7 @@ updated_at: 2026-12-31T13:53:58Z
 To do, for each: measure the figure over several seeds, each with its own OGM schedule. If it moves, publish a median and a range (`sweep.median_by`, `showcase.spread`), within what `just sim-export` can afford, or word it as one run. Check any count or threshold on a second set of seeds before publishing it: in wf-1s7d a "three networks in four" figure read 8, 2 and 6 sensors on three sets of 15.
 
 `failover.py` picks its drawn run on purpose, to match the sandbox preset. Keep that run for the drawing and take the quoted numbers from the sweep.
+
+## Progress
+
+- captured_device.py: done on agent/ml/captured-device-seeds. The HQ-only sweep now carries the joiners, and the outsider-packet and new-member headlines and the summary come from it (0 of 84,000 outsider packets and a 0.40 s join, 0.30 to 0.50 s, over seeds 0-9 on four draws). failover.py, battery_life.py and jammer_map.py remain.
