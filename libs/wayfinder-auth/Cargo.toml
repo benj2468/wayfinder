@@ -19,6 +19,7 @@ getrandom = { version = "0.2", optional = true }
 # actually hashes with it, and cargo unifies the two to one copy.
 sha2 = { version = "0.10", default-features = false, optional = true }
 interfaces.workspace = true
+heapless.workspace = true
 # Design 27's link-layer AEAD (`aead` feature): RFC 8439 ChaCha20-Poly1305,
 # used through its detached in-place API. Default features off: they are
 # `alloc` and `getrandom`, and the module needs neither. See `src/aead.rs`.
