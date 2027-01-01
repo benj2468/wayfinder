@@ -67,7 +67,10 @@ impl<
     /// entry is evicted when the revocation arrives. End-to-end encryption
     /// (design 70) takes its members from here.
     pub fn advertised_members(&self) -> impl Iterator<Item = &VerifiedCert> + '_ {
-        core::iter::empty()
+        self.neighbors
+            .iter()
+            .filter(|n| n.last_ogm.is_some() && !self.wall.proves_past(n.cert.not_after))
+            .map(|n| &n.cert)
     }
 
     /// Occupancy of the verified-neighbor cert cache (`used`, `capacity`):

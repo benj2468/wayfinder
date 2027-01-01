@@ -253,6 +253,36 @@ impl<
         }
     }
 
+    /// Read whatever `f` needs out of the shared state, under one read lock.
+    ///
+    /// For a task of the node's own that follows the router, such as the one
+    /// keeping end-to-end encryption in step with the mesh's members. The loop
+    /// cannot forward frames while `f` runs, so copy out and return.
+    pub async fn inspect<T>(
+        &self,
+        f: impl FnOnce(
+            &SharedRouter<
+                CentralRouter<
+                    ORIGINATORS,
+                    INTERFACES,
+                    MCAST_MEMBERS,
+                    LOCAL_MCAST,
+                    IDENT_TABLE,
+                    IDENT_LIVE,
+                    LINK_QUALITY,
+                    NEIGHBOR_KEYS,
+                    REVOKED,
+                    IN_FLIGHT_CERT_REQUESTS,
+                    PENDING_REPLIES,
+                    TRACKED_DESTS,
+                    REPORTING_SOURCES,
+                >,
+            >,
+        ) -> T,
+    ) -> T {
+        f(&*self.inner.read().await)
+    }
+
     /// Report the enrollment policy from `rx` on `GetSecurityStatus`.
     ///
     /// Absent on a node that runs no certificate authority, which reports no

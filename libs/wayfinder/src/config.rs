@@ -600,9 +600,34 @@ pub struct AuthConfig {
     pub trust_anchor_path: Option<String>,
 }
 
+/// End-to-end encryption settings. `encryption: {}` is enough.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct EncryptionConfig {
+    /// What happens to user data that cannot be encrypted.
+    pub mode: EncryptionMode,
+}
+
+/// What happens to user data that cannot be encrypted (design 70 §7).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EncryptionMode {
+    /// It is neither sent nor accepted.
+    #[default]
+    Strict,
+    /// For upgrading a mesh: it goes plain to members that do not answer, and
+    /// is accepted plain. A member that has encrypted is never sent plain again.
+    Check,
+}
+
 /// Top-level configuration loaded from the YAML config file.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Config {
+    /// Encrypt unicast between this node and other members end to end, on the
+    /// interface it already has (design 70). Absent, the default, is off.
+    /// Needs a membership certificate and a TAP egress.
+    #[serde(default)]
+    pub encryption: Option<EncryptionConfig>,
     /// The local host-facing Distribution Mechanism.
     ///
     /// If not specified, the behavior is based on the implementation.
@@ -734,6 +759,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             local_egress: None,
+            encryption: None,
             mac_state_path: None,
             links: Vec::new(),
             server: None,

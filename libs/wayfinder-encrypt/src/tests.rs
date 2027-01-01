@@ -293,6 +293,7 @@ fn nothing_leaves_plain_in_strict() {
 
     // A member that never answers: the request is resent, then given up.
     let i = net.at(A);
+    let before = net.nodes[i].swap_frames_dropped();
     let out = net.nodes[i].from_host(secs(1), &eth(mac(B), mac(A), OTHER, SECRET));
     assert_eq!(out.mesh.len(), 1);
     for t in 2..20 {
@@ -300,7 +301,7 @@ fn nothing_leaves_plain_in_strict() {
             assert_eq!(f[14], 0x10, "only KeyReqs");
         }
     }
-    assert_eq!(net.nodes[i].swap_frames_dropped(), 1);
+    assert_eq!(net.nodes[i].swap_frames_dropped(), before + 1);
 }
 
 /// With no identity there is nothing to seal with, and nothing goes plain.

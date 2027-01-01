@@ -18,11 +18,13 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod boot_epoch;
+mod encrypt;
 mod shutdown;
 mod tap;
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::anyhow;
@@ -33,6 +35,8 @@ use tokio::task::JoinSet;
 use tun_rs::DeviceBuilder;
 use tun_rs::Layer;
 use wayfinder::config::Config;
+use wayfinder::config::EncryptionConfig;
+use wayfinder::config::EncryptionMode;
 use wayfinder::config::LinkFeatures;
 use wayfinder::config::LinkSpeed;
 use wayfinder::config::LinkTransport;
@@ -534,6 +538,25 @@ async fn main() -> anyhow::Result<()> {
     // before `local_egress` is moved out of the config below.
     let mac_state_path = config.resolved_mac_state_path();
 
+    let encryption = config.encryption;
+    if let Some(encryption) = encryption {
+        check_encryption(
+            encryption,
+            config.auth.is_some() || settings.identity.is_some(),
+            config.local_egress.as_ref(),
+        )?;
+    }
+    // A radio link pays for each key answer, so they come back more slowly.
+    let answer_refill = match config.links.iter().any(|l| {
+        matches!(
+            l.transport,
+            LinkTransport::Rylr998 { .. } | LinkTransport::Ble { .. }
+        )
+    }) {
+        true => Duration::from_secs(60),
+        false => Duration::from_secs(1),
+    };
+
     // A local egress is optional. A node with none bridges no host traffic at
     // all: the certificate-authority posture, where the node holds the mesh
     // root of trust and answers the management API but has no TAP to create
@@ -635,6 +658,7 @@ async fn main() -> anyhow::Result<()> {
         None => load_or_generate_mac(&mac_state_path)?,
     };
 
+    let mut sealing = None;
     let local: Box<dyn FrameIo> = match local_egress {
         None => {
             tracing::info!(
@@ -648,7 +672,10 @@ async fn main() -> anyhow::Result<()> {
             // link's carrier once wrapped in BATMAN + link + auth
             // encapsulation; without this, full-size frames would be silently
             // truncated on read or dropped on wrap.
-            let mtu = tap.mtu.unwrap_or(wayfinder::config::TapConfig::DEFAULT_MTU);
+            let mut mtu = tap.mtu.unwrap_or(wayfinder::config::TapConfig::DEFAULT_MTU);
+            if encryption.is_some() {
+                mtu = sealed_mtu(mtu)?;
+            }
             let mut builder = DeviceBuilder::new()
                 .layer(Layer::L2)
                 .name(&tap.device_name)
@@ -663,10 +690,36 @@ async fn main() -> anyhow::Result<()> {
                     .unwrap_or(wayfinder::config::TapConfig::DEFAULT_NETMASK);
                 builder = builder.ipv4(ip_address, netmask, None);
             }
+            // Design 70 §3.6: an address nobody else can take, and the only
+            // one to have that protection.
+            if let (Some(_), Some(seed)) = (encryption, node_identity_seed) {
+                let address =
+                    wayfinder_encrypt::computed_address(&Keypair::from_seed(&seed).ed_pubkey());
+                tracing::info!(%address, "end-to-end encryption on; this node's computed address");
+                builder = builder.ipv6(address, wayfinder_encrypt::PREFIX_LEN);
+            }
             let dev = builder
                 .build_async()
                 .context("failed to create TAP device")?;
-            Box::new(TapDevice(dev))
+            match encryption {
+                None => Box::new(TapDevice(dev)),
+                Some(encryption) => {
+                    let mode = match encryption.mode {
+                        EncryptionMode::Strict => wayfinder_encrypt::Mode::Strict,
+                        EncryptionMode::Check => wayfinder_encrypt::Mode::Check,
+                    };
+                    let shared = encrypt::Shared::new(wayfinder_encrypt::Encryptor::new(
+                        Mac(mac_addr),
+                        mode,
+                        answer_refill,
+                    ));
+                    sealing = Some(shared.clone());
+                    Box::new(encrypt::Encrypted {
+                        inner: TapDevice(dev),
+                        shared,
+                    })
+                }
+            }
         }
         Some(LocalDistributionMechanism::RawL2Egress(cfg)) => {
             Box::new(build_raw_l2_egress(&cfg.interface).context("failed to bind raw-L2 egress")?)
@@ -1390,6 +1443,39 @@ async fn main() -> anyhow::Result<()> {
         None => {}
     }
 
+    // Follows the router, so started once the driver can hand out a read
+    // handle to it. Until its first look, no unicast passes.
+    if let Some(shared) = sealing {
+        let router = driver.router_handle();
+        let own = Mac(mac_addr);
+        join_set.spawn(async move {
+            let read = move || {
+                let router = router.clone();
+                async move {
+                    let (seed, mesh, originators) = router
+                        .inspect(|s| {
+                            let mesh = s.router.auth().map(|a| {
+                                (
+                                    *a.anchor(),
+                                    a.own_cert().ed_pubkey,
+                                    a.advertised_members().copied().collect::<Vec<_>>(),
+                                )
+                            });
+                            let originators = s
+                                .router
+                                .originator_table()
+                                .map(|o| o.neighbor_ident)
+                                .collect();
+                            (s.identity_seed, mesh, originators)
+                        })
+                        .await;
+                    encrypt::view(own, seed, mesh, originators)
+                }
+            };
+            match encrypt::run(shared, read).await {}
+        });
+    }
+
     // Serve the management listener now that the driver exists to hand out a
     // read handle. Every router *read* is then answered on the connection's own
     // task under a shared borrow, instead of being forwarded to the loop that
@@ -1448,6 +1534,38 @@ async fn main() -> anyhow::Result<()> {
     outcome
 }
 
+/// Refuse to start with encryption where it could not be what was asked for.
+fn check_encryption(
+    encryption: EncryptionConfig,
+    has_certificate: bool,
+    egress: Option<&LocalDistributionMechanism>,
+) -> anyhow::Result<()> {
+    if !has_certificate {
+        bail!("encryption needs a membership certificate: configure `auth`, or enroll this node");
+    }
+    match egress {
+        Some(LocalDistributionMechanism::Tap(_)) => {}
+        Some(LocalDistributionMechanism::RawL2Egress(_)) => {
+            if encryption.mode == EncryptionMode::Strict {
+                bail!("a RawL2Egress node cannot encrypt end to end, so it cannot run `strict`");
+            }
+            tracing::warn!("encryption: a RawL2Egress node's traffic is not encrypted end to end");
+        }
+        None => tracing::warn!("encryption: this node has no local egress, so no traffic to seal"),
+    }
+    Ok(())
+}
+
+/// The TAP's MTU with room for sealing, or an error where too little is left
+/// for the computed IPv6 address.
+fn sealed_mtu(mtu: u16) -> anyhow::Result<u16> {
+    mtu.checked_sub(wayfinder_encrypt::OVERHEAD)
+        .filter(|m| *m >= 1280)
+        .with_context(|| {
+            format!("the TAP's mtu is {mtu}, and encryption needs at least 1314 (IPv6 needs 1280)")
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1456,6 +1574,27 @@ mod tests {
 
     /// The mesh this node's tests sign for.
     const MESH: u32 = 0x5741_594e;
+
+    /// Encryption refuses to start with no certificate, and `strict` where
+    /// nothing could be sealed end to end.
+    #[test]
+    fn encryption_refuses_what_it_cannot_protect() {
+        let raw: LocalDistributionMechanism =
+            serde_yaml::from_str("type: RawL2Egress\ninterface: eth0").unwrap();
+        let tap: LocalDistributionMechanism =
+            serde_yaml::from_str("type: Tap\ndevice_name: wayfinder0").unwrap();
+        let strict = EncryptionConfig::default();
+        let check = EncryptionConfig {
+            mode: EncryptionMode::Check,
+        };
+        assert!(check_encryption(strict, true, Some(&tap)).is_ok());
+        assert!(check_encryption(strict, false, Some(&tap)).is_err());
+        assert!(check_encryption(check, false, Some(&tap)).is_err());
+        assert!(check_encryption(strict, true, Some(&raw)).is_err());
+        assert!(check_encryption(check, true, Some(&raw)).is_ok());
+        assert_eq!(sealed_mtu(1400).unwrap(), 1366);
+        assert!(sealed_mtu(1300).is_err());
+    }
 
     /// A root seed, and the node identity seed beside it. Distinct constants
     /// because the whole point of the derivation is that the two are separate

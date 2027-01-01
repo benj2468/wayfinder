@@ -6168,6 +6168,7 @@ dependencies = [
  "wayfinder",
  "wayfinder-alarm",
  "wayfinder-driver",
+ "wayfinder-encrypt",
  "wayfinder-log",
  "wayfinder-server",
  "wayfinder-storage",
