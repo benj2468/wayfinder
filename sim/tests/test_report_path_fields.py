@@ -12,7 +12,7 @@ pytest.importorskip("simpy")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 
-from report_path_fields import CLASSES, classify, run_one, table
+from report_path_fields import CLASSES, classify, paired, run_one, split, table
 
 
 def test_a_flow_is_classed_by_where_the_captured_radios_sit_on_its_two_ways():
@@ -38,11 +38,28 @@ def test_each_flow_of_a_field_is_measured_once_and_the_arms_share_the_flows():
         assert 0.0 <= f.after <= 1.0
 
 
-def test_a_blamed_hop_is_the_first_hop_at_the_onset_and_honest_unless_the_data_crosses():
-    run = run_one(1, "drops reports", "tick", 0)
-    for f in run.flows:
-        if f.cls in ("reports only", "neither"):
-            assert f.first_hop not in run.captured
+def test_the_dropper_has_an_honest_first_hop_blamed_that_the_honest_arm_does_not():
+    # Seed 19, tick, one captured: two reports-only flows are blamed only
+    # with the dropper. If the alarm or its subject stopped matching,
+    # `blamed_after_s` would be `None` in both arms and this would fail.
+    runs = [run_one(1, arm, "tick", 19) for arm in ("honest", "drops reports")]
+    honest, dropper = runs
+    newly = [
+        (h, d)
+        for h, d in zip(honest.flows, dropper.flows, strict=True)
+        if d.cls == h.cls == "reports only"
+        and d.blamed_after_s is not None
+        and h.blamed_after_s is None
+    ]
+    assert len(newly) == 2
+    for _, d in newly:
+        assert d.first_hop not in dropper.captured
+        assert 0.0 <= d.held <= 1.0
+    assert paired(runs) == (
+        "tick, 1 captured: of 3 reports-only flows, "
+        "2 blamed only with the dropper, 0 only without"
+    )
+    assert "| tick | 1 | newly | 2 |" in split(runs)
 
 
 def test_the_table_has_a_row_per_cell_and_class():
