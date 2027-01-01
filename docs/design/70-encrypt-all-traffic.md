@@ -221,6 +221,11 @@ the trial a member that claimed the address first received and read the traffic.
    member's own computed address is accepted from it. A person's session has none, since its holder
    picks the key. Where two devices still compute one address, signed some other way than by the
    authority, the first seen keeps it, and neither does if both appear at once.
+   - **A revoked or lapsed certificate frees its address.** Another key can then be enrolled with it,
+     and the old holder is refused when it comes back, as any second claimant is.
+   - **The authority checks on every mesh**, whether or not its nodes set `encryption.ipv4_range`,
+     since it cannot know their setting. A mesh with IPv4 off still refuses about 1 enrolment in
+     4 million for each live member; such a node enrols with a new key.
 
 So **existing addresses are safe from relays that listen, and computed ones also from members that lie.**
 An operator who wants the second uses the computed address, as Tailscale's users use `100.x` ones.

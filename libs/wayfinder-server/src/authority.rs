@@ -3046,6 +3046,26 @@ mod tests {
     }
 
     #[test]
+    fn a_persons_session_holds_no_ipv4_bits() {
+        // Otherwise anyone who can sign in could pick a session key that
+        // blocks a device's enrolment at its computed address.
+        let (first, second) = colliding_keys();
+        let (mut ca, secret) = ca_with_user(UserRole::Admin, 600);
+        let code = live_code(&secret, ca.now_unix());
+        let outcome = ca
+            .authenticate_user(
+                "ops",
+                "hunter2",
+                &code,
+                &first.ed_pubkey(),
+                &first.x_pubkey(),
+            )
+            .unwrap();
+        assert!(matches!(outcome, UserAuthOutcome::Issued(_)));
+        assert!(matches!(enrol(&mut ca, second), CsrOutcome::Issued(_)));
+    }
+
+    #[test]
     fn approval_refuses_the_second_of_two_parked_requests_with_the_same_ipv4_bits() {
         let (first, second) = colliding_keys();
         let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, false);
