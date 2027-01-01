@@ -19,6 +19,10 @@
 # ones the hash covers, so it is the output a re-run would produce. A marker
 # with no saved copy (written before the step kept anything) is a miss, not a
 # skip, so the output is never silently absent.
+#
+# `CI_CACHED_ALWAYS=true` runs the command even over a marker, and still marks
+# a pass: `test-rust` on `main` makes its coverage report every run, and that
+# pass is what lets a PR with the same inputs skip.
 set -euo pipefail
 
 step="$1"
@@ -51,7 +55,7 @@ kept_all() {
   done
 }
 
-if [[ -e "$mark" ]] && kept_all; then
+if [[ "${CI_CACHED_ALWAYS:-}" != true && -e "$mark" ]] && kept_all; then
   for path in "${keep[@]}"; do
     mkdir -p "$(dirname "$path")"
     cp "$saved/$path" "$path"

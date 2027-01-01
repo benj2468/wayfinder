@@ -27,10 +27,12 @@ def hashed_paths(step):
     args = [arg for arg in args if arg != "--workspace"]
     options = list(zip(args[::2], args[1::2], strict=True))
     named = dict(options)
-    crates, _ = ci_input_hash.crate_closure(
-        ROOT / named.get("--manifest-path", "Cargo.toml"),
-        None if workspace else named["--package"],
-    )
+    crates = []
+    if workspace or "--package" in named:
+        crates, _ = ci_input_hash.crate_closure(
+            ROOT / named.get("--manifest-path", "Cargo.toml"),
+            None if workspace else named["--package"],
+        )
     for name, value in options:
         if name == "--also-package":
             crates += ci_input_hash.crate_closure(ROOT / "Cargo.toml", value)[0]
@@ -91,7 +93,7 @@ def test_the_static_step_hashes_every_root_nix_builds_crates_from():
     assert "libs" in roots, "moved: update this test"
     hashed = hashed_paths("static")
     for root in roots:
-        assert root in {"bins", "libs"} or root in hashed, root
+        assert root in hashed, root
 
 
 def test_test_rust_runs_on_main_whatever_its_marker_says():
@@ -99,6 +101,27 @@ def test_test_rust_runs_on_main_whatever_its_marker_says():
     body = WORKFLOW.split("\n  test-rust:\n", 1)[1].split("\n  test-alloc-gate:\n")[0]
     assert "CI_CACHED_ALWAYS: ${{ github.ref == 'refs/heads/main' }}" in body
     assert "ci-cached.sh rust " in body
+
+
+def pass_cache_prefixes():
+    """Each job's pass-marker `restore-keys`, with its `${{ github.job }}`
+    filled in."""
+    jobs = re.split(r"\n  ([\w-]+):\n", WORKFLOW.split("\njobs:\n", 1)[1])[1:]
+    return [
+        prefix.replace("${{ github.job }}", name)
+        for name, body in zip(jobs[::2], jobs[1::2], strict=True)
+        for prefix in re.findall(r"restore-keys: (ci-passed-.*)$", body, re.MULTILINE)
+    ]
+
+
+def test_no_job_restores_another_jobs_pass_markers():
+    """`restore-keys` is a prefix: `ci-passed-build-` would match
+    `build-embedded`'s cache too, and `build` would seldom get its own back."""
+    prefixes = pass_cache_prefixes()
+    assert "ci-passed-test-rust-" in prefixes, "the parser found the keys"
+    for prefix in prefixes:
+        for other in prefixes:
+            assert other == prefix or not other.startswith(prefix), (prefix, other)
 
 
 def test_the_python_step_builds_wayfinderctl_before_pytest():

@@ -155,6 +155,23 @@ def test_no_package_means_every_member_of_the_workspace(repo):
     assert hash_of(repo, package=None) != before
 
 
+def paths_hash(repo, extra):
+    return ci_input_hash.input_hash(
+        repo, repo / "Cargo.toml", None, extra, crates=False
+    )
+
+
+def test_no_crates_hashes_only_the_paths_named(repo):
+    """`build-static`'s runner has no `cargo`, so it names its inputs."""
+    before = paths_hash(repo, ["lib"])
+    write(repo, "app/src/lib.rs", "// app, edited\n")
+    commit(repo)
+    assert paths_hash(repo, ["lib"]) == before
+    write(repo, "lib/src/lib.rs", "// lib, edited\n")
+    commit(repo)
+    assert paths_hash(repo, ["lib"]) != before
+
+
 # `ci-cached.sh`: run one CI step unless its inputs already passed.
 
 CACHED = Path(__file__).resolve().parent.parent / "ci-cached.sh"
