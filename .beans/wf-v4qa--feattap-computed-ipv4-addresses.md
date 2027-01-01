@@ -1,7 +1,7 @@
 ---
 # wf-v4qa
 title: 'feat(tap): computed ipv4 addresses'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 tags:
@@ -26,5 +26,7 @@ Two nodes can get the same one (about 1 mesh in 8,500 at 32 nodes), so the autho
 
 Limits:
 - "That node makes a new key" is the operator's step; the refusal says to. Nothing does it automatically.
-- `wayfinderctl cert issue` signs offline and checks nothing. Members that collide that way are logged at `warn`.
+- `wayfinderctl cert issue` signs offline and checks nothing. Of devices that collide that way, the first seen keeps the address (neither, if both appear at once), and the other is logged at `warn` and given none.
 - The NixOS test now pings the computed IPv4 address but has not been built or run.
+- A person's session certificate is given no computed IPv4 address, because its holder picks the key and could grind one that computes a device's.
+- `encryption.ipv4_range` must be unicast address space.
