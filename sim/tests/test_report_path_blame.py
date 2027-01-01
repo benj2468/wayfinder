@@ -35,3 +35,12 @@ def test_the_table_counts_only_runs_that_went_two_ways():
     text = table(runs)
     assert "| tick | 0% | honest | 1 of 1 | 0 of 1 |" in text
     assert "| tick | 0% | drops reports | 1 of 1 | 1 of 1 |" in text
+
+
+def test_on_a_lossy_link_the_false_alarm_can_move_the_data_onto_the_dropper():
+    """Seed 1 at 5% loss, one of the runs the docstring counts as moved."""
+    honest = run_one("honest", 0.05, "tick", 1)
+    dropped = run_one("drops reports", 0.05, "tick", 1)
+    assert honest.asymmetric and dropped.asymmetric
+    assert honest.path == ("field", "good", "hq")
+    assert dropped.path == ("field", "relay", "hq")
