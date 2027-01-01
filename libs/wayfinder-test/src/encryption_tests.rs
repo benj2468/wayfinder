@@ -174,6 +174,16 @@ fn check_mode_refuses_plain_from_a_node_that_has_sealed() {
     h.settle();
     assert_eq!(delivered(&h, "machine2", b"forged"), 0);
     assert!(h.get_machine("machine2").router().encryption_refused() > 0);
+    let router = h.get_machine("machine2").router();
+    let per_link: u32 = (0..router.num_interfaces())
+        .map(|i| router.encryption_link(i).frames_refused)
+        .sum();
+    assert_eq!(per_link, router.encryption_refused());
+    let held: u32 = (0..router.num_interfaces())
+        .map(|i| router.encryption_link(i).keys_held)
+        .sum();
+    assert!(held > 0);
+    assert_eq!(held as usize, router.encryption_keys_held());
     while comms.ingress.try_recv().is_ok() {}
 }
 
@@ -362,6 +372,13 @@ fn check_mode_sends_plain_to_a_neighbour_that_does_not_encrypt() {
         }
     }
     assert!(h.get_machine("machine1").router().encryption_sent_plain() > 0);
+    let router = h.get_machine("machine1").router();
+    assert_eq!(
+        router.encryption_link(0).plain_frames_sent,
+        router.encryption_sent_plain(),
+        "counted on the interface it left by"
+    );
+    assert_eq!(router.encryption_link(1).plain_frames_sent, 0);
 }
 
 #[test]

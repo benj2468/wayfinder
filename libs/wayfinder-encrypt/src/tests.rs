@@ -701,3 +701,42 @@ fn truncated_frames_are_harmless() {
         }
     }
 }
+
+/// Per member: nothing is encrypted before a handshake; after one, its time and
+/// the bytes of the frames sealed and opened.
+#[test]
+fn each_members_status_says_whether_and_how_much_is_encrypted() {
+    let mut net = Net::new(Mode::Strict, &[A, B]);
+    let (a, b) = (net.at(A), net.at(B));
+    assert_eq!(
+        net.nodes[a].members(),
+        [MemberStatus {
+            mac: mac(B),
+            encrypted: false,
+            last_handshake: None,
+            tx_bytes: 0,
+            rx_bytes: 0,
+        }]
+    );
+
+    net.a_to_b(OTHER, &[7; 100]);
+
+    let len = 14 + 100;
+    let at_a = net.nodes[a].members()[0];
+    assert!(at_a.encrypted);
+    assert_eq!(at_a.last_handshake, Some(net.now));
+    assert_eq!((at_a.tx_bytes, at_a.rx_bytes), (len, 0));
+    let at_b = net.nodes[b].members()[0];
+    assert!(at_b.encrypted);
+    assert_eq!((at_b.tx_bytes, at_b.rx_bytes), (0, len));
+
+    // A session that has run out is no longer encrypted, but when it last was
+    // stays.
+    let handshake = net.now;
+    net.now += secs(200);
+    let out = net.nodes[a].tick(net.now);
+    net.take(a, out);
+    let at_a = net.nodes[a].members()[0];
+    assert!(!at_a.encrypted);
+    assert_eq!(at_a.last_handshake, Some(handshake));
+}

@@ -1,7 +1,7 @@
 ---
 # wf-g3sx
 title: 'feat(api): report what is encrypted, with a cli command'
-status: todo
+status: in-progress
 type: feature
 priority: normal
 tags:

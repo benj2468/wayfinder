@@ -4865,3 +4865,45 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod encryption_status_tests {
+    use core::time::Duration;
+
+    use wayfinder::linksec::Mode;
+    use wayfinder::wayfinder_auth::Mac;
+    use wayfinder_protos::wayfinder::v1alpha::EncryptionMember;
+    use wayfinder_protos::wayfinder::v1alpha::EncryptionMode;
+    use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
+
+    use super::*;
+
+    #[test]
+    fn a_node_that_encrypts_nothing_reports_nothing() {
+        let router: wayfinder::CentralRouter = wayfinder::CentralRouter::new(Mac([2; 6]));
+        let status = RouterView::new(&router, Duration::ZERO).encryption_status();
+        assert_eq!(status, EncryptionStatus::default());
+    }
+
+    #[test]
+    fn the_status_joins_the_routers_links_to_the_end_to_end_half() {
+        let mut router: wayfinder::CentralRouter = wayfinder::CentralRouter::new(Mac([2; 6]));
+        router.enable_encryption([7; 32], Mode::Check);
+        let end_to_end = EncryptionStatus {
+            members: alloc::vec![EncryptionMember {
+                mac: alloc::vec![3; 6],
+                encrypted: true,
+                last_handshake_age_ms: Some(5),
+                tx_bytes: 1,
+                rx_bytes: 2,
+            }],
+            ..Default::default()
+        };
+        let status = RouterView::new(&router, Duration::ZERO)
+            .with_end_to_end(Some(end_to_end.clone()))
+            .encryption_status();
+        assert_eq!(status.mode, EncryptionMode::Check as i32);
+        assert_eq!(status.members, end_to_end.members);
+        assert_eq!(status.links.len(), router.num_interfaces());
+    }
+}

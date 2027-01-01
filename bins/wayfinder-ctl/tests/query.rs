@@ -42,6 +42,11 @@ use wayfinder_protos::service::RuntimeConfigData;
 use wayfinder_protos::service::SecurityStatusData;
 use wayfinder_protos::service::TableOccupancyData;
 use wayfinder_protos::service::WayfinderService;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionLink;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMember;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionMode;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
+use wayfinder_protos::wayfinder::v1alpha::EndToEndCounters;
 use wayfinder_protos::wayfinder::v1alpha::WayfinderRequest;
 use wayfinder_protos::wayfinder::v1alpha::WayfinderResponse;
 use wayfinder_server::AuthSnapshot;
@@ -131,6 +136,29 @@ impl RouterReads for Mock {
             interval_estimate_ms: 1000,
             missed: true,
         }]
+    }
+
+    fn encryption_status(&self) -> EncryptionStatus {
+        EncryptionStatus {
+            mode: EncryptionMode::Check as i32,
+            members: vec![EncryptionMember {
+                mac: vec![0, 0, 0, 0, 0, 3],
+                encrypted: true,
+                last_handshake_age_ms: Some(12_000),
+                tx_bytes: 1_234,
+                rx_bytes: 567,
+            }],
+            links: vec![EncryptionLink {
+                iface_idx: 1,
+                keys_held: 2,
+                frames_refused: 3,
+                plain_frames_sent: 4,
+            }],
+            end_to_end: Some(EndToEndCounters {
+                plain_out: 8,
+                ..Default::default()
+            }),
+        }
     }
 
     fn ogm_schedule(&self) -> Vec<OgmScheduleEntryData> {
@@ -1022,4 +1050,33 @@ async fn a_silent_node_reads_as_down_within_the_scrape_timeout() {
         "took {elapsed:?}"
     );
     drop(silent);
+}
+
+#[tokio::test]
+async fn encryption_query_renders_json_from_server() {
+    let endpoint = spawn_server().await;
+    let out = run_query(Command::Encryption, &endpoint, OutputFormat::Json)
+        .await
+        .expect("query succeeds");
+    let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(parsed["members"][0]["encrypted"], true);
+    assert_eq!(parsed["members"][0]["tx_bytes"], 1_234);
+    assert_eq!(parsed["links"][0]["keys_held"], 2);
+    assert_eq!(parsed["end_to_end"]["plain_out"], 8);
+}
+
+#[tokio::test]
+async fn encryption_query_renders_human_from_server() {
+    let endpoint = spawn_server().await;
+    let out = run_query(Command::Encryption, &endpoint, OutputFormat::Human)
+        .await
+        .unwrap();
+    for wanted in [
+        "mode: check",
+        "00:00:00:00:00:03  encrypted  handshake 12s ago  tx 1234 B  rx 567 B",
+        "link 1: keys 2  refused 3  sent plain 4",
+        "sent plain 8",
+    ] {
+        assert!(out.contains(wanted), "no {wanted:?} in: {out}");
+    }
 }

@@ -5581,3 +5581,38 @@ mod tests {
         assert_eq!(fallback_message(None), "empty request");
     }
 }
+
+#[cfg(test)]
+mod encryption_schema_tests {
+    const PROTO: &str = include_str!("../protos/wayfinder/v1alpha/wayfinder.proto");
+
+    /// The status never carries a key: a member's MAC is the only field of it
+    /// that can hold arbitrary bytes.
+    #[test]
+    fn no_field_of_the_encryption_status_can_carry_a_key() {
+        for message in [
+            "EncryptionStatus",
+            "EncryptionMember",
+            "EncryptionLink",
+            "EndToEndCounters",
+        ] {
+            let (_, body) = PROTO
+                .split_once(&alloc::format!("\nmessage {message} {{\n"))
+                .unwrap_or_else(|| panic!("no message {message}"));
+            let (body, _) = body.split_once("\n}").expect("unterminated");
+            for line in body.lines().map(str::trim) {
+                let words: alloc::vec::Vec<&str> = line.split_whitespace().collect();
+                if line.starts_with("//") || words.is_empty() {
+                    continue;
+                }
+                assert!(
+                    !line.contains("string ") && !line.starts_with("map<"),
+                    "{message}: {line}"
+                );
+                if words.contains(&"bytes") {
+                    assert_eq!(words[..2], ["bytes", "mac"], "{message}: {line}");
+                }
+            }
+        }
+    }
+}
