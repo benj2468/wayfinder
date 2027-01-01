@@ -30,7 +30,13 @@ Frame and report replay is done too: `Simulation.replay` sends a recorded frame 
   seeds on two OGM-schedule draws under both timings. The dropper has the
   honest hop blamed in every asymmetric run at every loss, 6.5 to 7.2 s after
   it starts up to 10%; loss alone does it in 17 of 158 runs at 5-10%, later
-  (21 to 32 s), and in all at 20%. At 5-10% the false alarm moves the data onto
-  the dropper in 16 of 158 runs, never with it honest; proposed to the battery
-  as wf-s7uv. Still to do: a larger field, where the data's way and the way
-  back share hops and other flows cross the dropper.
+  (medians 21 to 24 s), and in all at 20%. The false alarm moves little data:
+  at 5-10% loss the dropper carries 2-7% of the flow after the onset, where
+  loss alone sends 1-2% through it, and the data keeps arriving. That is a
+  much weaker form of design 71 §5's chosen flow, which the battery already
+  has (`attack_insider_takes_a_chosen_flow`, wf-c8vn, where the relay sends a
+  large share of the flow), so no battery case is proposed for it. On perfect
+  wires the red-team case's data left `good` in 3 of 80 runs (arrival timing,
+  at most 3% of the time), which does not change its verdict. Still to do: a
+  larger field, where the data's way and the way back share hops and other
+  flows cross the dropper.

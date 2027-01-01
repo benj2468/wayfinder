@@ -761,8 +761,9 @@ would deliver. It also
 runs `ReportDropper`, an insider that drops the reports of flows it does not
 carry, so that honest next hops look bad and it looks good.
 `sim/scenarios/report_path_blame.py` puts one on the reports' way back and not
-on the data's, over lossy links: the honest hop is blamed in every run, and at
-5-10% loss the data sometimes moves onto the dropper.
+on the data's, over lossy links: the honest hop is blamed in every run, and at 5-10% loss
+the dropper draws 2-7% of the data through itself, against 1-2% that loss alone
+sends that way.
 
 `sim/scenarios/selective_forwarding.py` measures it on the field grid. Dropping
 only data leaves every advert-derived metric unchanged, so the mesh keeps

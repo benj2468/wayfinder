@@ -3,6 +3,7 @@ and not on the data's, drops the reports, over lossy links (design 46 §7.4)."""
 
 from __future__ import annotations
 
+import statistics
 import sys
 from pathlib import Path
 
@@ -47,3 +48,14 @@ def test_the_share_via_relay_is_a_fraction_of_the_samples_while_data_flows():
     run = run_one("drops reports", 0.05, "tick", 1)
     assert 0.0 <= run.via_relay <= 1.0
     assert run.samples == int((STREAM_END_S - ONSET_S) / ALARM_POLL_S)
+
+
+def test_at_10_percent_loss_the_dropper_draws_more_of_the_data_than_loss_alone():
+    """Seeds 0-9, tick: 0.020 honest against 0.071 with the dropper. The
+    difference holds in both OGM-schedule draws of the module's sweep, where a
+    single seed's share flips with which side of a flap it lands on."""
+    share = {
+        arm: statistics.fmean(run_one(arm, 0.1, "tick", s).via_relay for s in range(10))
+        for arm in ("honest", "drops reports")
+    }
+    assert share["drops reports"] > 2 * share["honest"]
