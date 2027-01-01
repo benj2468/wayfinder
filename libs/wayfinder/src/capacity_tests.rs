@@ -384,12 +384,14 @@ fn the_host_profile_is_no_smaller_than_default_in_any_table() {
 /// Plus 256 for the route status of each path and the one last sent for each
 /// originator (design 73 §7): a byte that alignment makes four, on each of four
 /// paths, 16 B per originator slot.
+/// Plus 640 for the hosts other nodes front (`hosts::HostTable`): 32 entries of
+/// 20 B, a fixed size on every profile (its `shortcut:` says when to change that).
 #[test]
 fn embedded_router_size_is_pinned() {
     let size = size_of::<TinyRouter>();
     assert!(
-        size <= 17_368,
-        "a board-sized router is {size} B, up from 17,368 B; if that growth is \
+        size <= 18_008,
+        "a board-sized router is {size} B, up from 18,008 B; if that growth is \
          intended, raise this bound and say why in the commit"
     );
 }

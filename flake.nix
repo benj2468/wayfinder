@@ -739,6 +739,9 @@
             # Two nodes on one machine, which routes IP between their meshes
             # (design 65).
             wayfinder-mesh-router = nixpkgsUnstamped.callPackage ./nix/tests/mesh-router.nix { };
+            # A machine with no wayfinder software, behind one node, reached
+            # from another: the router's learned host table (wf-x214).
+            wayfinder-bridged-host = nixpkgsUnstamped.callPackage ./nix/tests/bridged-host.nix { };
           }
           # Static musl binaries, Linux systems only: `pkgsStatic` targets the
           # system's own architecture, and there is no musl to target on darwin.

@@ -207,6 +207,7 @@ pub mod delivery;
 /// Per-link participation features ([`features::LinkFeatures`]), in the
 /// allocation-free core so the router can gate traffic on every deployment.
 pub mod features;
+pub mod hosts;
 pub mod link;
 pub mod load;
 
@@ -715,6 +716,9 @@ pub struct CentralRouter<
     staging_drops: u32,
     /// The share of recent passes in which that buffer refused a frame.
     staging_share: crate::load::LossShare,
+    /// Hosts other nodes front, learned from their broadcasts — see
+    /// [`hosts`].
+    hosts: hosts::HostTable,
     /// Number of interfaces actually in use — the count of distinct indices the
     /// router has seen configured or carrying traffic, capped at
     /// `INTERFACES`.  Bounds the slice [`interface_throughput`] reports so
@@ -924,6 +928,7 @@ impl<
             class_drops: [crate::load::ClassDrops::default(); INTERFACES],
             staging_drops: 0,
             staging_share: crate::load::LossShare::default(),
+            hosts: hosts::HostTable::default(),
             iface_count: 0,
             auth: None,
             swept_key_generation: 0,
@@ -2337,6 +2342,11 @@ impl<
             reply_protocol = %format_args!("0x{:04x}", reply.protocol),
             "post-action reply"
         );
+        if packet_type == Some(BatmanPacketType::Bcast)
+            && !matches!(action, RoutingAction::Consumed)
+        {
+            self.learn_host(now, &frame.payload);
+        }
         match action {
             RoutingAction::Consumed => {
                 self.finish_consumed(now, iface_idx, frame, packet_type, reply)
@@ -2797,6 +2807,30 @@ impl<
 
     /// A fresh broadcast: the inner frame goes to the host, and the re-flood
     /// the engine wrote into `reply` goes back out.
+    /// Learn the inner source of a fresh broadcast as a host fronted by the
+    /// broadcast's originator, unless that source is a node of its own.
+    fn learn_host(&mut self, now: Duration, payload: &[u8]) {
+        let Ok((bcast, inner)) = BatmanBroadcastPacket::read_from_prefix(payload) else {
+            return;
+        };
+        let Some(src) = inner.get(6..12) else {
+            return;
+        };
+        let mut host = Mac([0; 6]);
+        host.0.copy_from_slice(src);
+        if host == self.batman.self_ident || self.batman.originator_table.contains_key(&host) {
+            return;
+        }
+        self.hosts.learn(now, host, bcast.orig);
+    }
+
+    /// The node last heard fronting `host`, a MAC that is no node's own but
+    /// has broadcast through one (see [`hosts`]). Ageing is not applied here;
+    /// [`handle_local`](Self::handle_local) applies it when it sends.
+    pub fn host_behind(&self, host: Mac) -> Option<Mac> {
+        self.hosts.last_known(host)
+    }
+
     fn deliver_and_reflood<'rx, 'tx>(
         frame: &'rx LinkFrame,
         reply: LinkFrameDataMut<'tx>,
@@ -3864,6 +3898,22 @@ impl<
                 payload: &tx_buf[..total_size],
                 egress: None,
             });
+        }
+
+        // A MAC that is no originator and no neighbour heard on a link is a
+        // host some node fronts. Address the packet to that node, which hands
+        // the inner frame to its host side; flood it, as a switch floods an
+        // unknown unicast, if none is known.
+        if !dest.is_multicast()
+            && self.batman.next_hop(now, dest).is_none()
+            && !self.batman.originator_table.contains_key(&dest)
+            && self.interface_to_neighbor(now, dest).is_none()
+        {
+            let node = self
+                .hosts
+                .lookup(now, dest)
+                .filter(|node| self.batman.originator_table.contains_key(node));
+            return self.handle_local(now, node.unwrap_or(Mac::BROADCAST), payload, tx_buf);
         }
 
         // 1. Query BATMAN for the next-hop physical address
@@ -7573,21 +7623,21 @@ mod ogm_auth_integration {
         assert_eq!(err, LocalSendError::RouteUnproven);
     }
 
-    /// The legitimate half of the same fallback survives: a destination with
-    /// *no* route at all (a direct, non-mesh peer on the link, or simply
-    /// unknown) is still dispatched to directly — refusing every unrouted
-    /// destination would break reaching a plain device behind the TAP
-    /// bridge, which never runs BATMAN at all.
+    /// A destination with *no* route at all is still sent, not refused:
+    /// refusing every unrouted destination would break reaching a plain
+    /// device behind some node's bridge, which never runs BATMAN at all. With
+    /// no node known to front it, it is flooded, as a switch floods an unknown
+    /// unicast (see [`hosts`]).
     #[test]
-    fn handle_local_still_falls_back_to_an_unrouted_destination() {
+    fn handle_local_floods_an_unrouted_destination() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut router = router_with_auth(&authority, 1);
 
         let mut tx = [0u8; 256];
         let out = router
             .handle_local(Duration::ZERO, mac(42), b"hi", &mut tx)
-            .expect("no route known at all must still fall back to dest");
-        assert_eq!(out.dst, mac(42));
+            .expect("no route known at all must still be sent");
+        assert_eq!(out.dst, Mac::BROADCAST);
     }
 
     // ── `poll_challenge` must not starve on an uncredentialed candidate ────
