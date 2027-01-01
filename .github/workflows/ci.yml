@@ -824,8 +824,11 @@ jobs:
           key: ci-passed-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
+      # `-n auto`: one pytest worker per core. `--dist loadfile` keeps a module
+      # on one worker, so a module-scoped fixture is built once, as in a serial
+      # run. The longest module (test_reroute_sweep.py) sets the floor (wf-fbo2).
       - run: >-
-          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --also-package wayfinder-ctl --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock --extra .github --extra justfile --extra containers/Dockerfile -- sh -c 'cargo build -p wayfinder-ctl && uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
+          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --also-package wayfinder-ctl --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock --extra .github --extra justfile --extra containers/Dockerfile -- sh -c 'cargo build -p wayfinder-ctl && uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest -n auto --dist loadfile --junitxml=target/pytest/junit.xml'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
