@@ -37,6 +37,7 @@ mod pairwise;
 mod revocation_log;
 mod revoke;
 mod session;
+mod wg;
 
 #[cfg(feature = "std")]
 mod authority;
@@ -56,6 +57,7 @@ pub use clock::Clocked;
 pub use clock::MIN_PLAUSIBLE_UNIX;
 pub use clock::WallClock;
 pub use error::AuthError;
+pub use key::KEY_BINDING_LABEL;
 pub use key::Keypair;
 pub use key::validate_x25519_pubkey;
 pub use key::verify_key_binding;
@@ -76,6 +78,9 @@ pub use revoke::RevocationRecord;
 pub use revoke::revocation_set_hash;
 pub use session::SESSION_ENTROPY_LEN;
 pub use session::SessionEntropy;
+pub use wg::SignedWgKey;
+pub use wg::WG_KEY_SIG_DOMAIN;
+pub use wg::WgKeyMsg;
 
 #[cfg(feature = "std")]
 pub use authority::Authority;
