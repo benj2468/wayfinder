@@ -24,7 +24,8 @@ blocked_by:
 - `containers/node.yml` now sets `runtime_state_path`. Without it an enrollment was lost at the
   restart that turns encryption on.
 - `containers/check-encryption.sh`: two container nodes are enrolled over the management API,
-  restarted with encryption on, and ping each other's computed address. Passed on an aarch64 Linux
+  restarted with encryption on, and ping each other's computed address. It captures the
+  mesh frames: the ping's payload is readable before encryption is on, and not after. Passed on an aarch64 Linux
   host with images made from host debug builds. The `containers/Dockerfile` images were not built
   there (disk), and CI does not run the script.
 - Not for `node-vpn.yml`: its tunnel MTU leaves too little (filed as its own bean).
