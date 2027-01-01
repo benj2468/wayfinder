@@ -80,6 +80,9 @@ impl Membership for Members {
 
 pub type Sec = LinkSec<Rng, 9, 8>;
 
+/// What receiving a frame gave: the outcome, and the key messages to send.
+pub type Heard = (Result<Option<(u16, Vec<u8>)>, Refusal>, Vec<Frame>);
+
 pub struct Node {
     pub mac: Mac,
     pub members: Members,
@@ -150,12 +153,7 @@ impl Node {
     }
 
     /// Receive on `iface`: the outcome (plaintext copied out) and the replies.
-    pub fn hear_on(
-        &mut self,
-        iface: u8,
-        f: &Frame,
-        now: u64,
-    ) -> (Result<Option<(u16, Vec<u8>)>, Refusal>, Vec<Frame>) {
+    pub fn hear_on(&mut self, iface: u8, f: &Frame, now: u64) -> Heard {
         let mut scratch = [0u8; 512];
         let mut out = Vec::new();
         let me = self.mac;
@@ -181,11 +179,7 @@ impl Node {
         (got, out)
     }
 
-    pub fn hear(
-        &mut self,
-        f: &Frame,
-        now: u64,
-    ) -> (Result<Option<(u16, Vec<u8>)>, Refusal>, Vec<Frame>) {
+    pub fn hear(&mut self, f: &Frame, now: u64) -> Heard {
         self.hear_on(0, f, now)
     }
 }

@@ -168,7 +168,7 @@ fn need_cert_brings_the_certificate_on_the_retry() {
 }
 
 #[test]
-fn a_repeated_request_or_response_gets_no_second_wrap() {
+fn a_repeated_request_or_response_gets_no_second_wrap_only_cached_bytes() {
     let (mut a, mut b) = pair();
     let req = request(&mut a, &mut b, 0);
     let (_, resp) = a.hear(&req, 0);
@@ -177,9 +177,11 @@ fn a_repeated_request_or_response_gets_no_second_wrap() {
     assert!(out.is_empty());
     let (_, third) = b.hear(&resp[0], 0);
     assert_eq!(third.len(), 1);
-    let (got, out) = b.hear(&resp[0], 1);
-    assert_eq!(got, Err(Refusal::Unsolicited));
-    assert!(out.is_empty());
+    // The answer to `want` again, byte for byte, once the budget allows.
+    assert_eq!(b.hear(&resp[0], 1).0, Err(Refusal::RateLimited));
+    let (got, again) = b.hear(&resp[0], 300_000);
+    assert_eq!(got, Ok(None));
+    assert_eq!(again, third);
 }
 
 #[test]
@@ -315,4 +317,21 @@ fn a_full_key_table_refuses_and_evicts_nothing() {
         assert!(hub.hear(&p.broadcast(b"y"), 1).0.is_ok());
     }
     assert_eq!(hub.hear(&peers[8].broadcast(b"y"), 1).0, Err(Refusal::NoSa));
+}
+
+#[test]
+fn a_neighbor_with_no_key_goes_before_a_rekey() {
+    let (mut hub, mut b) = pair();
+    let mut c = node(4);
+    hub.learn(&c);
+    c.learn(&hub);
+    exchange(&mut b, &mut hub, 0);
+    // C's answer is lost, so the hub still holds no key for it.
+    let lost = request(&mut c, &mut hub, 1);
+    assert_eq!(lost.dst, c.mac);
+    b.sec.on_revocation([9; 8], 2);
+    assert!(hub.hear(&c.broadcast(b"x"), 200_000).1.is_empty());
+    // One request has refilled: it is C's, although B asks first.
+    assert!(hub.hear(&b.broadcast(b"x"), 300_001).1.is_empty());
+    assert_eq!(hub.hear(&c.broadcast(b"x"), 300_002).1.len(), 1);
 }
