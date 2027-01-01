@@ -298,8 +298,10 @@ why the statement needs no freshness.
   snapshot loads with `None` (`#[serde(default)]`) and the state version does
   not change. `approve_csr` runs `verify_key_binding` on the row, which also
   refuses a stored value that is not 64 bytes. The operator gets an error
-  that says to have the node submit again. Held rows expire at `pending_ttl`
-  in any case.
+  that says to have the node submit again: a re-poll with the row's own
+  `(ed, x)` and a valid binding stores that binding on the pending row, since
+  only the holder of `ed` can send it. A squatted row (a different X25519 key)
+  cannot be healed that way, and expires at `pending_ttl` like any held row.
 - **Issued rows** are not touched. They are already certificates.
 
 ## 7. Implementation

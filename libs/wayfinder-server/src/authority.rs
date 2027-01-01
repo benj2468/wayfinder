@@ -2505,6 +2505,22 @@ impl MeshAuthority for CertAuthority {
         if let Some(idx) = self.log.held().iter().position(|h| h.node_mac == mac.0) {
             // Same identity re-polling: report the request's current disposition.
             if self.log.held()[idx].ed_pubkey == ed && self.log.held()[idx].x_pubkey == x {
+                // A pending row parked before design 75 (or whose stored
+                // binding is corrupt) takes the one this request just proved:
+                // only the holder of `ed` reaches here with this `(ed, x)`, so
+                // the pair is now proven and `approve_csr` can sign it.
+                let row = &self.log.held()[idx];
+                if matches!(row.status, CsrStatus::Pending)
+                    && !row
+                        .key_binding_sig
+                        .as_deref()
+                        .is_some_and(|sig| key_binding_verifies(&ed, &x, sig))
+                {
+                    let (_, persisted) = self.log.mutate_held(|held| {
+                        held[idx].key_binding_sig = Some(key_binding_sig.to_vec());
+                    });
+                    persisted?;
+                }
                 return Ok(match &self.log.held()[idx].status {
                     CsrStatus::Pending => CsrOutcome::Pending,
                     CsrStatus::Approved(cert) => CsrOutcome::Issued(EnrollData {
@@ -2626,8 +2642,10 @@ impl MeshAuthority for CertAuthority {
         {
             return Err(alloc::format!(
                 "the pending CSR for {:02x?} is not signed by the key it names (it was \
-                 parked by an older build, or the stored row is corrupt); deny it and \
-                 have the node submit again",
+                 parked by an older build, or the stored row is corrupt); have the \
+                 node submit again, which records its signature if the row holds its \
+                 own keys. A row that stays refused names keys the node does not hold \
+                 and expires on its own after the pending TTL",
                 mac.0
             ));
         }
