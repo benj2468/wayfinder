@@ -796,6 +796,10 @@ jobs:
   # The one cargo build here left at release (maturin's default), besides the
   # stack-budget gate: the suite's simulations run inside the extension, so a
   # debug build made the job slower overall (3 minutes to 8+), not faster.
+  #
+  # `wayfinder-ctl` is built (debug, where `needs_ctl` in
+  # sim/tests/test_live.py looks for it) so the tests that manage a live
+  # simulated node through the real client run rather than skip (wf-ctl7).
   test-python:
     needs: image
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
@@ -821,7 +825,7 @@ jobs:
           restore-keys: ci-passed-${{ github.job }}-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
       - run: >-
-          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock --extra .github --extra justfile --extra containers/Dockerfile -- sh -c 'uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
+          scripts/ci-cached.sh python --package wayfinder-py --manifest-path libs/wayfinder-py/Cargo.toml --also-package wayfinder-ctl --extra '*.py' --extra sim --extra ml --extra scripts --extra libs/wayfinder-shark --extra www/sim --extra libs/wayfinder-sandbox/tests/parity --extra pyproject.toml --extra uv.lock --extra .github --extra justfile --extra containers/Dockerfile -- sh -c 'cargo build -p wayfinder-ctl && uv sync --locked && install -d -o ci target/pytest && runuser -u ci -- uv run pytest --junitxml=target/pytest/junit.xml'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

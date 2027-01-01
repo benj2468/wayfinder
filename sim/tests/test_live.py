@@ -340,7 +340,6 @@ def scrape(client_args: str) -> str:
         exporter.wait()
 
 
-# Skipped in CI, which does not build `wayfinderctl` for the Python job (wf-ctl7).
 @needs_ctl
 def test_a_nodes_alarms_are_its_own():
     sim = line(mesh=Mesh(root_seed=bytes(32)))

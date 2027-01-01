@@ -28,6 +28,9 @@ def hashed_paths(step):
     crates, _ = ci_input_hash.crate_closure(
         ROOT / named.get("--manifest-path", "Cargo.toml"), named["--package"]
     )
+    for name, value in options:
+        if name == "--also-package":
+            crates += ci_input_hash.crate_closure(ROOT / "Cargo.toml", value)[0]
     extra = [value for name, value in options if name == "--extra"]
     return extra + [str(crate.relative_to(ROOT)) for crate in crates]
 
@@ -46,6 +49,9 @@ def hashed_paths(step):
         ("python", ".github/actions/nix/action.yml"),
         ("python", "justfile"),
         ("python", "containers/Dockerfile"),
+        # `wayfinderctl`, which the `needs_ctl` tests in sim/tests/test_live.py run.
+        ("python", "bins/wayfinder-ctl/src/main.rs"),
+        ("python", "libs/wayfinder-client/src/lib.rs"),
         ("web", "assets/logo"),
     ],
 )
@@ -55,6 +61,13 @@ def test_a_skippable_step_hashes_what_its_tests_read(step, read):
         read == spec or read.startswith(f"{spec}/") or fnmatch.fnmatch(read, spec)
         for spec in hashed_paths(step)
     )
+
+
+def test_the_python_step_builds_wayfinderctl_before_pytest():
+    """Else `needs_ctl` in sim/tests/test_live.py skips its tests (wf-ctl7)."""
+    command = re.search(r"ci-cached\.sh python .*? -- (.*)", WORKFLOW)[1]
+    assert "cargo build -p wayfinder-ctl" in command
+    assert command.index("cargo build -p wayfinder-ctl") < command.index("pytest")
 
 
 def test_deploys_of_two_commits_do_not_share_a_concurrency_group():
