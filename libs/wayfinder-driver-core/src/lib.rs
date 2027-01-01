@@ -5089,6 +5089,58 @@ mod tests {
         assert!(sink.mesh.is_empty(), "and nothing relayed on its behalf");
     }
 
+    /// Design 73 §4's question and vouch reach the router only under a genuine
+    /// pairwise tag, once. This is what stands behind "she can neither vouch
+    /// nor replay a vouch": the router credits whatever vouch reaches it for a
+    /// question it sent (`wayfinder`'s `route_query_tests`), so an untagged,
+    /// forged or replayed one has to stop here.
+    #[test]
+    fn a_route_query_passes_only_under_a_fresh_genuine_tag() {
+        let authority = Authority::from_seed(&[1; 32], 0xABCD);
+        let (mut router, mut peer) = router_with_verified_peer(&authority);
+        let other_member = &mut member_auth(&authority, 9, mac(9));
+
+        for kind in [
+            BatmanPacketType::RouteQuestion,
+            BatmanPacketType::RouteVouch,
+        ] {
+            let packet = wayfinder::batman::wire::BatmanRouteQueryPacket {
+                packet_type: kind.as_u8(),
+                version: BATMAN_VERSION,
+                destination: mac(7),
+                seqno: 11u32.to_be(),
+            };
+            let inner = packet.as_bytes().to_vec();
+            let tagged = |auth: &mut OgmAuth| {
+                let mut body = inner.clone();
+                body.resize(inner.len() + DIRECTED_TRAILER_LEN, 0);
+                let (f, trailer) = body.split_at_mut(inner.len());
+                auth.tag_directed(mac(1), f, trailer);
+                body
+            };
+            let passes = |router: &mut CentralRouter, body: &[u8]| {
+                let link = frame_bytes(mac(1), mac(2), DEFAULT_BATMAN_ETHER_TYPE, body);
+                strip_directed(router, LinkFrame::ref_from_bytes(&link).unwrap())
+                    .map(|f| f.payload.to_vec())
+            };
+
+            assert_eq!(passes(&mut router, &inner), None, "{kind:?} untagged");
+            let mut corrupt = tagged(&mut peer);
+            *corrupt.last_mut().unwrap() ^= 1;
+            assert_eq!(passes(&mut router, &corrupt), None, "{kind:?} bad tag");
+            // A member that is not `mac(2)` cannot tag as it: it holds no
+            // pairwise key with the router, so writes nothing that verifies.
+            assert_eq!(
+                passes(&mut router, &tagged(other_member)),
+                None,
+                "{kind:?} tagged by another key"
+            );
+            let genuine = tagged(&mut peer);
+            assert_eq!(passes(&mut router, &genuine), Some(inner.clone()));
+            assert_eq!(passes(&mut router, &genuine), None, "{kind:?} replayed");
+        }
+    }
+
     /// The positive control for [`a_group_addressed_unicast_is_never_delivered_locally`]:
     /// a genuinely tagged unicast from a verified peer, aimed at this node, *is*
     /// delivered to the host device.

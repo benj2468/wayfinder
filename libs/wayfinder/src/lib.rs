@@ -216,6 +216,8 @@ mod link_quality;
 pub mod reflood;
 #[cfg(test)]
 mod reflood_tests;
+#[cfg(test)]
+mod route_query_tests;
 mod routing_table;
 mod tracked;
 
