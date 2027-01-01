@@ -1094,8 +1094,8 @@ impl<
 
     /// Queue a question to `neighbor` about the copy of `orig`'s number `seqno`
     /// it just brought, if design 73 §4 says to ask: the mesh is
-    /// authenticated, `neighbor` is proven and carries data, the next hop in
-    /// use is another neighbour and refused, and the copy says the route was
+    /// authenticated, `neighbor` is proven and carries data, another path to
+    /// `orig` is through a refused neighbour, and the copy says the route was
     /// given up, by a mark or by status 1 at TQ 0. A forger can write either,
     /// and without the question the refused hop keeps the route.
     fn ask_before_believing(
@@ -1115,10 +1115,14 @@ impl<
         let Some(record) = self.originator_table.get(&orig) else {
             return;
         };
-        let Some(hop) = record.best_next_hop else {
-            return;
-        };
-        if hop == neighbor || !self.refused(hop) {
+        // A refused neighbour to fall back on, in use or not: once a vouch has
+        // moved the route off it, the forger marks the next number from the
+        // hop now in use, and unasked that sends the route back every number.
+        if !record
+            .paths
+            .iter()
+            .any(|p| p.neighbor_ident != neighbor && self.refused(p.neighbor_ident))
+        {
             return;
         }
         let Some(path) = record.paths.iter().find(|p| p.neighbor_ident == neighbor) else {
