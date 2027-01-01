@@ -1,0 +1,31 @@
+[package]
+name = "wayfinder-encrypt-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.wayfinder-encrypt]
+path = ".."
+
+[dependencies.wayfinder-auth]
+path = "../../wayfinder-auth"
+
+[dependencies.interfaces]
+path = "../../interfaces"
+
+# Use independent workspace for fuzzers
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "sealed_frame"
+path = "fuzz_targets/sealed_frame.rs"
+test = false
+doc = false
+bench = false

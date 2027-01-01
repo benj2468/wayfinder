@@ -892,7 +892,7 @@ jobs:
           aws-access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - run: >-
-          nix build --print-build-logs --no-link .#wayfinder-simple.driver .#wayfinder-ethernet-egress.driver .#wayfinder-ca-provider.driver .#wayfinder-vpn-data-plane.driver .#wayfinder-mesh-router.driver
+          nix build --print-build-logs --no-link .#wayfinder-simple.driver .#wayfinder-ethernet-egress.driver .#wayfinder-ca-provider.driver .#wayfinder-vpn-data-plane.driver .#wayfinder-mesh-router.driver .#wayfinder-encryption.driver
       # Not `if: always()` as elsewhere: the tests only start once this job
       # passes, so its push is what they substitute from.
       - uses: ./.github/actions/nix-cache-push
