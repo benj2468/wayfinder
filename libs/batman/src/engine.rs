@@ -4211,6 +4211,73 @@ mod tests {
         assert!(engine.originator_table.contains_key(&mac(13)));
     }
 
+    /// **wf-l485.** When one member sends to every address, every row it uses
+    /// is as fresh as the one many neighbours use, and the tie went to age. A
+    /// member next to HQ sending to all of 40 radios took others' delivery to
+    /// HQ from 98.5% to 90.5% that way (design 63 §4). Among rows used as
+    /// recently, the one fewer neighbours send through goes first.
+    #[test]
+    fn a_full_table_keeps_the_route_more_neighbours_send_through() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        // 3 sends to everyone; 10, heard longest ago, is also used by 4 and 5.
+        for dest in [2, 10, 11, 12] {
+            relay_unicast(&mut engine, t + 1, 3, dest);
+        }
+        for via in [4, 5] {
+            relay_unicast(&mut engine, t + 1, via, 10);
+        }
+
+        rx_at(&mut engine, t + 10, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(
+            engine.originator_table.contains_key(&mac(10)),
+            "three neighbours send through us to 10"
+        );
+        assert!(
+            !engine.originator_table.contains_key(&mac(11)),
+            "11, the oldest of those only 3 uses, makes room"
+        );
+    }
+
+    /// Who sent through us fades with the destination's OGMs, as use does:
+    /// senders from two of its rounds back no longer hold the row.
+    #[test]
+    fn senders_from_two_rounds_ago_no_longer_hold_a_row() {
+        let mut engine = crate::two_way(BatmanEngine::<4>::new(mac(1)));
+        let t = full_table(&mut engine);
+        for via in [3, 4, 5] {
+            relay_unicast(&mut engine, t + 1, via, 10);
+        }
+        // Two rounds of 10, then one of everyone else, so 10 is still the one
+        // heard longest ago.
+        for (i, seqno) in (2u32..4).enumerate() {
+            rx_at(
+                &mut engine,
+                t + 10 * (i as u64 + 1),
+                &relayed_ogm_frame(10, 2, 1, seqno),
+            );
+        }
+        rx_at(&mut engine, t + 30, &ogm_frame(2, 1, 3));
+        for orig in [11, 12] {
+            rx_at(&mut engine, t + 30, &relayed_ogm_frame(orig, 2, 1, 2));
+        }
+        // Now 3 alone uses every row.
+        for dest in [2, 10, 11, 12] {
+            relay_unicast(&mut engine, t + 50, 3, dest);
+        }
+
+        rx_at(&mut engine, t + 100, &relayed_ogm_frame(13, 2, 1, 1));
+
+        assert!(
+            !engine.originator_table.contains_key(&mac(10)),
+            "4 and 5 last sent to 10 two of its rounds ago"
+        );
+        for kept in [2, 11, 12] {
+            assert!(engine.originator_table.contains_key(&mac(kept)));
+        }
+    }
+
     /// Traffic does not hold a slot for a destination that has gone quiet. It
     /// may be dead, and its route is on the way out (design 62), so it makes
     /// room before any live one, however idle.
