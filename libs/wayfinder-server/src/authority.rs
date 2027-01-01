@@ -3023,6 +3023,14 @@ mod tests {
     }
 
     #[test]
+    fn the_authoritys_own_node_holds_its_ipv4_bits() {
+        let (first, second) = colliding_keys();
+        let mut ca = open_ca();
+        ca.set_own_identity(first.ed_pubkey());
+        assert!(taken(&enrol(&mut ca, second)));
+    }
+
+    #[test]
     fn ipv4_bits_are_free_once_the_holder_has_lapsed_or_been_revoked() {
         let (first, second) = colliding_keys();
         let mut ca = open_ca();

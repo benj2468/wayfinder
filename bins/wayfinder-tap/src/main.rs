@@ -1628,6 +1628,13 @@ mod tests {
         };
         assert!(check_encryption(range("10.64.0.0"), true, Some(&tap)).is_ok());
         assert!(check_encryption(range("10.64.0.1"), true, Some(&tap)).is_err());
+        // Addresses the kernel treats specially, each the start of a /10.
+        for special in ["0.0.0.0", "127.0.0.0", "224.0.0.0", "240.0.0.0"] {
+            assert!(
+                check_encryption(range(special), true, Some(&tap)).is_err(),
+                "{special}"
+            );
+        }
         let inside: LocalDistributionMechanism =
             serde_yaml::from_str("type: Tap\ndevice_name: wayfinder0\nip_address: 10.65.0.1")
                 .unwrap();
