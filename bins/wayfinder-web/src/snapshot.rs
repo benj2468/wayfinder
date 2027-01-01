@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use wayfinder_protos::wayfinder::v1alpha::Alarms;
 use wayfinder_protos::wayfinder::v1alpha::DeliveryStatus;
+use wayfinder_protos::wayfinder::v1alpha::EncryptionStatus;
 use wayfinder_protos::wayfinder::v1alpha::GetSecurityStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::KeepAliveTable;
 use wayfinder_protos::wayfinder::v1alpha::LinkFeaturesTable;
@@ -59,6 +60,9 @@ pub struct NodeSnapshot {
     /// is also what a node too old to be asked reads as, is a node that tracks
     /// nothing.
     pub delivery: DeliveryStatus,
+    /// What the node encrypts. The default, which a node too old to be asked
+    /// reads as, is a node that encrypts nothing.
+    pub encryption: EncryptionStatus,
     /// Per-neighbor keep-alive liveness.
     pub keepalive: KeepAliveTable,
     /// Per-interface adaptive OGM emission schedule.
@@ -129,8 +133,9 @@ pub enum PollScope {
 /// stale response as the answer to the next request (see
 /// [`NodeConnection::run`]).
 ///
-/// `GetDeliveryStatus` is newer than some nodes, so a refusal of it reads as a
-/// node that tracks nothing ([`or_older_node`]).
+/// `GetDeliveryStatus` and `GetEncryptionStatus` are newer than some nodes, so a
+/// refusal of either reads as a node that tracks or encrypts nothing
+/// ([`or_older_node`]).
 ///
 /// The other deliberate exception is the enrollment RPC: a node that is not a
 /// certificate-authority provider answers it with a clean server-side error
@@ -167,6 +172,7 @@ pub async fn build_snapshot(
             link_quality: client.link_quality_table().await?,
             link_features: client.link_features_table().await?,
             delivery: or_older_node(client.delivery_status().await)?,
+            encryption: or_older_node(client.encryption_status().await)?,
             keepalive: client.keepalive_table().await?,
             ogm_schedule: client.ogm_schedule().await?,
             throughput: client.throughput().await?,
