@@ -1,7 +1,8 @@
 # 73: Say on the wire that a route was given up
 
 **Status:** Accepted (#660), with every recommendation in §9. Step 1 is built
-(`wf-rjwp`), with the two narrowings in §10.1. Step 2 is not (`wf-3vay`).
+(`wf-rjwp`), with the two narrowings in §10.1. Step 2 is built (`wf-3vay`),
+with the one widening in §10.2.
 
 **Scope:** the advert a relay passes on and next-hop selection
 (`libs/batman`: `wire.rs`, `engine.rs`), then, as a second step, one small
@@ -580,3 +581,36 @@ CASE=0,1,2,3,4,5,6,7 VARIANTS=0,5,21,53 SEEDS=100000 FROM=0 \
 Each line prints three counts: runs with a ring of one number, with any ring, and
 with one left at the end of a number. The variants are the first table's columns, in
 order. The seeds fix every draw, so the counts repeat exactly.
+
+### 10.2 Step 2 as built
+
+One rule of §4 is wider than written. **When** says to ask where "the next hop in
+use is refused". Built that way, the forger still keeps half the traffic: once
+`r3` is vouched for it is the next hop in use, so her copy of the next number,
+marked, comes from the hop in use and is not asked about, and `field` goes back
+into the tunnel until the number after. A node therefore asks wherever **another
+path to that destination is through a refused neighbour**, in use or not
+(`the_next_number_from_the_vouched_hop_is_asked_about_too`).
+
+The rest is as §4 says: `BatmanEngine::take_route_question`, `vouches` and
+`note_route_vouch` (`libs/batman/src/engine.rs`) decide; the frames are
+`libs/wayfinder/src/auth/route_vouch.rs`, fuzzed by `route_query`; the router
+answers or credits them in `CentralRouter::handle_route_query` and sends
+questions from `poll_route_question`, which `poll_due_challenges`
+(`wayfinder-driver-core`) calls for every shell.
+
+**What it does**, `sim/scenarios/red_team.py`, seeds 0 to 9, adverts at most 2 s
+apart as in §6:
+
+| case | question off | built |
+|---|---|---|
+| forged, with the mark (`attack_wormhole_forges_a_route_given_up`) | 40% to 45% delivered (seeds 0 to 2) | 94% to 96%, the tunnel holds the route 3% to 6% of the time |
+| forged, status 1 at TQ 0 (`attack_wormhole_forges_a_route_that_says_nothing`) | 40% to 45% (seeds 0 to 2) | 94% to 96%, the same |
+
+Both are `HELD`. The rest of the battery and the simulator's suite are unchanged.
+
+**What it costs.** On the WL55, measured locally against `main` at `336cbec9`:
+2,644 B of flash and 172 B of statics, of which 176 B is the four questions and
+four vouches in the engine. Its budget rises by that, rounded up. The drops log
+through `trace_drop`: eight callsites with fields cost 2.1 KB more.
+

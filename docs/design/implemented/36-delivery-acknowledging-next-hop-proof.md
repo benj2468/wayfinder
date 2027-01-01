@@ -876,6 +876,11 @@ are not signed is old (design 09), but this use of it is not.
 Telling a route given up from these needs a mark on the wire, and against
 the forger one she cannot write (wf-rjwp).
 
+*Since design 73 step 2 (wf-3vay):* `field` asks `r3`, under the pairwise tag,
+whether it gave the route up, and `r3` vouches that it did not. The case is
+`HELD`, 94-96% delivered, and so is the same forgery at status 1 (design 73
+§10.2).
+
 A slow flow is caught later: nothing is judged before 16 data frames are sent.
 At 1 frame/s instead of 10, delivery over 600 s is 86%.
 

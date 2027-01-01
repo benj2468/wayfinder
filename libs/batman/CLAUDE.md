@@ -65,8 +65,9 @@ Protocol constants: `ETH_P_BATMAN` (0x4305) and the `BatmanPacketType`
 `NextHopChallenge` (0x08), `NextHopResponse` (0x09), `EchoRequest` (0x0a),
 `EchoReply` (0x0b), `RenewReq` (0x0c), `RenewReply` (0x0d), `OgmEcho` (0x0e),
 `UnicastTracked` (0x0f), `DeliveryReport` (0x10), `UnicastTrackedOpen` (0x11),
-`DeliveryReportOpen` (0x12); the last four are design 46's, relayed like a
-unicast.
+`DeliveryReportOpen` (0x12), `RouteQuestion` (0x13), `RouteVouch` (0x14); 0x0f
+to 0x12 are design 46's, relayed like a unicast. The last two are design 73
+§4's, link-local and consumed like the next-hop proof.
 Modelled as an
 enum (not free consts) so the compiler guarantees the type bytes are unique;
 `as_u8()` is the wire byte, `from_u8()` decodes a received one (`None` = a type
@@ -168,6 +169,17 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    `docs/design/implemented/29-relay-advertises-its-own-path.md`). The router
    then holds the re-flood for a random time, and `refresh_reflood` rewrites
    those fields as it leaves (design 61).
+
+**Asking before believing a mark** (design 73 §4, §10.2). On an authenticated
+mesh, a copy from a proven neighbour that says the route was given up (a mark,
+or status 1 at TQ 0), where another path to that destination is through a
+refused neighbour, queues a `RouteQuestion` (at most four,
+`take_route_question`). Until the answer, the mark counts. A vouch
+(`note_route_vouch`) counts only for a question sent, while the path still holds
+that number; the path then reads in good order and further copies of the number
+from that neighbour cannot undo it. A node `vouches` only if the last advert it
+passed on was in good order or above TQ 0, and its next hop is fine, unmarked and
+not the asker. The router owns the frames and their tags.
 
 **Silence** (`path_late`, `path_stale`): a route sinks first and is dropped
 later. The drop waits for `MAX_MISSED_OGMS` learned intervals, or for as long as

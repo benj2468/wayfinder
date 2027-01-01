@@ -98,6 +98,8 @@ A tunnel that only repeats frames and carries no data **still wins in two cases*
 wf-rjwp has the fix for both, a mark on the wire. A tunnel that also forges adverts gets about half of the traffic the same
 way (`attack_wormhole_forges_a_route_given_up`, GAP).
 
+Update (wf-3vay, design 73 step 2): a tunnel that forges a route given up, by the mark or by status 1 at TQ 0, is now caught. Both red-team cases are HELD, 94-96% delivered. `attack_wormhole_joins_the_honest_way_twice` (GAP) and `attack_wormhole_beside_lossy_links` (GAP, wf-7acx) are what stays open here.
+
 Not a defect to fix here: a tunnel that carries 30% of the data keeps the route
 (`attack_wormhole_greyhole`), which is the stated limit of the design. All
 measurements are in design 36 §11.

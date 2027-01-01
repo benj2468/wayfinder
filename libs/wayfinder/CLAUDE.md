@@ -40,8 +40,10 @@ Central router orchestration. `no_std`; the `std` feature enables `DynLinkT`.
   TVLV envelope), `pairwise.rs` (neighbour key cache, directed tags, fan-out
   signatures, replay counters), `revocation.rs`, `proof.rs` (next-hop
   challenge/response), `delivery.rs` (how much of the data sent to each
-  neighbour arrived, which decides whether its proof is credited, design 36), `distribution.rs` (lazy cert fetch, design 01) and
-  `renewal.rs` (membership renewal over the mesh, design 24). `testutil.rs`
+  neighbour arrived, which decides whether its proof is credited, design 36), `distribution.rs` (lazy cert fetch, design 01),
+  `renewal.rs` (membership renewal over the mesh, design 24) and
+  `route_vouch.rs` (design 73 §4's question and vouch, frames only: the engine
+  decides whether to ask, answer or believe). `testutil.rs`
   holds the fixtures they share.
 
   **`OgmAuth` builds its own frames, headers included.** Each exchange's
@@ -232,6 +234,9 @@ mutations near a structurally valid cert/signature reach much deeper into
   for a small link, over raw bytes and over a patched genuine OGM. The result
   must fit, keep what was signed, and be untouched when it is refused. No seed
   corpus, as above.
+- `route_query` — fuzzes `route_vouch::parse`, the reader of design 73 §4's
+  question and vouch, and checks that whatever parses is exactly what `build`
+  writes for it. No seed corpus.
 - To add another target: `cargo fuzz add <name>` from `fuzz/`, then add a
   `seeds/<name>/` directory if a valid-structured seed would meaningfully
   help (it isn't required to get started).
