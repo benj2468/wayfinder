@@ -477,6 +477,9 @@ fn broadcast_passes_unchanged() {
 fn a_sealed_frame_delivered_to_another_member_does_not_open() {
     let mut net = Net::new(Mode::Strict, &[A, B, C]);
     net.a_to_b(OTHER, SECRET);
+    // C has a session with A too, so it is a session that refuses.
+    net.send(A, &eth(mac(C), mac(A), OTHER, SECRET));
+    assert_eq!(net.got(C).len(), 1);
     // Seal without delivering.
     let i = net.at(A);
     let sealed = net.nodes[i]
@@ -497,6 +500,33 @@ fn a_sealed_frame_delivered_to_another_member_does_not_open() {
 
     net.inject(B, &sealed);
     assert_eq!(net.got(B).len(), 1);
+}
+
+/// A session remembers indices its tunnel has freed, so two can list one:
+/// the message still opens, under whichever it belongs to.
+#[test]
+fn an_index_two_sessions_list_still_opens() {
+    // The peers are tried in a random order: repeat until both have led.
+    for _ in 0..32 {
+        let mut net = Net::new(Mode::Strict, &[A, B, C]);
+        net.a_to_b(OTHER, SECRET);
+        net.send(C, &eth(mac(B), mac(C), OTHER, SECRET));
+        net.got(B);
+        let (a, b) = (net.at(A), net.at(B));
+        let sealed = net.nodes[a]
+            .from_host(secs(1), &eth(mac(B), mac(A), OTHER, SECRET))
+            .mesh
+            .remove(0)
+            .bytes;
+        let index = receiver_index(&sealed[2..]).unwrap();
+        let peers = &mut net.nodes[b].joined.as_mut().unwrap().peers;
+        let other = peers.get_mut(&mac(C)).unwrap().session.as_mut().unwrap();
+        other.indices.push_back(index);
+
+        net.inject(B, &sealed);
+        assert_eq!(net.got(B).len(), 1);
+        assert_eq!(net.stats(B).unopened, 0);
+    }
 }
 
 /// A revoked member leaves the view, and its session goes with it.

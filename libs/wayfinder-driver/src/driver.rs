@@ -5119,6 +5119,95 @@ mod tests {
         assert!(mesh[0].payload.ends_with(&payload));
     }
 
+    /// Each frame a link was asked to send, with its destination.
+    type SentFrames = Arc<std::sync::Mutex<Vec<(Mac, Vec<u8>)>>>;
+
+    /// A mesh interface that hands over one frame, then keeps what it is asked
+    /// to send.
+    struct RecordingLink {
+        frame: Vec<u8>,
+        heard: bool,
+        sent: SentFrames,
+    }
+
+    impl LinkT for RecordingLink {
+        async fn send(
+            &mut self,
+            _origin: Mac,
+            data: &LinkFrameData<'_>,
+        ) -> Result<usize, interfaces::link::LinkError> {
+            let sent = (data.dst, data.payload.to_vec());
+            self.sent.lock().unwrap().push(sent);
+            Ok(data.payload.len())
+        }
+
+        async fn recv<'a>(
+            &'a mut self,
+        ) -> Result<wayfinder::link::Received<'a>, interfaces::link::LinkError> {
+            if std::mem::replace(&mut self.heard, true) {
+                std::future::pending::<()>().await;
+            }
+            #[expect(clippy::unwrap_used, reason = "test harness: a valid staged frame")]
+            let frame =
+                <wayfinder::interfaces::frame::LinkFrame as zerocopy::FromBytes>::ref_from_bytes(
+                    &self.frame,
+                )
+                .unwrap();
+            Ok(wayfinder::link::Received {
+                frame,
+                metrics: Default::default(),
+            })
+        }
+    }
+
+    /// Both places the driver reads its host device, the loop and the drain,
+    /// take the node an addressed payload names.
+    #[tokio::test]
+    async fn the_driver_sends_an_addressed_host_payload_to_its_node() {
+        let payload = vec![0x5a; 40];
+        // The sender of `broadcast_frame`: hearing it is what says which
+        // link it is on.
+        let to = mac(2);
+        for drain in [false, true] {
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (_query_tx, query_rx) = tokio::sync::mpsc::channel(4);
+            let link = RecordingLink {
+                frame: broadcast_frame(&[0u8; 60]),
+                heard: false,
+                sent: sent.clone(),
+            };
+            let mut driver: Driver<AddressedIo> = Driver::new(
+                mac(1),
+                AddressedIo(to, std::sync::Mutex::new(Some(payload.clone()))),
+                vec![DynLinkT::new_box(link)],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                query_rx,
+            );
+            let now = Duration::from_secs(1);
+            driver
+                .run_once(now, false, true, false, false)
+                .await
+                .unwrap();
+            sent.lock().unwrap().clear();
+            if drain {
+                driver.process_pending().await.unwrap();
+            } else {
+                driver
+                    .run_once(now, true, false, false, false)
+                    .await
+                    .unwrap();
+            }
+            let sent = sent.lock().unwrap();
+            assert!(
+                sent.iter()
+                    .any(|(dst, p)| *dst == to && p.ends_with(&payload)),
+                "drain: {drain}"
+            );
+        }
+    }
+
     #[async_trait::async_trait]
     impl FrameIo for OneFrameIo {
         async fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> {
