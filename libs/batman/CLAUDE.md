@@ -121,7 +121,7 @@ Quality, 0–255), and `paths` (up to 4 alternate paths via different neighbors)
    the guess stays (TQ 0 after too few hops to explain it). The status decides
    where a path to that destination is refused or marked. Elsewhere a short
    path at TQ 0 is read by the guess, except that one in good order keeps its
-   status unless a shorter path that says nothing brought an older number:
+   status unless a shorter path that says nothing holds an older number:
    that pair is design 66's grid loop (wf-tjx8, design 73 §10.1). A marked
    route given up by a node with lower bits ranks between good order and the
    refused neighbour; after a re-flood a node compares offers with the status

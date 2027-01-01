@@ -469,9 +469,10 @@ impl<
         //
         // Nor does the guess overrule a path in good order when only paths of
         // the same number or newer say nothing, or longer ones: an old relay may
-        // have removed a mark from those (wf-tjx8). Design 66's two nodes each
-        // taking the other's are a path in good order against a shorter one that
-        // says nothing because it brought an older number (rule 5).
+        // have removed a mark from those (wf-tjx8). Design 66's grid loop needs
+        // the pair where the shorter path that says nothing holds an older number
+        // than the path in good order; with the same number, design 47's bound
+        // already stops two nodes taking each other's offer after a re-flood.
         let given_up = if others
             .iter()
             .any(|p| self.refused(p.neighbor_ident) || route_marked(p.route_status))
@@ -480,7 +481,6 @@ impl<
         } else if path.route_status == ROUTE_IN_ORDER
             && !others.iter().any(|q| {
                 q.route_status == ROUTE_UNSAID
-                    && q.last_tq == 0
                     && q.last_ttl > path.last_ttl
                     && path.last_seqno.wrapping_sub(q.last_seqno) as i32 > 0
             })
