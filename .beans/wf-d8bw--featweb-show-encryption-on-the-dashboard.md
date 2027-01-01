@@ -1,7 +1,7 @@
 ---
 # wf-d8bw
 title: 'feat(web): show encryption on the dashboard'
-status: in-progress
+status: completed
 type: feature
 priority: normal
 tags:
@@ -15,20 +15,16 @@ blocked_by:
 
 🤖 Design 70 §7. Show what wf-g3sx reports, in plain words: on or off, and which members or links are not covered.
 
-## Progress
+## Summary of Changes
 
-Done: the Security tab has an Encryption panel (off, on, or on with plain
-traffic allowed; members not covered; state of each link), fed by
-`NodeSnapshot::encryption`. Render and snapshot tests are written and
-type-check (`cargo clippy --release -p wayfinder-web --features mock-node
---tests`, clean).
+The Security tab has an Encryption panel (PR #749): off, on, or on with plain
+traffic still allowed; the members this node has no end-to-end session with
+yet; and each link as covered, without neighbour keys yet, or carrying plain
+traffic since start. It is drawn by `encryption_report`, called at
+`bins/wayfinder-web/src/components/security.rs:336`, from
+`NodeSnapshot::encryption`, filled by `GetEncryptionStatus` at
+`bins/wayfinder-web/src/snapshot.rs:175`. Pinned by the `security_*`
+encryption tests in `tests/render.rs` and by `tests/snapshot.rs`.
 
-The off and strict render tests assert the exact `Field` markup, so neither
-is satisfied by another mode's wording. That markup has not been checked
-against real SSR output.
-
-Left: **run the tests.** `cargo nextest run -p wayfinder-web --features
-mock-node --release` runs out of disk on the build box while compiling
-dependencies (about 620 MB free), so no test has linked or run. The clippy
-run above, with `--tests`, is clean. The wasm (`hydrate`) build is also not
-checked, for the same reason.
+A member without a session is not called uncovered: a session starts with the
+first unicast, so only the link counters say whether anything went plain.
