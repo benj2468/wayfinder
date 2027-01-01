@@ -34,6 +34,14 @@ fn main() {
     // its key binding (design 75) pushed past the threshold by itself.
     config.boxed(".wayfinder.v1alpha.WayfinderRequest.request.submit_csr");
 
+    // A request file written before design 75 has no key binding. It parses
+    // as an empty one, so the CA's check is what refuses it, with a message
+    // that says why, rather than the CLI calling the file "not valid JSON".
+    config.field_attribute(
+        ".wayfinder.v1alpha.SubmitCsrRequest.key_binding_sig",
+        "#[cfg_attr(feature = \"serde\", serde(default))]",
+    );
+
     config
         .include_file("_includes.rs")
         .compile_protos(&["protos/wayfinder/v1alpha/wayfinder.proto"], &["protos/"])
