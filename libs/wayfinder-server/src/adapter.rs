@@ -990,7 +990,6 @@ impl<
         let identity = self.identity_seed.map(|seed| Keypair::from_seed(&seed));
         let posture = SecurityStatusData {
             require_auth: self.router.require_auth(),
-            lazy_cert_distribution: self.router.lazy_cert_distribution(),
             enrollment: self.enrollment.clone(),
             own_ed_pubkey: identity
                 .as_ref()
@@ -1843,20 +1842,15 @@ impl<
                 return Err("interface index out of range".to_string());
             }
         }
-        // The two posture flags are recorded as one write before either is
-        // applied, so a request naming both never lands half-durable.
-        if config.require_auth.is_some() || config.lazy_cert_distribution.is_some() {
+        // Recorded before it is applied (persist before applying).
+        if config.require_auth.is_some() {
             self.persist_settings(NodeSettings {
                 require_auth: config.require_auth,
-                lazy_cert_distribution: config.lazy_cert_distribution,
                 ..Default::default()
             })?;
         }
         if let Some(require_auth) = config.require_auth {
             self.router.apply_runtime_require_auth(require_auth);
-        }
-        if let Some(lazy) = config.lazy_cert_distribution {
-            self.router.apply_runtime_lazy_cert_distribution(lazy);
         }
         if config.enrollment.is_some() {
             // The authority's state, and the authority no longer shares this
@@ -2182,21 +2176,25 @@ mod tests {
         assert_eq!(entry.max_interval_ms, 4000);
     }
 
-    /// `set_config` with `lazy_cert_distribution` set flips the router's
-    /// runtime OGM-emission mode (full cert vs. fingerprint) and marks the
-    /// runtime config as active — the same `apply_*`-style contract as the
-    /// trickle path above, distinct from the startup-only
-    /// `CentralRouter::set_lazy_cert_distribution` wiring which does not
-    /// touch `runtime_config_active`.
+    /// **An older client's `SetConfig` asking for lazy certificates changes
+    /// nothing** (wf-xz06): lazy distribution is gone, so field 2 of
+    /// `RuntimeConfig` is an unknown field and the node keeps putting its full
+    /// certificate on every OGM. Built from raw wire bytes because no type in
+    /// this build can name the field any more.
     #[test]
-    fn set_config_installs_lazy_cert_distribution_and_marks_active() {
+    fn a_set_config_naming_lazy_certificates_leaves_every_ogm_carrying_the_certificate() {
         use crate::CertAuthority;
+        use prost::Message as _;
         use wayfinder::auth::OgmAuth;
         use wayfinder::batman::wire::TvlvType;
         use wayfinder::batman::wire::find_tvlv;
         use wayfinder::wayfinder_auth::Keypair;
         use wayfinder::wayfinder_auth::MembershipCert;
         use wayfinder::wayfinder_auth::TrustAnchor;
+        use wayfinder_protos::wayfinder::v1alpha::RuntimeConfig;
+        use wayfinder_protos::wayfinder::v1alpha::SetConfigRequest;
+        use wayfinder_protos::wayfinder::v1alpha::WayfinderRequest;
+        use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as RequestKind;
 
         let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, None, true);
         ca.set_now_unix(100);
@@ -2206,7 +2204,6 @@ mod tests {
         let cert =
             MembershipCert::from_bytes(&ca_issue(&mut ca, &me.0, &kp.ed_pubkey(), &kp.x_pubkey()))
                 .unwrap();
-
         let mut router = CentralRouter::new(me);
         router.set_auth(OgmAuth::new(kp, cert, anchor));
         router
@@ -2214,28 +2211,30 @@ mod tests {
             .unwrap()
             .set_time(core::time::Duration::from_secs(100), Clocked::At(100));
 
-        assert!(!RouterAdapter::new(&mut router, Duration::ZERO).runtime_config_active());
-
-        let result =
-            RouterAdapter::new(&mut router, Duration::ZERO).set_config(RuntimeConfigData {
-                lazy_cert_distribution: Some(true),
-                ..Default::default()
-            });
-        assert!(result.is_ok());
-        assert!(RouterAdapter::new(&mut router, Duration::ZERO).runtime_config_active());
-
-        // The policy is in force. What the OGMs then carry is
-        // `wayfinder`'s to pin (`lazy_cert_distribution_switchover`): the
-        // full certificate on the first three, as an announcement (design 39
-        // §4.2), and its fingerprint after.
-        assert!(router.lazy_cert_distribution());
-        let mut tx = [0u8; 1500];
-        let ogm = router.poll(Duration::ZERO, 0, &mut tx).unwrap().payload;
-        let hdr_len = core::mem::size_of::<BatmanOgmPacket>();
-        assert!(
-            find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_some(),
-            "the first lazy OGM announces the certificate in full"
+        // `RuntimeConfig { lazy_cert_distribution (field 2): true }`.
+        let config = RuntimeConfig::decode(&[0x10, 0x01][..]).unwrap();
+        let request = WayfinderRequest {
+            request: Some(RequestKind::SetConfig(SetConfigRequest {
+                config: Some(config),
+            })),
+        };
+        let _ = wayfinder_protos::service::handle_router_write(
+            &mut RouterAdapter::new(&mut router, Duration::ZERO),
+            request,
         );
+
+        let hdr_len = core::mem::size_of::<BatmanOgmPacket>();
+        // Past the three announcements a lazy node would have sent in full.
+        for round in 0..8u64 {
+            let mut tx = [0u8; 1500];
+            let now = Duration::from_secs(round * 100);
+            let ogm = router.poll(now, 0, &mut tx).unwrap().payload;
+            assert!(
+                find_tvlv(&ogm[hdr_len..], TvlvType::Cert).is_some(),
+                "OGM {round} carries the certificate"
+            );
+            assert!(find_tvlv(&ogm[hdr_len..], TvlvType::CertFp).is_none());
+        }
     }
 
     /// `set_config` with a `link_features` update merges the present flags onto
@@ -3365,27 +3364,6 @@ mod tests {
             Some(true),
             "and recorded for next boot"
         );
-    }
-
-    /// Both posture flags in one request are recorded as a single write, so a
-    /// crash between them cannot leave one durable and the other not.
-    #[test]
-    fn set_config_persists_both_posture_flags_in_one_write() {
-        let mut router = CentralRouter::new(mac(1));
-        let mut store = RecordingStore::default();
-
-        RouterAdapter::new(&mut router, Duration::ZERO)
-            .with_settings(&mut store)
-            .set_config(RuntimeConfigData {
-                require_auth: Some(true),
-                lazy_cert_distribution: Some(true),
-                ..Default::default()
-            })
-            .unwrap();
-
-        assert_eq!(store.writes.len(), 1, "one write, not two");
-        assert_eq!(store.writes[0].require_auth, Some(true));
-        assert_eq!(store.writes[0].lazy_cert_distribution, Some(true));
     }
 
     /// A change that cannot be recorded is refused outright and leaves the
@@ -4741,13 +4719,11 @@ mod tests {
     fn security_status_reports_posture_with_auth_disabled() {
         let mut router = CentralRouter::new(mac(1));
         router.set_require_auth(true);
-        router.set_lazy_cert_distribution(true);
 
         let status = RouterAdapter::new(&mut router, Duration::ZERO).security_status();
 
         assert!(!status.auth_enabled);
         assert!(status.require_auth);
-        assert!(status.lazy_cert_distribution);
     }
 
     /// A node that is not a provider reports no enrollment policy, and refuses
