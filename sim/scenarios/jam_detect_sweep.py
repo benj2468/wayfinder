@@ -46,40 +46,50 @@ alarm; a target that never alarms during the jamming counts as missed.
 
 **Results.** Seeds 0-39 of `RANGES` on each of four draws of the OGM schedule
 (`--mac-offset` 0, 1000, 5000, 9000), radios on Trickle's default 200/2000 ms
-schedule, a 5 dBm jammer; 156,190 clear, 2,880 partly jammed and 4,040 jammed
-radio-samples a draw. A range is over the four draws.
+schedule, a 5 dBm jammer, under design 50's arrival timing at the shared
+segment's 10 ms default delay (`build_simulation`); 156,190 clear, 2,880
+partly jammed and 4,040 jammed radio-samples a draw. A range is over the four
+draws.
 
 - *The jammed radio itself* (the target) raised the alarm on all 40 fields
-  at every setting, a window after the jammer started (median 5.0 s at a
-  5 s window with every neighbour silent), and kept it up for 80-91% of the
-  rest of the jamming (`target_hold`). The alarm drops when the router
-  purges a silent neighbour's record (`batman::MAX_MISSED_OGMS` of its
-  learned interval) and the radio is left holding fewer than two.
-- *False alarms* at that setting: 24 to 48 of 156,190 clear samples
-  (0.02-0.03%). 21 to 29 are the target at the one sample on the instant the
-  jammer switches off, when the label flips to clear before any frame could
-  have arrived: a labelling boundary, not a detector error. At most two are on
-  a quiet field.
+  at every setting, about a window after the jammer started (median 5.0 s at
+  a 5 s window with every neighbour silent; it can come up to one OGM
+  interval sooner, since the silence starts at the last OGM heard before the
+  jammer). It kept it up for 45-50% of the rest of the jamming
+  (`target_hold`). The alarm drops when the router purges a silent
+  neighbour's record (`batman::MAX_MISSED_OGMS` of its learned interval) and
+  the radio is left holding fewer than two: every unalarmed target sample
+  after its first alarm, on the first draw, held one record or none.
+- *False alarms* at that setting: 5 to 15 of 156,190 clear samples (under
+  0.01%). 2 to 4 are the target at the one sample on the instant the jammer
+  switches off, when the label flips to clear before any frame could have
+  arrived: a labelling boundary, not a detector error. At most four are on a
+  quiet field.
 - *How many neighbours a radio holds decides that.* With six neighbours,
   one powering off cannot silence them all, so the `fail` runs only test
   the discrimination on radios holding few records, and these fields are
-  dense: the targets held 3 to 22 records before the event (median 8 to 9),
-  and under 2% of clear samples are radios holding 2 or 3. In the
-  power-off runs alone (`power_off_false_alarms_by_records`), the headline
-  setting raised the alarm on 10 of 566 clear samples at 2 records, 5 of
-  3,340 at 3 (0.1%) and 6 of 207,134 at 4 or more, over the four draws. All
-  ten at 2 records are in one draw, so how often a radio with two neighbours
-  takes one powering off for a jammer is not resolved here: too few such
-  radios are drawn to size the problem on a sparse mesh.
+  dense: the targets held 3 to 11 records before the event (median 5), and
+  under 3% of clear samples are radios holding 2 or 3. In the power-off runs
+  alone (`power_off_false_alarms_by_records`), the headline setting raised
+  the alarm on 0 of 515 clear samples at 2 records, 8 of 5,180 at 3 (0.15%)
+  and 0 of 205,283 at 4 or more, over the four draws. Under tick timing on
+  the same build, 3 of 472 at 2 records, all in one draw. So how often a
+  radio with two neighbours takes one powering off for a jammer is still not
+  resolved here: too few such radios are drawn to size the problem on a
+  sparse mesh.
 - *Radios the jammer only partly drowns* are the hard case. Most jammed
   samples are the target's neighbours, which lose at least half their
   neighbours but still hear some. "Every neighbour silent" misses them:
-  32-36% of jammed samples past the first window are caught, all of them the
-  target's (none of the 1,830 late jammed samples on other radios). "Half
-  silent" catches 69-75% of them, at 1.5-1.7% false alarms, mostly fading
-  links; "three quarters" sits between (45-47%, 0.1-0.2%). Shorter windows
-  alarm sooner and false-alarm more: 3 s and half silent is 77-82% at
-  4.6-4.9%.
+  18-20% of jammed samples past the first window are caught. "Half silent"
+  catches 31-34% of them, at 0.6-0.8% false alarms, mostly fading links;
+  "three quarters" sits between (20-23%, under 0.1%). Shorter windows alarm
+  sooner and false-alarm more: 3 s and half silent is 38-42% at 2.0-2.2%.
+- *Timing and build.* Tick timing on the same build gives nearly the same
+  table (hold 50-54%, every-neighbour-silent 20-21%, half silent 32-35% at
+  0.7%). The figures this sweep first published (#299, 2026-12-11: hold
+  80-91%, targets holding a median 8-9 records, half silent catching 69-75%)
+  came from an older router, which kept silent neighbours' records longer
+  and held more of them. Which change did that is not traced here.
 
 So the router already holds what a jammed-receiver alarm needs, and a
 single rule gets the radio beside the jammer with almost no false alarms.
@@ -284,6 +294,13 @@ def _observe(sim: Simulation, draw: FieldDraw, kind: str, target: str) -> list[S
     return out
 
 
+def build_simulation(draw: FieldDraw, *, mac_seed: MacSeed = None) -> Simulation:
+    """A fresh run of `draw` on design 50's arrival timing, at the shared
+    segment's 10 ms default transmit delay. `mac_seed` draws its OGM
+    schedule (`FieldDraw.build_simulation`)."""
+    return draw.build_simulation(mac_seed=mac_seed, timing="arrival")
+
+
 def run_field(draw: FieldDraw, kind: str, *, mac_seed: MacSeed = None) -> list[Sample]:
     """Run `draw` once as `kind` (one of `KINDS`) and sample every radio
     that is up, every `SAMPLE_MS` from `WARMUP_S` to `END_S`. `mac_seed`
@@ -291,7 +308,7 @@ def run_field(draw: FieldDraw, kind: str, *, mac_seed: MacSeed = None) -> list[S
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}")
     target = target_of(draw)
-    sim = draw.build_simulation(mac_seed=mac_seed)
+    sim = build_simulation(draw, mac_seed=mac_seed)
     if kind == "fail":
         sim.fail_node(target, at_s=EVENT_S)
     elif kind == "jam":
@@ -328,8 +345,9 @@ class Score:
     """Jammed samples that raised the alarm."""
     early: int
     """Jammed samples less than `window_s` after the jammer switched on:
-    no neighbour can have been silent for a whole window yet, so the signal
-    cannot have caught them. Caught or not, they are left out of
+    the jamming alone cannot have silenced a neighbour for a whole window
+    yet, so an alarm then rests partly on silence from before it (at most
+    one OGM interval). Caught or not, they are left out of
     `late_detection_rate`."""
     early_caught: int
     too_few: int

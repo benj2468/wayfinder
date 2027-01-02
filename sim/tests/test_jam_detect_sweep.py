@@ -38,6 +38,7 @@ from jam_detect_sweep import (
     target_hold,
     target_of,
 )
+from wayfinder_sim.node import DEFAULT_TRICKLE
 from wayfinder_sim.randomise import draw_field
 from wayfinder_sim.scenario import FIXED_MACS
 from wayfinder_sim.showcase import showcase_dict
@@ -202,8 +203,10 @@ def test_the_jammed_radio_alarms_and_a_quiet_field_does_not(small_runs):
     _, runs = small_runs
     assert score(runs["quiet"], window_s=5.0, threshold=1.0).false_alarms == {}
     (delay,) = detection_delays(runs["jam"], window_s=5.0, threshold=1.0)
-    # The signal cannot fire before a window has passed with nothing heard.
-    assert delay is not None and 5.0 <= delay <= 8.0
+    # A window of silence can start at the last OGM heard before the jammer,
+    # up to one Trickle i_max (2 s) earlier, so the alarm can come that much
+    # before a window has passed (on arrival timing, 4.5 s on this field).
+    assert delay is not None and 5.0 - DEFAULT_TRICKLE[1] / 1000 <= delay <= 8.0
 
 
 def test_showcase_reports_every_window_and_threshold(small_runs):
