@@ -171,6 +171,13 @@ pub enum Due<F> {
         /// The `KeyReq`.
         request: Message,
     },
+    /// Send the `KeyAns` to `dst`: its request waited for the budget.
+    Answer {
+        /// The member.
+        dst: Mac,
+        /// The `KeyAns`.
+        answer: Message,
+    },
     /// The request to `dst` gave up.
     GaveUp {
         /// The member.
@@ -714,6 +721,38 @@ mod tests {
         assert_eq!(answers(&mut a, 61, 120), 0);
         assert_eq!(answers(&mut a, 120, 121), 1);
         assert!(a.stats().unanswered > 100);
+    }
+
+    /// wf-w7vc: an outsider replaying one member's recorded request every 10 s
+    /// cannot keep a rebooted member from being answered. The answer that
+    /// comes back next goes to whoever was answered longest ago.
+    #[test]
+    fn a_replayed_request_does_not_starve_a_rebooted_member() {
+        let mut a = node(2, Mode::Strict, &[3, 4]);
+        assert!(a.receive(secs(0), mac(3), &req(3)).answer.is_some());
+        assert!(a.receive(secs(0), mac(4), &req(4)).answer.is_some());
+        let mut answered = None;
+        for t in 1..900 {
+            // the replay goes first each second
+            if t % 10 == 0 {
+                a.receive(secs(t), mac(3), &req(3));
+            }
+            // 4 reboots at 600 s: asks, resends after 1, 2 and 4 s, then once a minute
+            let asks = [600, 601, 603, 607].contains(&t) || (t > 611 && (t - 611) % 60 == 0);
+            if asks && a.receive(secs(t), mac(4), &req(4)).answer.is_some() {
+                answered.get_or_insert(t);
+            }
+            while let Some(due) = a.poll(secs(t)) {
+                if let Due::Answer { dst, answer } = due {
+                    assert_eq!(answer, ans(2));
+                    if dst == mac(4) {
+                        answered.get_or_insert(t);
+                    }
+                }
+            }
+        }
+        let answered = answered.expect("the rebooted member was never answered");
+        assert!(answered <= 661, "answered at {answered} s");
     }
 
     /// Even with budget to spare, one member is answered once in 10 s.
