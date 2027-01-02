@@ -23,9 +23,11 @@ which a receiver can no longer hear its 450 m neighbour.
 
 Both maps are run on `--seeds` seeds, each its own OGM schedule. The page draws
 the seed with the median count of positions where the strong jammer halves
-traffic, and quotes the range over every seed. Over seeds 0-9 that count was
-47 to 49 of 154 and 46 to 48 over seeds 10-15. The weak jammer's one damaging
-position and the strong one's 875 m reach did not move on any of them.
+traffic, and quotes the range over every seed. The grid runs design 50's
+arrival timing, at failover's 10 ms transmit delay. Over seeds 0-4 that count
+is 46 to 48 of 154, where tick timing gave 47 to 49 on the same seeds (and 47
+to 49 over 0-9, 46 to 48 over 10-15). The weak jammer's one damaging position
+and the strong one's 875 m reach did not move on any seed under either timing.
 
 Run: `uv run --group sim python sim/scenarios/jammer_map.py [--seeds N] [--export DIR]`
 """
@@ -97,14 +99,18 @@ class JamRun:
     """The same share in the equal stretch before it switched on."""
 
 
+def build_simulation(seed: int = SEED):
+    """Failover's grid, on its arrival timing at the 10 ms default delay
+    (design 50 §3.2's "anything else" row)."""
+    return field.build_simulation(seed)
+
+
 def run_position(
     x: float | None, y: float | None, power_dbm: float, *, seed: int = SEED
 ) -> JamRun:
     """Converge, stream every node → HQ, switch on a jammer at `(x, y)` (or
     none when `x` is `None`), and measure delivery before and during."""
-    # Still on tick timing: its published numbers were measured that way, and
-    # it moves to arrival timing in its own change (design 50 §4).
-    sim = field.build_simulation(seed, timing="tick")
+    sim = build_simulation(seed)
     senders = [n for n in sim.node_names if n != field.HQ]
     flows = [
         sim.stream(
