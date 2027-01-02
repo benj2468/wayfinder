@@ -136,8 +136,10 @@ Five grant tiers:
   it) rather than cached at listener startup, so a seed a `SetAuth` rotates
   away from stops earning this grant on the very next connection.
 - `GrantedViewer` — a verified, non-revoked cert carrying `CERT_FLAG_VIEWER`.
-  Read-only: `permits` confines it to the queries and refuses every mutation,
-  plus the three reads whose *content* is an administrator's rather than the
+  Read-only: `permits` confines it to the queries and refuses every mutation
+  but one, `RenewSession` (audit class `Mutation`), which re-issues only the
+  caller's own session and never above the role it signed in as, so a viewer
+  can keep its session alive without an admin; it refuses too the three reads whose *content* is an administrator's rather than the
   network's — `RevealEnrollmentToken` (a read by shape, the mesh's admission
   credential by content), `GetLogs` (the ring carries whatever the process
   emitted, which on a provider names the accounts that administer the mesh),
@@ -270,7 +272,8 @@ Three rules follow, and all three are load-bearing:
 - **The authority's clock comes from the router loop**, published as
   `RouterFacts` through `AuthorityComms` and handed to the task by
   `Driver::attach_authority` as `AuthorityPorts::facts`. `now_unix == 0` is
-  fail-closed in `submit_csr`, `authenticate_user` and `revoke`, so an authority
+  fail-closed in `submit_csr`, `authenticate_user`, `renew_user_session` and
+  `revoke`, so an authority
   wired up without it refuses every *issuing* path — silently, with every
   router-side test still green. `attach_authority` mints every channel at once
   precisely so no caller can wire three of the four.
@@ -430,7 +433,9 @@ Five rules to keep when touching it:
   refuses an `AuthenticateUser` whose `ed_pubkey` is not the handshake's
   `peer_key`; the authority cannot check this itself. Without it any account
   could hold a session at a device's address, and ending that session would
-  revoke the device (wf-68te). A transport added later must check it too.
+  revoke the device (wf-68te). A `RenewSession` is held to the same rule at
+  the same line, since the key it names is the session it renews. A transport
+  added later must check both.
 - **A failed login is one answer.** Unknown account, wrong password, wrong
   code, locked and disabled are all `AuthOutcome::Rejected`, and
   `spend_absent_user_work` spends the same Argon2 work for an account that does

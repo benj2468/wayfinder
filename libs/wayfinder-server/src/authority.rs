@@ -2287,17 +2287,17 @@ impl MeshAuthority for CertAuthority {
         let session = self.log.issued().iter().find(|c| {
             c.node_mac == mac.0 && c.user && !c.revoked && now <= c.not_after && c.ed_pubkey == ed
         });
-        let Some((x, account_id)) = session.and_then(|c| {
+        let Some((x, account_id, signed_in_as_admin)) = session.and_then(|c| {
             let x: [u8; 32] = c.x_pubkey.as_slice().try_into().ok()?;
-            Some((x, c.account_id.clone()))
+            Some((x, c.account_id.clone(), c.admin))
         }) else {
             tracing::warn!(node_mac = ?mac, "drop: renewal for no live session");
             return Ok(UserAuthOutcome::Rejected);
         };
         // The account as it is now: gone or disabled ends renewal, and the
-        // role and lifetime are today's. A lockout does not refuse: anybody
-        // can cause one, and it must not end the sessions the account holds.
-        let Some((role, ttl_secs, account)) = self
+        // lifetime is today's. A lockout does not refuse: anybody can cause
+        // one, and it must not end the sessions the account holds.
+        let Some((account_role, ttl_secs, account)) = self
             .log
             .users()
             .iter()
@@ -2308,6 +2308,14 @@ impl MeshAuthority for CertAuthority {
             return Ok(UserAuthOutcome::Rejected);
         };
         check_session_ttl(ttl_secs, self.allow_unbounded_cert_ttl)?;
+        // The lesser of what this session signed in as and what the account
+        // holds now: a promotion reaches a person only through a sign-in, with
+        // the password and any second factor, never through a renewal.
+        let role = if signed_in_as_admin {
+            account_role
+        } else {
+            UserRole::Viewer
+        };
 
         let (cert, record) = self.sign_user_session(mac, ed, x, ttl_secs, role, account);
         let (_, persisted) = self.log.mutate_issued(|issued| {

@@ -452,7 +452,10 @@ this branch — this branch is built on top of it.
    signature over a new key is needed, and the issued record's `account_id`
    (design 14) is the MAC-to-account link. The provider re-issues a live,
    unrevoked session for a window starting now, with the account's current
-   role and lifetime, while the account is on file and enabled. A lockout does
+   lifetime, while the account is on file and enabled. The role is the lesser
+   of the session's and the account's: a viewer session stays a viewer after a
+   promotion, since admin is granted only by a sign-in (password and any
+   second factor), and a demotion already revokes the account's sessions. A lockout does
    not refuse it, since anybody can cause one. The clients that call it are
    still to come.
 
