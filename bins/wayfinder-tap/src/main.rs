@@ -657,7 +657,11 @@ async fn main() -> anyhow::Result<()> {
         None => load_or_generate_mac(&mac_state_path)?,
     };
 
-    let mut sealing = None;
+    // The encryption engine's state, shared between the TAP wrapper (which
+    // seals and opens frames as they pass) and the timer task spawned once the
+    // driver exists (which drives the engine's own clock). `None` with
+    // encryption off.
+    let mut encryption_state = None;
     let local: Box<dyn FrameIo> = match local_egress {
         None => {
             tracing::info!(
@@ -712,7 +716,7 @@ async fn main() -> anyhow::Result<()> {
                         mode,
                         answer_refill,
                     ));
-                    sealing = Some(shared.clone());
+                    encryption_state = Some(shared.clone());
                     Box::new(encrypt::Encrypted {
                         inner: TapDevice(dev),
                         shared,
@@ -1424,16 +1428,22 @@ async fn main() -> anyhow::Result<()> {
         None => {}
     }
 
-    // Follows the router, so started once the driver can hand out a read
-    // handle to it. Until its first look, no unicast passes.
-    if let Some(shared) = sealing {
-        let router = driver.router_handle();
+    // The encryption engine's timer task. The engine has timers the driver
+    // loop never drives, since that loop only calls the TAP wrapper when a
+    // frame moves: handshake retries, the 180 s session reset, and the
+    // once-a-second sync of members and revocations from the router (design 70
+    // §3.2). So it needs a task of its own. It reads the router through a
+    // `RouterHandle` (an `Arc` to the router's read lock, not a copy of the
+    // router), copying out what it needs each second. Until its first read, no
+    // unicast passes.
+    if let Some(shared) = encryption_state {
+        let handle = driver.router_handle();
         let own = Mac(mac_addr);
         join_set.spawn(async move {
             let read = move || {
-                let router = router.clone();
+                let handle = handle.clone();
                 async move {
-                    let i = router.encryption_inputs().await;
+                    let i = handle.encryption_inputs().await;
                     encrypt::view(
                         own,
                         i.identity_seed,

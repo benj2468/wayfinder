@@ -389,7 +389,9 @@ impl<
 }
 
 /// What [`RouterHandle::encryption_inputs`] copies out of the router.
-#[derive(Debug)]
+///
+/// No `Debug`, on purpose: it holds the identity seed, and one `?inputs` in a
+/// log line would put that seed in `GetLogs`.
 pub struct EncryptionInputs {
     /// This node's identity seed, or `None` on a node that has none.
     pub identity_seed: Option<[u8; 32]>,

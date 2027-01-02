@@ -1,5 +1,10 @@
 //! Which member each IP address belongs to (design 70 §3.6), and what a frame
 //! says about it. The first claim holds.
+//!
+//! WireGuard here carries whole Ethernet frames and needs no IP. This table
+//! exists because the host picks a frame's destination MAC from ARP or
+//! neighbour discovery, which nothing proves: without it a member could answer
+//! for another's address and have that traffic sealed for itself.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
