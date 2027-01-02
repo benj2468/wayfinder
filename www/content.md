@@ -74,6 +74,10 @@ Forged or replayed routes are dropped
 
 Evict compromised nodes
 
+# Security note
+
+text: Encryption is off until you turn it on. In strict mode, unicast between Linux nodes with a TAP interface is encrypted end to end, so relays cannot read it. Machines bridged behind a node, and nodes without a TAP interface, are not covered, and strict mode does not carry their unicast. Broadcast and multicast are encrypted hop by hop, so every node that relays them can read them. Routing messages are signed but not encrypted: anyone in range can see which nodes exist and how they connect.
+
 # Applications
 
 eyebrow: Applications
