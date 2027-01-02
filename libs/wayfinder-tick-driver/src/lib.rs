@@ -1276,4 +1276,178 @@ mod tests {
             );
         }
     }
+    /// A host frame: Ethernet carrying an IPv4 header whose DSCP is `dscp`.
+    fn ipv4_host_frame(dscp: u8) -> Vec<u8> {
+        let mut f = vec![2, 0, 0, 0, 0, 9, 2, 0, 0, 0, 0, 8, 0x08, 0x00];
+        let mut ip = [0u8; 20];
+        ip[0] = 0x45;
+        ip[1] = dscp << 2;
+        ip[9] = 17;
+        f.extend_from_slice(&ip);
+        f
+    }
+
+    /// The frame `driver` stages for `dscp`-marked data sent to `dest`.
+    fn sent_data(driver: &mut Driver, now: Duration, dest: Mac, dscp: u8) -> Vec<u8> {
+        while driver.poll_egress(0).is_some() {}
+        driver.queue_local_send(dest, &ipv4_host_frame(dscp));
+        driver.tick(now);
+        core::iter::from_fn(|| driver.poll_egress(0))
+            .find(|raw| LinkFrame::ref_from_bytes(raw).is_ok_and(|f| f.dst == dest))
+            .expect("data to a converged neighbour is staged")
+    }
+
+    /// Design 80 §3.1: the simulator reads a frame's class through the router,
+    /// by the same rule `plan_dispatch` uses.
+    #[test]
+    fn classify_reads_a_staged_frame_by_the_dispatch_rule() {
+        use wayfinder::class::TrafficClass;
+
+        let (mut a, _, now) = converged_pair();
+        let class = |d: &Driver, raw: &[u8]| d.classify(raw).expect("well formed").class;
+
+        for (dscp, want) in [
+            (46, TrafficClass::Urgent),
+            (8, TrafficClass::Bulk),
+            (0, TrafficClass::Normal),
+        ] {
+            let raw = sent_data(&mut a, now, mac(2), dscp);
+            assert_eq!(class(&a, &raw), want, "dscp {dscp}");
+        }
+
+        let ogm = frame_bytes(
+            Mac::BROADCAST,
+            mac(1),
+            DEFAULT_BATMAN_ETHER_TYPE,
+            &bare_ogm_bytes(mac(1), 9, 50),
+        );
+        assert_eq!(class(&a, &ogm), TrafficClass::Control);
+        // Not BATMAN, or a type nobody knows: never gated, so control, where
+        // the classifier alone would answer normal.
+        let arp = frame_bytes(mac(2), mac(1), 0x0806, &[0; 28]);
+        assert_eq!(class(&a, &arp), TrafficClass::Control);
+        let unknown = frame_bytes(mac(2), mac(1), DEFAULT_BATMAN_ETHER_TYPE, &[0x7e, 0, 0]);
+        assert_eq!(class(&a, &unknown), TrafficClass::Control);
+
+        assert_eq!(a.classify(&[0; 5]), Err(MalformedFrameError));
+    }
+
+    /// `converged_pair`, with both nodes members of one mesh, so directed data
+    /// carries a pairwise trailer and counts as sent toward its next hop. A
+    /// member's MAC is the one its key derives. Returns the first node, the
+    /// second's MAC, and the time.
+    fn signed_pair() -> (Box<Driver>, Mac, Duration) {
+        const EPOCH: u64 = 1_700_000_000;
+        let authority = wayfinder_auth::Authority::from_seed(&[1; 32], 0xABCD);
+        let member = |n: u8| {
+            let kp = wayfinder_auth::Keypair::from_seed(&[n; 32]);
+            let mac = kp.derived_mac();
+            let cert = authority.issue_cert(
+                mac,
+                kp.ed_pubkey(),
+                kp.x_pubkey(),
+                EPOCH - 3600,
+                EPOCH + 86_400,
+            );
+            let trickle = [TrickleConfig {
+                i_min_ms: 50,
+                i_max_ms: 500,
+            }];
+            let mut d = Box::new(Driver::new(mac, &trickle, &[], &[]));
+            d.set_epoch_unix(EPOCH);
+            d.router_mut().set_auth(wayfinder::auth::OgmAuth::new(
+                kp,
+                cert,
+                authority.trust_anchor(),
+            ));
+            d.router_mut()
+                .seed_session(wayfinder_auth::SessionEntropy::from_random_bytes([n; 32]));
+            d
+        };
+        let (mut a, mut b) = (member(2), member(3));
+        let mut now = Duration::ZERO;
+        for _ in 0..300 {
+            now += Duration::from_millis(10);
+            a.tick(now);
+            b.tick(now);
+            while let Some(frame) = a.poll_egress(0) {
+                let _ = b.push_rx(0, LinkMetrics::default(), &frame);
+            }
+            while let Some(frame) = b.poll_egress(0) {
+                let _ = a.push_rx(0, LinkMetrics::default(), &frame);
+            }
+        }
+        let b_mac = b.mac;
+        (a, b_mac, now)
+    }
+
+    /// A signed node's data ends in a pairwise trailer `plan_dispatch` never
+    /// classified. The classifier reads from the front, so the trailer changes
+    /// nothing (design 80 §4).
+    #[test]
+    fn classify_ignores_a_signed_frames_trailer() {
+        let (mut plain, _, now) = converged_pair();
+        let (mut signed, peer, signed_now) = signed_pair();
+        for dscp in [46, 8, 0] {
+            let raw = sent_data(&mut plain, now, mac(2), dscp);
+            let tagged = sent_data(&mut signed, signed_now, peer, dscp);
+            assert!(
+                tagged.len() > raw.len(),
+                "the signed frame carries a trailer"
+            );
+            assert_eq!(
+                signed.classify(&tagged).expect("well formed"),
+                plain.classify(&raw).expect("well formed"),
+                "dscp {dscp}"
+            );
+        }
+    }
+
+    /// Design 80 §3.1.1: a tracked frame the simulator will not send is taken
+    /// back whole, its tracked number as well as its sent count, as
+    /// `plan_dispatch` does for a frame it refuses.
+    #[test]
+    fn void_sent_takes_back_a_tracked_frames_number_at_its_source() {
+        let (mut a, mut b, now) = converged_pair();
+        a.router_mut().set_link_features(
+            0,
+            LinkFeatures {
+                track_data: true,
+                ..LinkFeatures::default()
+            },
+        );
+        a.router_mut().set_boot_epoch(1).expect("first epoch");
+        let raw = sent_data(&mut a, now, mac(2), 0);
+        assert_eq!(
+            raw[14],
+            BatmanPacketType::UnicastTrackedOpen.as_u8(),
+            "the pair tracks its data"
+        );
+
+        // At a node that did not make it, a tracked frame is not its own.
+        b.void_sent(&raw).expect("well formed");
+        assert_eq!(b.router().delivery_counters().data_unsent, 0);
+        assert_eq!(a.router().delivery_counters().data_unsent, 0);
+
+        a.void_sent(&raw).expect("well formed");
+        assert_eq!(a.router().delivery_counters().data_unsent, 1);
+        assert_eq!(a.void_sent(&[0; 5]), Err(MalformedFrameError));
+    }
+
+    /// With auth on, `void_sent` still takes back the design 36 sent count.
+    #[test]
+    fn void_sent_takes_back_a_signed_frames_sent_count() {
+        let (mut a, peer, now) = signed_pair();
+        let sent = |a: &Driver| {
+            a.router()
+                .auth()
+                .and_then(|auth| auth.delivery_counts(peer))
+                .map_or(0, |c| c.sent)
+        };
+        let raw = sent_data(&mut a, now, peer, 0);
+        let before = sent(&a);
+        assert!(before > 0, "the frame counted as sent toward its next hop");
+        a.void_sent(&raw).expect("well formed");
+        assert_eq!(sent(&a), before - 1);
+    }
 }
