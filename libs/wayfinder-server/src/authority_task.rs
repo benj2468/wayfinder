@@ -490,6 +490,10 @@ impl AuthorityDataProvider for AuthorityAdapter<'_> {
             .authenticate_user(username, password, totp_code, ed_pubkey, x_pubkey)
     }
 
+    fn renew_user_session(&mut self, ed_pubkey: &[u8]) -> Result<UserAuthOutcome, String> {
+        self.ca.renew_user_session(ed_pubkey)
+    }
+
     fn list_users(&self) -> Result<Vec<UserAccountData>, String> {
         // Through the trait: `CertAuthority` also has an inherent `list_users`
         // returning its own `UserSummary`, and the management API wants the
