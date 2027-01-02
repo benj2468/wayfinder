@@ -151,7 +151,10 @@ What changes from design 27:
   triggers no `KeyReq`" becomes that, and "a flood of them stays within the budget".
 - **The limit, for each interface on a node:** a budget of one request and one answer for each
   certified neighbour, so that a rebooted node gets everyone's key at once. It refills by one of each every 5
-  minutes. Neighbours whose key the node does not hold go first. On LoRa (SF7, 125 kHz) an
+  minutes. Neighbours whose key the node does not hold go first. *Amended by wf-qft1:* the budget holds
+  one spare request and one spare answer beyond that, refilled with the rest, so a lost key message is
+  asked for again after the 5 s retry rather than after 5 minutes. An outsider gains one exchange's airtime
+  per interface, once; the rate after that does not change. On LoRa (SF7, 125 kHz) an
   outsider can then cause at most 0.8 s of airtime for each neighbour a node has, once, and 0.3% per node after
   that, or 1.5% for six nodes (calculated from design 27's largest messages: a 194-byte request and a
   278-byte answer). On UDP and Ethernet it refills by one a second. While an attack lasts, a new neighbour may join late. These are starting

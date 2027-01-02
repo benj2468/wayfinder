@@ -248,8 +248,8 @@ fn a_flood_of_forged_frames_stays_within_the_budget() {
         forged.body[1..5].copy_from_slice(&i.to_be_bytes());
         sent += b.hear(&forged, u64::from(i) * 100).1.len();
     }
-    // One at once, then one every five minutes.
-    assert_eq!(sent, 2);
+    // One at once and the spare after `RETRY_MS`, then one every five minutes.
+    assert_eq!(sent, 3);
 }
 
 #[test]
@@ -266,7 +266,8 @@ fn a_flood_of_requests_is_answered_within_the_budget_and_keeps_no_state() {
         forged.src = Mac([2, 0, 0, 0, i as u8, 1]);
         assert!(a.hear(&forged, u64::from(i)).1.is_empty());
     }
-    assert_eq!(answers, 1);
+    // The neighbour's answer and the spare.
+    assert_eq!(answers, 2);
     assert_eq!(a.sec.keys_held(), 0);
 }
 
@@ -324,8 +325,11 @@ fn a_revocation_drops_that_certificates_keys_mints_new_ones_and_refuses_it() {
 fn a_new_revocation_refills_the_budget_and_a_forgotten_neighbor_costs_anew() {
     let (mut a, mut b) = pair();
     exchange(&mut a, &mut b, 0);
-    // The one request is spent; a new key of A's must wait five minutes.
+    // The spare goes on the first new key of A's; a second must wait five
+    // minutes.
     a.sec.on_revocation([9; 8], 1);
+    assert_eq!(b.hear(&a.broadcast(b"x"), 2).1.len(), 1);
+    a.sec.on_revocation([8; 8], 3);
     let f = a.broadcast(b"x");
     assert!(b.hear(&f, 10_000).1.is_empty());
     b.sec.on_revocation([9; 8], 10_000);
@@ -366,9 +370,11 @@ fn a_neighbor_with_no_key_goes_before_a_rekey() {
     hub.learn(&c);
     c.learn(&hub);
     exchange(&mut b, &mut hub, 0);
-    // C's answer is lost, so the hub still holds no key for it.
+    // C's answer is lost, and so is the spare's retry, so the hub still
+    // holds no key for it.
     let lost = request(&mut c, &mut hub, 1);
     assert_eq!(lost.dst, c.mac);
+    assert_eq!(request(&mut c, &mut hub, 5_001).dst, c.mac);
     b.sec.on_revocation([9; 8], 2);
     assert!(hub.hear(&c.broadcast(b"x"), 200_000).1.is_empty());
     // One request has refilled: it is C's, although B asks first.
@@ -440,8 +446,8 @@ fn a_flood_of_spoiled_certificates_costs_a_signature_check_only_within_the_budge
             assert!(a.hear(&forged, u64::from(i)).1.is_empty());
         }
     }
-    // One answer for the neighbour, one for a stranger.
-    assert_eq!(a.members.verifies.get(), 2);
+    // One answer for the neighbour and the spare, one for a stranger.
+    assert_eq!(a.members.verifies.get(), 3);
 }
 
 /// The same for the answers to a request of ours: its nonce is in the clear
@@ -464,8 +470,9 @@ fn a_flood_of_spoiled_answers_costs_one_signature_check_per_request() {
 
 /// The cost design 27 §4.3.1 item 8 states: while `a`'s renewed certificate is
 /// not yet the one `b` holds, one spoiled copy of the answer spends the
-/// request's one signature check, the genuine answer is refused, and `b` asks
-/// again only once `a`'s answer budget has refilled (wf-qft1's delay).
+/// request's one signature check and the genuine answer is refused. `b` asks
+/// again with the interface's spare request once the retry window has passed
+/// (wf-qft1), not after the five-minute refill.
 #[test]
 fn a_forged_answer_voids_one_carrying_a_certificate_we_do_not_hold() {
     let (mut a, mut b) = pair();
@@ -476,8 +483,52 @@ fn a_forged_answer_voids_one_carrying_a_certificate_we_do_not_hold() {
     spoil(&mut spoiled, &a);
     assert!(b.hear(&spoiled, 0).0.is_err());
     assert_eq!(b.hear(&resp[0], 0).0, Err(Refusal::RateLimited));
-    for now in [6_000, 100_000, 299_000] {
-        assert_eq!(b.hear(&a.broadcast(b"x"), now).1.len(), 0, "at {now} ms");
+    assert!(b.hear(&a.broadcast(b"x"), 4_999).1.is_empty());
+    let again = request(&mut a, &mut b, 5_000);
+    settle(&mut a, &mut b, vec![again], 5_000);
+    assert!(b.hear(&a.broadcast(b"x"), 5_001).0.is_ok());
+}
+
+/// Deliver `queue` and every reply it draws, all at `now`.
+fn settle(a: &mut Node, b: &mut Node, mut queue: Vec<Frame>, now: u64) {
+    while !queue.is_empty() {
+        let f = queue.remove(0);
+        let to = if f.dst == a.mac { &mut *a } else { &mut *b };
+        let (got, replies) = to.hear(&f, now);
+        assert_eq!(got, Ok(None), "key message refused");
+        queue.extend(replies);
     }
-    assert_eq!(b.hear(&a.broadcast(b"x"), 300_001).1.len(), 1);
+}
+
+/// wf-qft1: a node with one neighbour has a budget of one request and one
+/// answer, so a lost answer used to leave the neighbour unread until the
+/// five-minute refill. The spare request and answer ask again after
+/// `RETRY_MS`, and both directions key.
+#[test]
+fn a_lost_answer_is_asked_for_again_after_the_retry_window() {
+    let (mut a, mut b) = pair();
+    let req = request(&mut a, &mut b, 0);
+    let (_, lost) = a.hear(&req, 0);
+    assert_eq!(lost.len(), 1);
+    assert!(b.hear(&a.broadcast(b"x"), 4_999).1.is_empty());
+    let again = request(&mut a, &mut b, 5_000);
+    settle(&mut a, &mut b, vec![again], 5_000);
+    assert!(b.hear(&a.broadcast(b"a"), 5_001).0.is_ok());
+    assert!(a.hear(&b.broadcast(b"b"), 5_001).0.is_ok());
+}
+
+/// wf-qft1's other direction: the third message, which carries the
+/// requester's key back, is lost. The responder asks again after `RETRY_MS`.
+#[test]
+fn a_lost_third_message_is_asked_for_again_after_the_retry_window() {
+    let (mut a, mut b) = pair();
+    let req = request(&mut a, &mut b, 0);
+    let (_, resp) = a.hear(&req, 0);
+    let (got, third) = b.hear(&resp[0], 0);
+    assert_eq!(got, Ok(None));
+    assert_eq!(third.len(), 1, "the third message, lost");
+    assert!(a.hear(&b.broadcast(b"b"), 4_999).1.is_empty());
+    let again = request(&mut b, &mut a, 5_000);
+    settle(&mut a, &mut b, vec![again], 5_000);
+    assert!(a.hear(&b.broadcast(b"b"), 5_001).0.is_ok());
 }
