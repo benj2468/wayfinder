@@ -223,8 +223,8 @@ needs the key of its far end (`wf-22cc`).
 2. **Done** (`wf-2n0d`): the NixOS module runs any number of nodes on one machine, as
    `services.wayfinder.nodes`. `nix/tests/mesh-router.nix` routes a ping between
    two meshes.
-3. **No guide or test** (`wf-gd3t`): a scenario that runs §2 in the simulator, and a
-   page with the `keepalived` settings that worked.
+3. **Done** (`wf-gd3t`): `sim/scenarios/live_joined.py` runs §2 live, and
+   `sim/README.sim.md` lists the `keepalived` settings that worked.
 4. **Revocations** (`wf-s1pr`) **and board renewals** (`wf-d71o`) **stay in the
    provider's mesh**, which matters only when joined meshes share a provider.
 
