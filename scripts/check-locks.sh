@@ -18,6 +18,14 @@ if [ ${#locks[@]} -eq 0 ]; then
 	exit 1
 fi
 
+# A lockfile does not depend on the toolchain, but rustup honours a
+# `rust-toolchain.toml` and fails when it names one that is absent, as the
+# Xtensa boards' `esp` is in the CI image. Resolve everything with the default.
+if [ -z "${RUSTUP_TOOLCHAIN:-}" ] && command -v rustup >/dev/null; then
+	RUSTUP_TOOLCHAIN=$(rustup default | cut -d' ' -f1)
+	export RUSTUP_TOOLCHAIN
+fi
+
 stale=()
 for lock in "${locks[@]}"; do
 	dir=$(dirname "$lock")
