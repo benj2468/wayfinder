@@ -1,5 +1,5 @@
 {
-  "about": "The failover preset (kill-a-relay) with every node enrolled in one mesh, so both engines sign and check every OGM. Over seeds 0-9 the Rust engine delivered 0.929 and the simulator 0.922, where unsigned they delivered 0.978 and 0.973: the band holds signing's cost and excludes an unsigned run. The preset has no CSMA, so neither engine retries.",
+  "about": "The failover preset (kill-a-relay) with every node enrolled in one mesh, so both engines sign and check every OGM. Each seed is its own mesh (root: the seed repeated). Over seeds 0-9 the Rust engine delivered 0.933 and the simulator 0.928, where unsigned they delivered 0.978 and 0.973: the band holds signing's cost and excludes an unsigned run. The preset has no CSMA, so neither engine retries.",
   "expect": {
     "seeds": 10,
     "signed": true,

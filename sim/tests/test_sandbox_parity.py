@@ -39,7 +39,9 @@ def test_a_scene_lands_in_the_band_both_engines_share(path: Path):
     expect = scene["expect"]
     delivered, retries = [], []
     for seed in range(expect["seeds"]):
-        mesh = Mesh(root_seed=bytes([7]) * 32) if expect.get("signed") else None
+        # One root per seed, as `parity.rs` does: a signed MAC, and so the
+        # OGM schedule, comes from the root.
+        mesh = Mesh(root_seed=bytes([seed]) * 32) if expect.get("signed") else None
         run = parse({**scene["scenario"], "seed": seed}, mesh=mesh)
         run.run()
         sim = run.simulation

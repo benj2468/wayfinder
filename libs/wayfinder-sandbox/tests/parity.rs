@@ -10,8 +10,9 @@
 //! A scene whose `expect` says `signed` runs with every node enrolled in one
 //! mesh ([`Engine::signed`] here, `sandbox.parse(mesh=…)` there). The flag
 //! sits in `expect`, not in the scenario, because a scenario must not carry
-//! the secret. The two engines derive their keys differently, which the bands
-//! absorb as they absorb the random streams.
+//! the secret. Each seed is its own mesh, whose root is the seed repeated.
+//! The two engines derive their keys differently, which the bands absorb as
+//! they absorb the random streams.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -36,9 +37,6 @@ struct Expect {
     retries_per_frame: [f64; 2],
 }
 
-/// A signed scene's mesh secret. Any value does: only the bands are shared.
-const SECRET: [u8; 32] = [7; 32];
-
 fn check(name: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/parity/{name}.json"));
     let mut scene: Scene = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -46,7 +44,10 @@ fn check(name: &str) {
     for seed in 0..scene.expect.seeds {
         scene.scenario.seed = seed;
         let mut engine = if scene.expect.signed {
-            Engine::signed(&scene.scenario, &SECRET).unwrap()
+            // A signed node's MAC comes from the secret, and a router's OGM
+            // schedule from its MAC: one secret for every seed would run them
+            // all on one schedule. Seeds stay below 256.
+            Engine::signed(&scene.scenario, &[seed as u8; 32]).unwrap()
         } else {
             Engine::new(&scene.scenario).unwrap()
         };
