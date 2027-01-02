@@ -338,6 +338,30 @@ KeyAns    0x11 0 0 0 ‖ wg_pubkey(32) ‖ signature(64)     100 bytes
   once, then one a minute: 0.24 s per hop a minute on LoRa, 0.4%. On UDP and Ethernet it refills by
   one a second. A `KeyReq` from a member whose key is held still gets an answer within the budget, since
   it means the member rebooted.
+- **The answer that comes back goes to whoever waited longest.** A verified request the budget
+  cannot answer is remembered, one for each member, and when the budget refills it goes to the waiting
+  member answered longest ago. Without that, an outsider replaying one member's recorded request every
+  10 s took every refill, and a rebooted member was never answered (wf-w7vc). The airtime an outsider
+  can cause does not change. A request from a member answered under 10 s ago is not remembered.
+- **How long a rebooted member can still wait:** one refill for each tracked member whose recorded
+  request the outsider replays, since answers go round the waiting members in turn and a replay of the
+  rebooted member's own request puts it back at the end. With every member's request replayed, that is
+  one refill per tracked member: N minutes on a radio link for N members, N seconds on UDP and
+  Ethernet. On a LoRa segment of 10 members, up to 10 minutes; on a host at its 128-member limit, up to
+  2 min 8 s over UDP (a 128-member LoRa segment does not fit its airtime anyway). Outside an attack, or
+  with one recording, the wait is at most one refill.
+- **No freshness in the request, for now** (Ben to confirm). The options were:
+  1. *Accept the bound above* (recommended). No wire change, no new signature. The attack needs a
+     recording of every member's request and a transmitter on the segment for as long as it lasts;
+     what it buys is a delay, not a lockout, and the same transmitter can already jam the segment.
+  2. *A challenge in the swap:* the answerer sends a nonce and answers only a request signed over it.
+     A replay then causes nothing, but the swap grows from one exchange to two (0.48 s more airtime
+     per hop on LoRa), every request costs a signature, and both messages change on the wire.
+  3. *A signed time in the request:* members share no clock, so it cannot be checked. Not viable.
+  4. *Drop a waiting request from a member proven to hold our key,* for example by an authenticated
+     WireGuard packet after the request, as a `KeyAns` already does. No wire change, but it needs the
+     caller to report it and only shrinks N to the members that are quiet, so it is not worth it
+     until the bound is seen to matter.
 - **While the swap waits,** frames for that member wait in a queue of 16 for each member, the
   oldest dropped when it is full. When the request gives up, the waiting frames are dropped and
   counted under `strict`, or sent plain under `check`, as for any member that does not answer (§7).
