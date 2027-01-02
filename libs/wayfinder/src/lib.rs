@@ -4063,6 +4063,19 @@ impl<
         best.or(Some(verified.trailing_zeros() as usize))
     }
 
+    /// The interface a frame addressed to one-hop `neighbor` leaves on right
+    /// now, or `None` with no link evidence for it: the answer dispatch uses,
+    /// read without changing any state, for a management read to mark which of
+    /// `neighbor`'s link-quality rows carries its traffic.
+    ///
+    /// Not [`resolve_route`](Self::resolve_route)`(neighbor)`, which follows
+    /// the route *to* `neighbor` and so names another neighbour's link when
+    /// `neighbor` is best reached through a relay. This one is where the frames
+    /// this node relays through `neighbor` go in that case too.
+    pub fn neighbor_interface(&self, now: core::time::Duration, neighbor: Mac) -> Option<usize> {
+        self.interface_to_neighbor(now, neighbor)
+    }
+
     /// How many neighbours this node hears but has no evidence hear it: the
     /// receiving end of a one-way link. Zero on an authenticated mesh.
     pub fn unverified_neighbor_count(&self) -> usize {
@@ -4649,6 +4662,31 @@ mod route_report_matches_dispatch {
             (y, dispatch),
             "the route report must name the interface dispatch sends d's traffic on"
         );
+    }
+
+    /// A neighbour best reached through a relay is still sent to, as a next
+    /// hop, on its own link. `neighbor_interface` names that link, where
+    /// `resolve_route` names the relay's (wf-s4mb).
+    #[test]
+    fn neighbor_interface_is_the_neighbours_own_link_not_its_route() {
+        let mut router: CentralRouter = CentralRouter::new(mac(1));
+        let (y, d, e) = (mac(10), mac(20), mac(30));
+        let now = core::time::Duration::ZERO;
+        // y's own OGMs arrive only relayed by d, on interface 0...
+        learn_route_via(&mut router, 0, y, d);
+        // ...while y relays e's on interface 1.
+        learn_route_via(&mut router, 1, e, y);
+
+        assert_eq!(
+            router.resolve_route(now, y),
+            (d, Some(EgressInterface::Interface(0)))
+        );
+        assert_eq!(
+            router.get_egress_interface(now, y),
+            Some(EgressInterface::Interface(1)),
+            "precondition: a frame addressed to y leaves on y's link"
+        );
+        assert_eq!(router.neighbor_interface(now, y), Some(1));
     }
 }
 
