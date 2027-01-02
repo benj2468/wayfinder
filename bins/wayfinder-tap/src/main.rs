@@ -1433,24 +1433,13 @@ async fn main() -> anyhow::Result<()> {
             let read = move || {
                 let router = router.clone();
                 async move {
-                    let (seed, mesh, originators) = router
-                        .inspect(|s| {
-                            let mesh = s.router.auth().map(|a| {
-                                (
-                                    *a.anchor(),
-                                    a.own_cert().ed_pubkey,
-                                    a.advertised_members().copied().collect::<Vec<_>>(),
-                                )
-                            });
-                            let originators = s
-                                .router
-                                .originator_table()
-                                .map(|o| o.neighbor_ident)
-                                .collect();
-                            (s.identity_seed, mesh, originators)
-                        })
-                        .await;
-                    encrypt::view(own, seed, mesh, originators)
+                    let i = router.encryption_inputs().await;
+                    encrypt::view(
+                        own,
+                        i.identity_seed,
+                        i.mesh,
+                        i.originators.into_iter().collect(),
+                    )
                 }
             };
             match encrypt::run(shared, read).await {}

@@ -31,6 +31,8 @@ pub use adapter::RouterView;
 #[cfg(feature = "std")]
 mod router_handle;
 #[cfg(feature = "std")]
+pub use router_handle::EncryptionInputs;
+#[cfg(feature = "std")]
 pub use router_handle::RouterHandle;
 #[cfg(feature = "std")]
 pub use router_handle::ServeRouterRead;

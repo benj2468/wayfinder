@@ -49,9 +49,14 @@ use core::future::Future;
 use core::pin::Pin;
 use core::time::Duration;
 
+use alloc::vec::Vec;
 use tokio::sync::RwLock;
 use tokio::sync::watch;
+
 use wayfinder::CentralRouter;
+use wayfinder::interfaces::frame::Mac;
+use wayfinder::wayfinder_auth::TrustAnchor;
+use wayfinder::wayfinder_auth::VerifiedCert;
 use wayfinder_protos::service::EnrollmentPolicyStatusData;
 use wayfinder_protos::service::RenewalProviderData;
 use wayfinder_protos::service::handle_router_read;
@@ -253,34 +258,31 @@ impl<
         }
     }
 
-    /// Read whatever `f` needs out of the shared state, under one read lock.
+    /// Copy out what the node's end-to-end encryption task follows, under one
+    /// read lock.
     ///
-    /// For a task of the node's own that follows the router, such as the one
-    /// keeping end-to-end encryption in step with the mesh's members. The loop
-    /// cannot forward frames while `f` runs, so copy out and return.
-    pub async fn inspect<T>(
-        &self,
-        f: impl FnOnce(
-            &SharedRouter<
-                CentralRouter<
-                    ORIGINATORS,
-                    INTERFACES,
-                    MCAST_MEMBERS,
-                    LOCAL_MCAST,
-                    IDENT_TABLE,
-                    IDENT_LIVE,
-                    LINK_QUALITY,
-                    NEIGHBOR_KEYS,
-                    REVOKED,
-                    IN_FLIGHT_CERT_REQUESTS,
-                    PENDING_REPLIES,
-                    TRACKED_DESTS,
-                    REPORTING_SOURCES,
-                >,
-            >,
-        ) -> T,
-    ) -> T {
-        f(&*self.inner.read().await)
+    /// A fixed copy rather than a closure or a guard, so no caller can hold the
+    /// lock across an `.await` or run anything slow under it: the driver loop
+    /// cannot forward a frame while this read is held, and the lock is
+    /// write-preferring, so a stalled read would stall every management read
+    /// behind it too.
+    pub async fn encryption_inputs(&self) -> EncryptionInputs {
+        let guard = self.inner.read().await;
+        EncryptionInputs {
+            identity_seed: guard.identity_seed,
+            mesh: guard.router.auth().map(|a| {
+                (
+                    *a.anchor(),
+                    a.own_cert().ed_pubkey,
+                    a.advertised_members().copied().collect(),
+                )
+            }),
+            originators: guard
+                .router
+                .originator_table()
+                .map(|o| o.neighbor_ident)
+                .collect(),
+        }
     }
 
     /// Report the enrollment policy from `rx` on `GetSecurityStatus`.
@@ -386,6 +388,19 @@ impl<
     }
 }
 
+/// What [`RouterHandle::encryption_inputs`] copies out of the router.
+#[derive(Debug)]
+pub struct EncryptionInputs {
+    /// This node's identity seed, or `None` on a node that has none.
+    pub identity_seed: Option<[u8; 32]>,
+    /// The mesh this node belongs to, or `None` with no trust anchor: its
+    /// anchor, this node's own Ed25519 public key, and the member certificates
+    /// its neighbours have advertised.
+    pub mesh: Option<(TrustAnchor, [u8; 32], Vec<VerifiedCert>)>,
+    /// The identity of every originator in the routing table.
+    pub originators: Vec<Mac>,
+}
+
 /// A [`RouterHandle`] with its capacity profile erased, for the management
 /// transport to hold.
 ///
@@ -447,7 +462,6 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wayfinder::interfaces::frame::Mac;
     use wayfinder_protos::wayfinder::v1alpha::GetNodeInfoRequest;
     use wayfinder_protos::wayfinder::v1alpha::SetAuthRequest;
     use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as ReqKind;
