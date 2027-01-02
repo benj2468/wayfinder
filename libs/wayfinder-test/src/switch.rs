@@ -508,6 +508,27 @@ mod tests {
     }
 
     #[test]
+    fn a_port_added_after_a_disconnect_gets_a_fresh_id() {
+        let mut switch: Switch<u8> = Switch::new();
+        let (_tx0, _rx0, p0) = create_port_pair(10);
+        let (tx1, _rx1, p1) = create_port_pair(10);
+        let (_tx2, mut rx2, p2) = create_port_pair(10);
+        let id0 = switch.add_port(p0, PortConfig::no_loss()).unwrap();
+        switch.add_port(p1, PortConfig::no_loss()).unwrap();
+        let id2 = switch.add_port(p2, PortConfig::no_loss()).unwrap();
+        switch.disconnect_port(id0).unwrap();
+
+        let (_tx3, _rx3, p3) = create_port_pair(10);
+        let id3 = switch.add_port(p3, PortConfig::no_loss()).unwrap();
+
+        assert_ne!(id3, id2, "a new port must not take a live port's id");
+        assert_ne!(id3, id0, "nor a disconnected one's, whose taps may remain");
+        tx1.try_send(make_frame(1, 99)).unwrap();
+        switch.tick().unwrap();
+        assert!(rx2.try_recv().is_ok(), "port 2 still delivers");
+    }
+
+    #[test]
     fn test_update_port_config() {
         let mut switch: Switch<u8> = Switch::new();
         let (_, _, port_comms) = create_port_pair(10);
