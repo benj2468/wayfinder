@@ -7159,6 +7159,41 @@ mod tests {
         );
     }
 
+    /// An answer that only starts the neighbour's delivery count (design 36
+    /// §4.4) is not a miss: the second answer is asked for at once, not after
+    /// the backoff the unanswered attempts before it had grown (wf-7nen).
+    #[test]
+    fn an_answer_that_only_starts_the_count_is_followed_at_once() {
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(
+            0,
+            core::time::Duration::from_secs(1),
+            core::time::Duration::from_secs(128),
+            core::time::Duration::ZERO,
+        );
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+
+        // The first challenge goes unanswered, the retry one i_min on is
+        // answered, and that answer only starts the count.
+        let mut at = core::time::Duration::ZERO;
+        engine.note_challenged(at, mac(2));
+        at += core::time::Duration::from_millis(1_000);
+        engine.note_challenged(at, mac(2));
+        at += core::time::Duration::from_millis(50);
+        engine.note_answered(mac(2));
+
+        assert_eq!(
+            engine.challenge_candidates(at).next(),
+            Some(mac(2)),
+            "the second answer is asked for straight away"
+        );
+        assert_eq!(
+            engine.next_challenge_after(at, |_| true),
+            Some(core::time::Duration::ZERO),
+            "and the driver is woken for it"
+        );
+    }
+
     /// How long until the soonest challenge falls due — what a driver sleeps
     /// on so a proof is not welded to the OGM schedule.
     ///
