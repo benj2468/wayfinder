@@ -2339,7 +2339,7 @@ fn assert_forwarding_graph_loop_free(h: &TestHarness) {
     let by_ident: std::collections::HashMap<Mac, &TestRouter> = h
         .machines
         .values()
-        .map(|m| (m.router().self_ident(), m))
+        .map(|m| (m.router().self_ident(), &**m))
         .collect();
 
     let sources: Vec<Mac> = by_ident.keys().copied().collect();
@@ -6375,7 +6375,7 @@ fn a_node_enrolled_on_a_quiet_mesh_is_routed_to_promptly() {
                     .originator_table()
                     .any(|r| r.best_next_hop.is_some())
             };
-            while !harness.machines.values().all(routed) {
+            while !harness.machines.values().all(|m| routed(m)) {
                 assert!(harness.clock < enrolled + Duration::from_secs(100));
                 harness.trickle_step();
             }
@@ -6452,7 +6452,7 @@ fn a_node_unlocked_by_policy_is_routed_to_promptly() {
                     .originator_table()
                     .any(|r| r.best_next_hop.is_some())
             };
-            while !harness.machines.values().all(routed) {
+            while !harness.machines.values().all(|m| routed(m)) {
                 assert!(harness.clock < unlocked + Duration::from_secs(100));
                 harness.trickle_step();
             }
@@ -6465,13 +6465,17 @@ fn a_node_unlocked_by_policy_is_routed_to_promptly() {
     );
 }
 
+/// Every frame one switch saw: the port, whether it was entering the switch,
+/// and the bytes.
+type FrameTrace = Vec<(PortId, bool, Vec<u8>)>;
+
 /// Build the same lossy two-switch mesh, converge it and run a few more OGM
 /// rounds, and return every frame each switch saw, in order, per switch.
 ///
 /// The switches' RNGs are fixed-seed, so the only thing left to differ
 /// between two builds is the order the harness steps machines, switches and
 /// ports in.
-fn frame_trace_of_a_lossy_mesh() -> Vec<(String, Vec<(PortId, bool, Vec<u8>)>)> {
+fn frame_trace_of_a_lossy_mesh() -> Vec<(String, FrameTrace)> {
     let mut config = TestConfig::default();
     config.switches.push(TestSwitchConfig::shared("air"));
     config.switches.push(TestSwitchConfig::shared("cable"));
