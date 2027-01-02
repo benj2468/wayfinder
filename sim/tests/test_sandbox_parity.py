@@ -1,7 +1,9 @@
 """The same scenes through both engines, held to the same bands (design 56 §6).
 
 The files are `libs/wayfinder-sandbox/tests/parity/*.json`, and that crate's
-`tests/parity.rs` runs them through the browser sandbox's engine."""
+`tests/parity.rs` runs them through the browser sandbox's engine. A scene whose
+`expect` says `signed` enrols every node in one mesh, as `Engine::signed` does
+there."""
 
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import pytest
 pytest.importorskip("simpy")
 
 from wayfinder_sim.sandbox import parse
+from wayfinder_sim.security import Mesh
 
 SCENES = sorted(
     (
@@ -36,7 +39,8 @@ def test_a_scene_lands_in_the_band_both_engines_share(path: Path):
     expect = scene["expect"]
     delivered, retries = [], []
     for seed in range(expect["seeds"]):
-        run = parse({**scene["scenario"], "seed": seed})
+        mesh = Mesh(root_seed=bytes([7]) * 32) if expect.get("signed") else None
+        run = parse({**scene["scenario"], "seed": seed}, mesh=mesh)
         run.run()
         sim = run.simulation
         radios = [sim.radio_stats(n) for n in sim.node_names]
