@@ -147,7 +147,10 @@ key (`~/.config/crew/apps`), crew's `gh` login and its Claude login. Nothing
 limits their network either: the tailnet and the deployed hosts are as
 reachable as from any user on the host. crew's `gh` wrapper makes the agents'
 ordinary `gh` and `git` calls use the App; it is not a boundary. Sandboxing
-the sessions is wf-7zsd.
+the sessions is wf-7zsd (crew's half is wf-e4ba).
+`python3 scripts/agents/sandbox-probe.py`, run as a session's Bash command,
+says whether a sandbox holds: it exits 1 while any of crew's secrets is
+readable or a deployed host is reachable, which today they are.
 
 ## Safety rails
 

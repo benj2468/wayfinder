@@ -48,3 +48,7 @@ From inside a session, all of these fail:
 - `curl https://ca.wayfndr.dev`
 
 `cargo build -p batman` and `gh pr list` still work.
+
+## Progress
+
+- 2027-01-02: `scripts/agents/sandbox-probe.py` checks this bean's "Done when" from inside a session. It exits 1 today. crew's half is filed as wf-e4ba, with the bubblewrap binds measured on the host. Under bubblewrap with `/nix` read-only, `nix develop` enters the devShell through the daemon socket, so item 3's second-user fallback is not needed for Nix. What is left here, once crew ships wf-e4ba: the per-role `sandbox` blocks in `scripts/agents/settings*.json`, checked by the probe exiting 0.
