@@ -338,6 +338,12 @@ KeyAns    0x11 0 0 0 ‖ wg_pubkey(32) ‖ signature(64)     100 bytes
   once, then one a minute: 0.24 s per hop a minute on LoRa, 0.4%. On UDP and Ethernet it refills by
   one a second. A `KeyReq` from a member whose key is held still gets an answer within the budget, since
   it means the member rebooted.
+- **The answer that comes back goes to whoever waited longest.** A verified request the budget
+  cannot answer is remembered, one for each member, and when the budget refills it goes to the waiting
+  member answered longest ago. Without that, an outsider replaying one member's recorded request every
+  10 s took every refill, and a rebooted member was never answered (wf-w7vc). Now that member is
+  answered within one refill, and the airtime an outsider can cause does not change. A request from a
+  member answered under 10 s ago is not remembered.
 - **While the swap waits,** frames for that member wait in a queue of 16 for each member, the
   oldest dropped when it is full. When the request gives up, the waiting frames are dropped and
   counted under `strict`, or sent plain under `check`, as for any member that does not answer (§7).

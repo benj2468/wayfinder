@@ -195,7 +195,8 @@ pub struct SwapStats {
     pub malformed: u64,
     /// Key messages from a MAC with no certificate, or that did not verify.
     pub unverified: u64,
-    /// Verified requests left unanswered by the budget or spacing.
+    /// Verified requests not answered on arrival, by the budget or spacing. One
+    /// the budget held back may still be answered later from [`KeySwap::poll`].
     pub unanswered: u64,
     /// User frames dropped: no certificate, a full queue, no answer under
     /// [`Mode::Strict`] or from a member that has encrypted, or their member
@@ -219,6 +220,9 @@ struct Member<F> {
     request: Request,
     requested_at: Duration,
     answered_at: Option<Duration>,
+    /// A verified request the budget left unanswered, to answer from
+    /// [`KeySwap::poll`] when its turn comes.
+    asked: bool,
     waiting: Waiting<F>,
 }
 
@@ -241,6 +245,12 @@ impl<F> Member<F> {
         };
         Some(own.message(KeyKind::Req))
     }
+}
+
+/// Whether member `m` may be answered at `now` (design 70 §6: once in 10 s).
+fn spaced<F>(m: &Member<F>, now: Duration) -> bool {
+    m.answered_at
+        .is_none_or(|at| now.saturating_sub(at) >= ANSWER_SPACING)
 }
 
 /// [`SignedWgKey::verify`] reads only the MAC and identity key of a certificate; the
@@ -307,6 +317,7 @@ impl<F, const N: usize> KeySwap<F, N> {
             request: Request::Idle,
             requested_at: Duration::ZERO,
             answered_at: None,
+            asked: false,
             waiting: Deque::new(),
         };
         match self.members.iter_mut().find(|m| m.mac == cert.mac) {
@@ -403,8 +414,7 @@ impl<F, const N: usize> KeySwap<F, N> {
             self.stats.malformed += 1;
             return out;
         };
-        let tracked = self.members.len();
-        let Some(m) = self.members.iter_mut().find(|m| m.mac == src) else {
+        let Some(i) = self.members.iter().position(|m| m.mac == src) else {
             self.stats.unverified += 1;
             return out;
         };
@@ -415,6 +425,7 @@ impl<F, const N: usize> KeySwap<F, N> {
             WgKeyMsg::Req(key) => (true, key),
             WgKeyMsg::Ans(key) => (false, key),
         };
+        let m = &mut self.members[i];
         let pair = (key.wg_pubkey, key.signature);
         if m.key != Some(pair) {
             let cert = VerifiedCert {
@@ -436,31 +447,66 @@ impl<F, const N: usize> KeySwap<F, N> {
         m.request = Request::Idle;
         core::mem::swap(&mut out.ready, &mut m.waiting);
 
-        if is_req {
-            let refills = now.saturating_sub(self.refilled_at).as_nanos() / self.refill.as_nanos();
-            let refills = u32::try_from(refills).unwrap_or(u32::MAX);
-            self.spent = self.spent.saturating_sub(refills as usize);
-            self.refilled_at += self.refill.saturating_mul(refills);
-            let spaced = m
-                .answered_at
-                .is_none_or(|at| now.saturating_sub(at) >= ANSWER_SPACING);
-            if spaced && self.spent < tracked {
-                // A full budget banks no time toward the next refill.
-                if self.spent == 0 {
-                    self.refilled_at = now;
-                }
-                self.spent += 1;
-                m.answered_at = Some(now);
-                out.answer = Some(self.own.message(KeyKind::Ans));
-            } else {
-                self.stats.unanswered += 1;
-            }
+        if !is_req {
+            // It answered our request, which carried our key.
+            m.asked = false;
+            return out;
+        }
+        if !spaced(m, now) {
+            self.stats.unanswered += 1;
+            return out;
+        }
+        m.asked = true;
+        match self.next_answer(now) {
+            Some(j) if j == i => out.answer = Some(self.answer(now, i)),
+            // Another member waits longer and gets the answer from `poll`, so a
+            // replay of one member's request cannot starve the rest (wf-w7vc).
+            _ => self.stats.unanswered += 1,
         }
         out
     }
 
+    /// The member the budget answers next, if the budget has one: of the
+    /// spaced members waiting, the one answered longest ago.
+    fn next_answer(&mut self, now: Duration) -> Option<usize> {
+        let refills = now.saturating_sub(self.refilled_at).as_nanos() / self.refill.as_nanos();
+        let refills = u32::try_from(refills).unwrap_or(u32::MAX);
+        self.spent = self.spent.saturating_sub(refills as usize);
+        self.refilled_at += self.refill.saturating_mul(refills);
+        if self.spent >= self.members.len() {
+            return None;
+        }
+        // `None`, never answered, sorts first; a tie goes to the first in the table.
+        self.members
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.asked && spaced(m, now))
+            .min_by_key(|(_, m)| m.answered_at)
+            .map(|(i, _)| i)
+    }
+
+    /// Spend one answer on member `i`.
+    fn answer(&mut self, now: Duration, i: usize) -> Message {
+        // A full budget banks no time toward the next refill.
+        if self.spent == 0 {
+            self.refilled_at = now;
+        }
+        self.spent += 1;
+        let m = &mut self.members[i];
+        m.answered_at = Some(now);
+        m.asked = false;
+        self.own.message(KeyKind::Ans)
+    }
+
     /// The next timer due at `now`. Call until `None`, at least once a second.
     pub fn poll(&mut self, now: Duration) -> Option<Due<F>> {
+        if let Some(i) = self.next_answer(now) {
+            let answer = self.answer(now, i);
+            return Some(Due::Answer {
+                dst: self.members[i].mac,
+                answer,
+            });
+        }
         for i in 0..self.members.len() {
             let may_send_plain = self.may_send_plain(self.members[i].mac);
             let m = &mut self.members[i];
