@@ -105,10 +105,7 @@ def keepalived_conf(router: str) -> str:
     mesh A's gateway also holds mesh B's and traffic never enters by one
     router and leaves by the other."""
     peer = "y" if router == "x" else "x"
-    conf = (
-        "global_defs { vrrp_garp_master_refresh 10 }\n"
-        "vrrp_sync_group G { group { A B } }\n"
-    )
+    conf = "vrrp_sync_group G { group { A B } }\n"
     for i, mesh in enumerate(MESHES):
         m = mesh.lower()
         conf += (
