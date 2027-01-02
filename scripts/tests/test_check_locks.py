@@ -4,8 +4,11 @@ Each test builds a scratch git repository whose workspaces depend only on path
 crates, so cargo resolves them with no network.
 """
 
+import shutil
 import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT = ROOT / "scripts" / "check-locks.sh"
@@ -121,3 +124,18 @@ def test_fails_when_there_is_no_lockfile_to_check(tmp_path):
     # Nothing matched must not read as "all current".
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     assert run(tmp_path).returncode != 0
+
+
+@pytest.mark.skipif(shutil.which("rustup") is None, reason="needs rustup")
+def test_resolves_a_workspace_pinned_to_a_toolchain_that_is_not_installed(tmp_path):
+    # The Xtensa boards pin `channel = "esp"`, which the CI image lacks. The
+    # lockfile does not depend on the toolchain, so that is no reason to fail.
+    crate(tmp_path, "alpha")
+    write(
+        tmp_path,
+        "libs/alpha/fuzz/rust-toolchain.toml",
+        '[toolchain]\nchannel = "esp"\n',
+    )
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
