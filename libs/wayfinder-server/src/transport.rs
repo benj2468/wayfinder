@@ -414,9 +414,13 @@ impl SourceLimiter {
 /// cannot be told from a stranger's, so refusing at the cap let a few sources
 /// hold every slot and keep the owner out for as long as they liked. Evicting
 /// the oldest means a connection keeps its slot until this many newer ones
-/// arrive, which at [`CONNECT_REFILL_PER_SEC`] per source is far longer than a
-/// handshake and an `Authenticate` take, unless the attacker has hundreds of
-/// sources.
+/// arrive. Under churn from N sources, each at [`CONNECT_REFILL_PER_SEC`],
+/// that is about `64 / (2·N)` s, so a client that needs T seconds from accept
+/// to `Authenticate` is evicted once `N ≈ 32 / T`. Measured on loopback with
+/// an added delay, 64 sources kept out a client needing ~0.3 s: remote
+/// management, `SubmitCsr` and VPN enrollment can still be locked out at that
+/// cost (wf-k4rx). An on-host client (RTT ≈ 0) survived 250 sources, so the
+/// self-key way back holds.
 const MAX_UNCREDENTIALED_CONNECTIONS: usize = 64;
 
 /// How many of those slots one source address may hold at once.
@@ -3277,6 +3281,24 @@ mod tests {
             "{} strangers locked out the node's own key: {:?}",
             strangers.len(),
             owner.err()
+        );
+
+        // The owner's slot evicted the oldest stranger: its connection must
+        // actually close, or the cap would bound nothing. The newest stranger
+        // was not evicted and stays open.
+        let oldest = tokio::time::timeout(Duration::from_secs(5), strangers[0].next())
+            .await
+            .expect("the evicted stranger's connection is closed");
+        assert!(
+            !matches!(oldest, Some(Ok(_))),
+            "the evicted stranger was sent a frame: {oldest:?}"
+        );
+        let newest = strangers.last_mut().expect("strangers were admitted");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), newest.next())
+                .await
+                .is_err(),
+            "a stranger that was not the oldest was closed"
         );
     }
 
