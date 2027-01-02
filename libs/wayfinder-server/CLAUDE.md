@@ -198,8 +198,11 @@ re-requests the `AuthSnapshot` and re-runs `decide_access` every
 same flat `"authentication denied"`. That is what makes `RevokeNode` reach an
 open session, and — because the clock is re-read with it — what makes a
 certificate expiring mid-session end that session. Before the handshake,
-`PreAuthSlots` bounds the population of not-yet-authenticated connections
-mesh-wide and per source IP, and refuses rather than queues at capacity;
+`PreAuthLimits` bounds the population of not-yet-authenticated connections
+mesh-wide and per source IP. A source past its share is refused; a full
+listener evicts its *oldest* uncredentialed connection to admit the newcomer,
+because refusing there refused the node's own key too (the slot is taken
+before the handshake, when nobody can be told apart; wf-ntq6);
 reads are capped at `MAX_FRAME_LEN` while responses are not, because a routing
 table is not a request and is not reachable before authentication.
 

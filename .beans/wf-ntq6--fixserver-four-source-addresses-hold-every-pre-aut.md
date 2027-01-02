@@ -1,14 +1,14 @@
 ---
 # wf-ntq6
 title: 'fix(server): four source addresses hold every pre-auth slot, locking out even the node''s own key'
-status: todo
+status: completed
 type: bug
 priority: critical
 tags:
     - found-by::pentest
     - agent::security
 created_at: 2027-01-02T12:54:39Z
-updated_at: 2027-01-02T12:54:39Z
+updated_at: 2027-01-02T16:51:59Z
 ---
 
 🤖 **penetration-tester**: surface 2 (the provider's management listener), as an outsider with no credential. A way around completed **wf-k3lp**'s fix: that bean's summary says several machines together can still fill the cap. This shows one machine with four addresses does it, for as long as it likes, and that the way back the docs promise (the node's own seed, at the self-key tier) is locked out too.
@@ -221,3 +221,9 @@ An earlier run of the same attack, with the same commands inline, gave the same 
 - Each refused connection logs a `warn!` (`transport.rs:1906`), which a peer reconnecting in a loop can repeat; capped here by the connection bucket, so not pursued.
 
 **Owner:** security-engineer (`agent::security`): the pre-authentication limits in `libs/wayfinder-server/src/transport.rs` are its lane, and it fixed wf-k3lp. Two directions, for the owner to judge. Decide who gets a slot after the handshake, not before it: by then the server knows the client's raw key, so the node's own key (and a key with a live admin session) can be let through even when strangers hold every slot. Or make a full cap evict the longest-held enrollment-tier connection instead of refusing the newcomer, so holding slots stops being free. A larger cap or a smaller per-source share only changes how many addresses the attack needs.
+
+## Summary of Changes
+
+A full pre-authentication cap now evicts its oldest uncredentialed connection instead of refusing the newcomer (`Slots::take` in `libs/wayfinder-server/src/transport.rs`). The accept loop every TLS management listener runs (`serve_tls_server`, and `serve_tls_server_with_vpn` through it) races each connection against `PreAuthGuard::evicted`, so an evicted one closes. A connection that proves a management credential has already given its slot back and can never be evicted. Four sources holding every slot therefore no longer lock anyone out: a newcomer keeps its slot until 64 newer connections arrive. Churning connects is still an attack on remote clients: a slot survives about `64 / (2·N)` s under churn from N sources, so about 64 IPv4 addresses keep out a client that needs ~0.3 s from accept to `Authenticate` (remote management, `SubmitCsr`, VPN enrollment). An on-host client survived 250 sources. That residual is wf-k4rx. The per-source share and connection rate limit are unchanged.
+
+Test: `strangers_holding_every_slot_do_not_lock_out_the_owner` runs the PoC over the real listener (four loopback sources hold all 64 slots at the enrollment tier, then the node's own key authenticates), and it failed before the fix. It also checks that the evicted stranger's connection is closed and that a newer one stays open.
