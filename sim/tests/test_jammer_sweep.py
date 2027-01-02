@@ -55,6 +55,16 @@ def test_the_sweep_draws_static_fields():
     assert all(draw_field(s, RANGES).mobile_count == 0 for s in range(4))
 
 
+def test_the_sweep_runs_under_arrival_timing():
+    """Design 50 §4: every placement's run puts a frame on the air when the
+    radio would, at the shared segment's 10 ms default delay."""
+    from jammer_sweep import build_simulation
+
+    sim = build_simulation(draw_field(SMALL_SEED, RANGES), mac_seed=0)
+    assert sim.timing == "arrival"
+    assert {link.tx_delay_s for link in sim._links} == {0.010}
+
+
 def test_placements_stand_where_their_kind_says():
     draw = draw_field(SMALL_SEED, RANGES)
     ps = placements(draw)
