@@ -69,7 +69,9 @@ this node's own host.
   that is talking from behind this node refreshes its entry with each frame, so a frame from the mesh
   cannot take it away. A machine that really moved (a VM migrated, a cable moved) is reached at its
   new node from its first frame there after 5 s of quiet here, not after 300 s. Keeping a local entry
-  until it ages would drop every frame this node's host sends it for up to 5 minutes (§3.4).
+  until it ages would drop every frame this node's host sends it for up to 5 minutes (§3.4). Design
+  78 §3.2 keeps a local entry until it ages on an encrypted mesh, where this hold would hand a local
+  machine's traffic to a dishonest bridge node.
 - **Per-originator cap:** at most 32 entries for one originator, this node included, so one node
   with many sources cannot fill the table. At one originator's cap, that originator's oldest entry is
   evicted. With the table full, the oldest remote entry is evicted, as a switch does. Each eviction

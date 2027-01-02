@@ -92,11 +92,15 @@ A claim obeys design 79 §3.1's rules, and these on top:
    revoking and enrolling again without `--bridge` removes it. The flags are already signed, old
    verifiers mask off unknown bits, and it costs no bytes. It also implies design 79's `bridge`
    setting.
-2. **Never a node's MAC**, a fresh local one, or a group or zero MAC: design 79 §3.1 already refuses
-   these, and a held certificate's MAC counts as a node's. A local entry quiet for 5 s yields to a
-   claim, as design 79 §3.1 lets it yield to any remote entry, so a machine that moved to another
-   flagged node is reached there. A dishonest bridge node gains nothing new by it: this node's host
-   sends a frame for a local machine to the mesh only when its own bridge does not know the machine.
+2. **Never a node's MAC, a local machine's, or a group or zero MAC.** Design 79 §3.1 already refuses
+   the node, group and zero MACs, and a held certificate's MAC counts as a node's. A **local entry**
+   is refused however long it has been quiet: on an authenticated table, design 79 §3.1's 5 s hold
+   does not apply. It would let a flagged node take a local machine M after 5 s of quiet with one
+   sealed frame whose inner `src` is M. §3.1 delivers that frame to the TAP, the host's bridge learns
+   M on the TAP port from it, and from then on the bridge sends every frame for M, from this node's
+   host and from the other machines on its LAN, to the mesh, sealed for the dishonest node. That
+   lasts until M speaks again, and can be repeated after every 5 s of quiet. A refused claim raises
+   the alarm, and its frame is not delivered.
 3. **First claim holds.** On an authenticated table, `learn` does not move a fresh entry to another
    originator, unlike design 79 §3.1's plain "moves". A sealed frame from another node with that
    source is refused and raises an alarm. The claim ends as design 79's entry does, after 300 s
@@ -118,8 +122,9 @@ risk, limited to flagged nodes. A machine behind a port has no identity key, so 
 address to fall back to. One that needs more than this should run a node.
 
 **A machine that moves** from behind A to behind C is unreachable from a node holding A's claim for
-up to 300 s. A release message from A would shorten it, and is left out until someone moves
-machines.
+up to 300 s. One that moves away from this node's own port is likewise unreachable from here until
+its local entry ages, up to 300 s, since rule 2 refuses C's claim until then. A release message
+from A would shorten the first, and is left out until someone moves machines.
 
 ### 3.3 Addresses
 
@@ -181,7 +186,7 @@ Computed as design 70 §6 does: raw LoRa, SF7, 125 kHz, CR 4/5.
 | a relay rewrites the MACs of a sealed frame | the outer ones fail design 70's check, the inner ones are sealed |
 | anyone forges a broadcast's originator to steer a machine's traffic | ignored: broadcasts do not teach (§3.2) |
 | a member without the flag claims a machine | refused |
-| a bridge node claims a node's MAC, or a machine behind the receiver | refused |
+| a bridge node claims a node's MAC, or a machine behind the receiver, quiet or not | refused, alarm |
 | a bridge node claims a machine in use | refused, alarm |
 | a bridge node claims a machine first | **it reads that receiver's traffic to it** |
 | a dishonest bridge node and its own machines | it reads all of it. It is the wire they hang on |
@@ -200,8 +205,10 @@ no replay protection of its own. WireGuard's covers it.
   router nothing; a sealed frame does;
 - a first unicast to an unclaimed machine floods, and the machine's answer claims it, after which
   nothing floods;
-- each refusal of §3.2, one test each; a claim is never evicted by another claim; with 32 flagged
-  nodes at their cap, a new local machine evicts the oldest claim and raises the alarm, and 33 local
+- each refusal of §3.2, one test each; a sealed frame from a flagged node whose inner `src` is a
+  local entry quiet for 6 s is refused, raises the alarm and is not delivered to the TAP, and once
+  that entry has aged out (300 s) the same frame claims; a claim is never evicted by another claim;
+  with 32 flagged nodes at their cap, a new local machine evicts the oldest claim and raises the alarm, and 33 local
   machines evict at most 32 claims; a second node's frame from a claimed machine raises the alarm;
 - with no session to a node `dst` yet, its unicast waits or is dropped and is never flooded;
 - each ending of §3.2; traffic to a machine does not keep its claim;
@@ -236,6 +243,7 @@ no replay protection of its own. WireGuard's covers it.
 3. **Only a certificate with the bridge flag may claim.** For Ben: the alternative is any member, with
    no change to the authority, and then every member can make §5's first claim.
 4. **First claim holds; 300 s without a frame from the machine ends it; a claim is never evicted by
-   another claim, only by a local machine.**
+   another claim, only by a local machine; a claim never takes a local entry,** whose 5 s hold is
+   design 79's plain table only.
 5. **The TAP's MTU is 1454 on every node that encrypts** (1466 with wf-h7sq), from wf-f9l1 on.
    wf-t4nl keeps design 70's form and 1466.
