@@ -1444,13 +1444,19 @@ where
         // Otherwise an account could take a session under any device's public
         // key, and ending that session would revoke the device. `x_pubkey` is
         // vouched for by the same connection.
-        if let Some(ReqKind::AuthenticateUser(login)) = &request.request
-            && login.ed_pubkey != peer_key
-        {
+        //
+        // A renewal is held to the same rule: it extends the session this
+        // connection proved, and no other.
+        let names_unproven_key = match &request.request {
+            Some(ReqKind::AuthenticateUser(login)) => login.ed_pubkey != peer_key,
+            Some(ReqKind::RenewSession(renew)) => renew.ed_pubkey != peer_key,
+            _ => false,
+        };
+        if names_unproven_key {
             tracing::warn!(
                 key = ?peer_key,
                 %peer_addr,
-                "drop: login naming a session key this connection did not prove"
+                "drop: login or renewal naming a session key this connection did not prove"
             );
             send_response(
                 &mut responses,
@@ -5109,6 +5115,53 @@ mod tests {
                         ed_pubkey,
                         ..Default::default()
                     },
+                )))
+                .await
+                .unwrap();
+            let resp = WayfinderResponse::decode(client.next().await.unwrap().unwrap()).unwrap();
+            assert_eq!(
+                matches!(&resp.response, Some(Response::Error(e)) if e.message.contains("session key")),
+                refused,
+                "{resp:?}"
+            );
+        }
+
+        drop(client);
+        let _ = server.await;
+    }
+
+    /// A renewal is for the session this connection proved, exactly as a
+    /// login is: naming any other key is refused before the authority sees
+    /// it, or a session could extend another one it had only read the public
+    /// key of. The caller here holds the node's own key (self-key), a tier
+    /// `RenewSession` admits, so the tier is not what refuses it.
+    #[tokio::test]
+    async fn a_renewal_naming_a_key_the_client_did_not_prove_is_refused() {
+        let ctx = AuthContext {
+            own_key: Some([1u8; 32]),
+            anchor: None,
+            revoked: Vec::new(),
+            own_mac: Mac([2, 0, 0, 0, 0, 1]),
+            now_unix: 100,
+        };
+        let (mut client, server) = spawn_authenticated_server([1u8; 32], ctx);
+        client
+            .send(encode_request(Request::Authenticate(AuthenticateRequest {
+                cert: Vec::new(),
+            })))
+            .await
+            .unwrap();
+        let _ack = client.next().await.unwrap().unwrap();
+
+        for (ed_pubkey, refused) in [
+            (vec![3; 32], true),
+            (vec![1; 31], true),
+            (Vec::new(), true),
+            (vec![1; 32], false),
+        ] {
+            client
+                .send(encode_request(Request::RenewSession(
+                    wayfinder_protos::wayfinder::v1alpha::RenewSessionRequest { ed_pubkey },
                 )))
                 .await
                 .unwrap();

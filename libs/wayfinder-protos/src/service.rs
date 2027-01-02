@@ -1484,6 +1484,20 @@ pub trait AuthorityDataProvider {
         Err(NOT_A_PROVIDER.into())
     }
 
+    /// Provider mode: renew the live session certificate bound to
+    /// `ed_pubkey`, for the same keys and a window starting now.  Default
+    /// errors (not a provider).
+    ///
+    /// As for [`authenticate_user`](Self::authenticate_user), **the transport
+    /// must have checked that the caller holds `ed_pubkey`**, and `Err` is for
+    /// an unserviceable request only: a session that is expired, revoked, not a
+    /// session, or whose account is gone or disabled is
+    /// [`UserAuthOutcome::Rejected`].
+    fn renew_user_session(&mut self, ed_pubkey: &[u8]) -> Result<UserAuthOutcome, String> {
+        let _ = ed_pubkey;
+        Err(NOT_A_PROVIDER.into())
+    }
+
     /// Provider mode: the admission rule this node applies to a submitted CSR
     /// — open, or a shared token whose value this returns.  Default errors
     /// (not a provider).
@@ -2677,6 +2691,34 @@ pub fn handle_router<P: RouterDataProvider + ?Sized>(
     handle_router_write(provider, request)
 }
 
+/// The answer to a login or a session renewal, which share one response.
+fn user_auth_response(outcome: Result<UserAuthOutcome, String>) -> ResponseKind {
+    match outcome {
+        Ok(outcome) => {
+            let variant = match outcome {
+                UserAuthOutcome::Issued(data) => {
+                    AuthenticateUserOutcomeKind::Issued(UserSessionIssued {
+                        cert: data.cert,
+                        trust_anchor: data.trust_anchor,
+                    })
+                }
+                // One message for every reason, composed here rather than by
+                // the provider so no implementation can widen it into
+                // something branchable.
+                UserAuthOutcome::Rejected => {
+                    AuthenticateUserOutcomeKind::Rejected(UserSessionRejected {
+                        message: "authentication denied".into(),
+                    })
+                }
+            };
+            ResponseKind::AuthenticateUser(AuthenticateUserResponse {
+                outcome: Some(variant),
+            })
+        }
+        Err(e) => ResponseKind::Error(ErrorResponse { message: e }),
+    }
+}
+
 /// Answer `request` from certificate-authority state.
 ///
 /// The mirror of [`handle_router`]: returns the request unconsumed as `Err`
@@ -2723,36 +2765,16 @@ pub fn handle_authority<P: AuthorityDataProvider>(
             }
             Err(e) => ResponseKind::Error(ErrorResponse { message: e }),
         },
-        Some(RequestKind::AuthenticateUser(req)) => match provider.authenticate_user(
+        Some(RequestKind::AuthenticateUser(req)) => user_auth_response(provider.authenticate_user(
             &req.username,
             &req.password,
             &req.totp_code,
             &req.ed_pubkey,
             &req.x_pubkey,
-        ) {
-            Ok(outcome) => {
-                let variant = match outcome {
-                    UserAuthOutcome::Issued(data) => {
-                        AuthenticateUserOutcomeKind::Issued(UserSessionIssued {
-                            cert: data.cert,
-                            trust_anchor: data.trust_anchor,
-                        })
-                    }
-                    // One message for every reason, composed here rather
-                    // than by the provider so no implementation can widen
-                    // it into something branchable.
-                    UserAuthOutcome::Rejected => {
-                        AuthenticateUserOutcomeKind::Rejected(UserSessionRejected {
-                            message: "authentication denied".into(),
-                        })
-                    }
-                };
-                ResponseKind::AuthenticateUser(AuthenticateUserResponse {
-                    outcome: Some(variant),
-                })
-            }
-            Err(e) => ResponseKind::Error(ErrorResponse { message: e }),
-        },
+        )),
+        Some(RequestKind::RenewSession(req)) => {
+            user_auth_response(provider.renew_user_session(&req.ed_pubkey))
+        }
         Some(RequestKind::RevokeNode(req)) => match provider.revoke_node(&req.node_mac) {
             Ok(()) => ResponseKind::Empty(Empty {}),
             Err(e) => ResponseKind::Error(ErrorResponse { message: e }),

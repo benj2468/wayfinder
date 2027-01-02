@@ -2270,6 +2270,72 @@ impl MeshAuthority for CertAuthority {
         }))
     }
 
+    fn renew_user_session(&mut self, ed_pubkey: &[u8]) -> Result<UserAuthOutcome, String> {
+        // Fail closed without a clock, as a login does: every check below is
+        // against `now`.
+        if self.now_unix() == 0 {
+            return Err(
+                "the authority has no usable clock; cannot issue certificates yet".to_string(),
+            );
+        }
+        let ed = fixed::<32>(ed_pubkey, "ed_pubkey")?;
+        let mac = wayfinder_auth::derive_mac(&ed);
+        let now = self.now_unix();
+
+        // The session's own row: a user's, under this key, in its window and
+        // not revoked. Its `account_id` is the only link back to a person.
+        let session = self.log.issued().iter().find(|c| {
+            c.node_mac == mac.0 && c.user && !c.revoked && now <= c.not_after && c.ed_pubkey == ed
+        });
+        let Some((x, account_id, signed_in_as_admin)) = session.and_then(|c| {
+            let x: [u8; 32] = c.x_pubkey.as_slice().try_into().ok()?;
+            Some((x, c.account_id.clone(), c.admin))
+        }) else {
+            tracing::warn!(node_mac = ?mac, "drop: renewal for no live session");
+            return Ok(UserAuthOutcome::Rejected);
+        };
+        // The account as it is now: gone or disabled ends renewal, and the
+        // lifetime is today's. A lockout does not refuse: anybody can cause
+        // one, and it must not end the sessions the account holds.
+        let Some((account_role, ttl_secs, account)) = self
+            .log
+            .users()
+            .iter()
+            .find(|u| u.id.matches(&account_id) && !u.disabled)
+            .map(|u| (u.role, u.session_ttl_secs, u.id))
+        else {
+            tracing::warn!(node_mac = ?mac, "drop: renewal for a session whose account is gone or disabled");
+            return Ok(UserAuthOutcome::Rejected);
+        };
+        check_session_ttl(ttl_secs, self.allow_unbounded_cert_ttl)?;
+        // The lesser of what this session signed in as and what the account
+        // holds now: a promotion reaches a person only through a sign-in, with
+        // the password and any second factor, never through a renewal.
+        let role = if signed_in_as_admin {
+            account_role
+        } else {
+            UserRole::Viewer
+        };
+
+        let (cert, record) = self.sign_user_session(mac, ed, x, ttl_secs, role, account);
+        let (_, persisted) = self.log.mutate_issued(|issued| {
+            // As at login: expired sessions go, and this one is replaced in
+            // place (the MAC is the key's, so it is the same row).
+            issued.retain(|c| !(c.user && c.not_after <= now));
+            match issued.iter_mut().find(|c| c.node_mac == record.node_mac) {
+                Some(existing) => *existing = record,
+                None => issued.push(record),
+            }
+        });
+        persisted?;
+
+        tracing::info!(node_mac = ?mac, ?role, ttl_secs, "renewed a user session certificate");
+        Ok(UserAuthOutcome::Issued(EnrollData {
+            cert: cert.as_bytes().to_vec(),
+            trust_anchor: self.trust_anchor_bytes(),
+        }))
+    }
+
     fn submit_csr(
         &mut self,
         node_mac: &[u8],
@@ -3052,6 +3118,173 @@ mod tests {
             )
             .unwrap();
         assert!(verified.viewer && !verified.admin && verified.user);
+    }
+
+    // ── Session renewal (design 06 §6 item 4) ───────────────────────────
+
+    /// Sign "ops" in with `seed`'s session key, returning that key.
+    fn session_key(ca: &mut CertAuthority, secret: &[u8], seed: u8) -> [u8; 32] {
+        sign_in(ca, "ops", secret, seed);
+        node_keys(seed).0
+    }
+
+    /// The certificate a renewal issued, verified against the CA's anchor at
+    /// its clock; panics on anything but `Issued`.
+    fn renewed(ca: &mut CertAuthority, ed: &[u8; 32]) -> wayfinder_auth::VerifiedCert {
+        let data = match MeshAuthority::renew_user_session(ca, ed).unwrap() {
+            UserAuthOutcome::Issued(data) => data,
+            other => panic!("expected Issued, got {other:?}"),
+        };
+        TrustAnchor::from_bytes(&data.trust_anchor)
+            .unwrap()
+            .verify_cert(
+                &MembershipCert::from_bytes(&data.cert).unwrap(),
+                wayfinder::wayfinder_auth::Clocked::At(ca.now_unix()),
+            )
+            .expect("a renewed certificate verifies")
+    }
+
+    fn renewal_refused(ca: &mut CertAuthority, ed: &[u8; 32]) -> bool {
+        matches!(
+            MeshAuthority::renew_user_session(ca, ed),
+            Ok(UserAuthOutcome::Rejected)
+        )
+    }
+
+    /// A live session renews under the same keys, for the account's lifetime
+    /// counted from now, with no password and no code.
+    #[test]
+    fn a_live_session_renews_under_the_same_key_from_now() {
+        let (mut ca, secret) = ca_with_user(UserRole::Admin, 900);
+        let ed = session_key(&mut ca, &secret, 2);
+        ca.set_now_unix(800);
+
+        let cert = renewed(&mut ca, &ed);
+        assert_eq!(cert.ed_pubkey, ed);
+        assert_eq!(cert.x_pubkey, node_keys(2).1);
+        assert_eq!(cert.mac, wayfinder_auth::derive_mac(&ed));
+        assert_eq!((cert.not_before, cert.not_after), (800, 800 + 900));
+        assert!(cert.user && cert.admin && !cert.viewer);
+        // The record follows, so revoking the account's sessions still finds it.
+        let row = ca
+            .log
+            .issued()
+            .iter()
+            .find(|c| c.node_mac == cert.mac.0)
+            .unwrap();
+        assert_eq!(row.not_after, 1700);
+        assert_eq!(
+            ca.log.issued().iter().filter(|c| c.user).count(),
+            1,
+            "replaced in place, not added"
+        );
+    }
+
+    /// Past its window a session is no longer a proof of anything: the person
+    /// signs in again.
+    #[test]
+    fn an_expired_session_does_not_renew() {
+        let (mut ca, secret) = ca_with_user(UserRole::Admin, 900);
+        let ed = session_key(&mut ca, &secret, 2);
+        ca.set_now_unix(100 + 900 + 1);
+        assert!(renewal_refused(&mut ca, &ed));
+    }
+
+    /// Ending an account's sessions, the lost-laptop control, ends renewal.
+    #[test]
+    fn a_revoked_session_does_not_renew() {
+        let (mut ca, secret) = ca_with_user(UserRole::Admin, 900);
+        let ed = session_key(&mut ca, &secret, 2);
+        ca.revoke_user_sessions("ops").unwrap();
+        assert!(renewal_refused(&mut ca, &ed));
+    }
+
+    /// An account that is gone renews nothing, even where its session was not
+    /// revoked with it.
+    #[test]
+    fn a_session_whose_account_is_gone_does_not_renew() {
+        let (mut ca, secret) = ca_with_user(UserRole::Viewer, 900);
+        let ed = session_key(&mut ca, &secret, 2);
+        ca.remove_user("ops").unwrap();
+        assert!(renewal_refused(&mut ca, &ed));
+    }
+
+    /// A disabled account renews nothing, even with the session's row left
+    /// unrevoked (a snapshot from before disabling revoked).
+    #[test]
+    fn a_session_of_a_disabled_account_does_not_renew() {
+        let (mut ca, secret) = ca_with_user(UserRole::Admin, 900);
+        let ed = session_key(&mut ca, &secret, 2);
+        let (_, persisted) = ca.log.mutate_users(|users| users[0].disabled = true);
+        persisted.unwrap();
+        assert!(renewal_refused(&mut ca, &ed));
+    }
+
+    /// A lockout is what an anonymous guesser causes (wf-jo9p): it must not
+    /// also end the sessions the account holds.
+    #[test]
+    fn a_locked_account_still_renews_its_live_session() {
+        let (mut ca, secret) = ca_with_user(UserRole::Admin, 900);
+        let ed = session_key(&mut ca, &secret, 2);
+        let (_, persisted) = ca.log.mutate_users(|users| users[0].locked_until = 10_000);
+        persisted.unwrap();
+        ca.set_now_unix(800);
+        assert_eq!(renewed(&mut ca, &ed).not_after, 1700);
+    }
+
+    /// A promotion does not reach a session signed in as a viewer: admin is
+    /// granted only by a sign-in, with the password and any second factor, so
+    /// a stolen viewer session cannot become an admin one by renewing.
+    #[test]
+    fn a_viewer_session_stays_a_viewer_after_a_promotion() {
+        let (mut ca, secret) = ca_with_user(UserRole::Viewer, 900);
+        let ed = session_key(&mut ca, &secret, 2);
+        let (_, persisted) = ca.log.mutate_users(|users| users[0].role = UserRole::Admin);
+        persisted.unwrap();
+        let cert = renewed(&mut ca, &ed);
+        assert!(!cert.admin && cert.viewer);
+        let row = ca
+            .log
+            .issued()
+            .iter()
+            .find(|c| c.node_mac == cert.mac.0)
+            .unwrap();
+        assert!(
+            !row.admin && row.viewer,
+            "the record keeps the viewer bound too"
+        );
+    }
+
+    /// An admin session renews as an admin while the account is one. (A
+    /// demotion revokes the account's sessions, so it never gets here.)
+    #[test]
+    fn an_admin_session_renews_as_an_admin() {
+        let (mut ca, secret) = ca_with_user(UserRole::Admin, 900);
+        let ed = session_key(&mut ca, &secret, 2);
+        let cert = renewed(&mut ca, &ed);
+        assert!(cert.admin && !cert.viewer);
+    }
+
+    /// A device certificate is not a session, and a key with nothing on file
+    /// is not one either: neither is renewed here.
+    #[test]
+    fn only_a_session_renews() {
+        let (mut ca, _) = ca_with_user(UserRole::Admin, 900);
+        let (ed, x) = node_keys(3);
+        let mac = wayfinder_auth::derive_mac(&ed);
+        issued_cert(&mut ca, &mac.0, &ed, &x, "");
+        assert!(renewal_refused(&mut ca, &ed), "a device");
+        assert!(renewal_refused(&mut ca, &node_keys(4).0), "a stranger");
+    }
+
+    /// Unserviceable requests are errors, as for a login.
+    #[test]
+    fn a_renewal_needs_a_clock_and_a_whole_key() {
+        let (mut ca, secret) = ca_with_user(UserRole::Admin, 900);
+        let ed = session_key(&mut ca, &secret, 2);
+        assert!(MeshAuthority::renew_user_session(&mut ca, &ed[..31]).is_err());
+        ca.set_now_unix(0);
+        assert!(MeshAuthority::renew_user_session(&mut ca, &ed).is_err());
     }
 
     /// Every wrong-credential path is `Ok(Rejected)`, never `Err`: `Err` is for

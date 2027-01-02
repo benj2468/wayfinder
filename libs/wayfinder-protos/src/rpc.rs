@@ -497,6 +497,16 @@ rpc_table! {
         access: [Admin, SelfKey, Enrollment],
         limit: Login,
     }
+    /// Only a session renews itself, so the tiers are the two a session's
+    /// certificate lands on (plus self-key, admitted everywhere, which has no
+    /// session to renew and is refused by the authority). Not on the
+    /// enrollment tier: a caller with no live session has nothing to renew and
+    /// signs in instead.
+    RenewSession(RenewSessionRequest) {
+        owner: Authority, audit: Mutation,
+        access: [Admin, SelfKey, Viewer],
+        limit: Unmetered,
+    }
     /// Not on the viewer's list, unlike the `List*` requests beside it: it
     /// enumerates the accounts that can administer this mesh.
     ListUsers(ListUsersRequest) {

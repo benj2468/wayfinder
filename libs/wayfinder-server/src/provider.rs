@@ -95,6 +95,25 @@ pub trait MeshAuthority {
         x_pubkey: &[u8],
     ) -> Result<UserAuthOutcome, String>;
 
+    /// Renew the live session certificate bound to `ed_pubkey` (design 06 §6
+    /// item 4): the same keys, a window starting now, the account's current
+    /// session lifetime, and the lesser of the session's role and the
+    /// account's. A viewer session renews as a viewer even after the account
+    /// is promoted: a promotion takes effect only at a fresh sign-in.
+    ///
+    /// No password and no second factor: holding the live session is the
+    /// proof, and, as for [`authenticate_user`](Self::authenticate_user),
+    /// **the transport must have checked that the caller holds `ed_pubkey`**.
+    ///
+    /// A key with no session on file, a session that is expired or revoked,
+    /// and one whose account is gone or disabled are all
+    /// [`UserAuthOutcome::Rejected`], and the client signs in again. A lockout
+    /// from failed sign-ins is not a refusal: anybody who can reach the
+    /// provider can cause one, and it must not end the sessions an account
+    /// already holds. `Err` is for an unserviceable request (clock unset,
+    /// malformed key, a store that cannot be made durable).
+    fn renew_user_session(&mut self, ed_pubkey: &[u8]) -> Result<UserAuthOutcome, String>;
+
     /// The user accounts on file, for an operator listing them.
     ///
     /// Carries no password hash and no TOTP secret; see [`UserAccountData`].
