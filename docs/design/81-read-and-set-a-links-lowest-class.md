@@ -29,12 +29,15 @@ config, and read nowhere:
 The simulator has one more problem, found while writing this. Its routers learn a link's speed only through
 `PyDriver.pace_refloods` (`libs/wayfinder-py/src/driver.rs:134`, the only caller of `set_link_speed` in
 `wayfinder-py`), which `Simulation` calls under arrival timing alone (`scenario.py:566-567`). Under tick timing
-every link is `Medium` to the router. That decides three things, not one:
+every link is `Medium` to the router. That decides four things, not one:
 
 - the lowest class: a LoRa link is `bulk` under tick timing and `normal` under arrival timing
   (`libs/wayfinder/src/lib.rs:1278`);
 - design 52's choice between two links to one neighbour, with auth off (`lib.rs:4046`);
-- which link a next-hop challenge goes out on (`lib.rs:1188-1190`).
+- which links carry routine next-hop challenges: only those as fast as the fastest of *all* the node's
+  challenge-carrying interfaces, whatever neighbours they reach (`lib.rs:1186-1190`, wf-346);
+- which link-quality row a full table drops: `rank` orders rows by speed across all of a node's interfaces
+  (`lib.rs:2117`, `link_quality.rs:128-140`).
 
 So the two timings can pick a different egress link as well as a different lowest class. The sandbox tells its
 router the speed on every run (`libs/wayfinder-sandbox/src/engine.rs:636`) and agrees with arrival timing. §3.5
@@ -129,20 +132,29 @@ restarts. Keeping runtime link features across a board reset is filed as `wf-wqp
   speed alone does nothing to it, since `reflood_window` is read only once `pace_refloods` has turned it on
   (`lib.rs:1036-1050`).
 - **What that moves.** It changes a tick-timing result only where a speed other than `Medium` decides
-  something. I recorded the links of every `Simulation` the scenario scripts build (each script's first
-  `Simulation` under `--seeds 1 --jobs 1`, or `--quick`, plus every `medium=` in `sim/scenarios/` and the tests
-  that give a link a medium):
-  - **Two links of different speeds to one neighbour:** only `ocean_survey.py` (`buoy-1`–`buoy-2`, 6 Mbit/s
-    `fast` air and 10 kbit/s `slow` sea). It runs under arrival timing (`ocean_survey.py:172`), so its routers
-    are already told. No tick-timing scenario has such a pair, so design 52's choice and the challenge link do
-    not move.
-  - **`slow` links under tick timing:** `battery_life`, `crowded_lora`, `hopping_sweep` and `pulse_jam_sweep`.
-    Their lowest class goes from `bulk` to `normal`, which refuses only bulk, and nothing in `sim/` marks a
-    frame bulk (`Simulation.stream` sends unmarked payloads; no DSCP is set anywhere in `sim/src` or
-    `sim/scenarios`). Each has one link per pair, so nothing else moves.
+  something. Three of §1's four consumers compare speeds across a node's interfaces (the challenge link and the
+  row `rank` across all of them, design 52 across those to one neighbour), so the question is per node: does any
+  tick-timing `Simulation` give one node interfaces of different speeds, whatever neighbours they reach? I
+  answered it two ways.
+  - **Measured:** a hook on `Simulation._build_driver` recorded each node's set of interface speeds and the
+    timing, in every process (a `sitecustomize`, so `--jobs` workers count too), while every script in
+    `sim/scenarios/` ran with each `run` cut to 50 ms and a 120 s limit, and while the 21 test files that give a
+    link a medium ran in full (379 passed). The only nodes with mixed speeds were `ocean_survey`'s `buoy-1` and
+    `buoy-2` (`air` fast, `sea` slow), under arrival timing. Every tick-timing node had one speed: `medium`, or
+    `slow` in `battery_life`, `crowded_lora`, `hopping_sweep`, `pulse_jam_sweep` and the tests.
+  - **Read:** the cut runs end early in some scripts (a route not yet formed), so the measurement does not
+    reach every `Simulation` a script builds. Every `medium=` and `Medium(` in `sim/scenarios/` puts one medium
+    on all of its `Simulation`'s links: `shared_lan` in `battery_life`, `crowded_lora`, `hopping_sweep` and
+    `pulse_jam_sweep`, the single `pair` of `red_team.py:4175`, and `red_team.py:4727`, where `lora` gives every
+    one of the four links the same LoRa medium or none. `anti_jam_sweep`'s 1 Mbit/s medium is `medium`, as no
+    medium is. `live_mesh`, `valley_rescue`, `failover` and `ocean_survey` run under arrival timing.
 
-  So no published number depends on it. PR 1 re-runs those four scripts and says in its description whether
-  their output changed, which it should not.
+  So no tick-timing node has interfaces of different speeds: design 52's choice, the challenge link and the row
+  a full table drops do not move, and no published number, the red-team battery's findings included, depends
+  on the change. What moves is the lowest class on the `slow` links above, from `bulk` to `normal`, which
+  refuses only bulk, and nothing in `sim/` marks a frame bulk (`Simulation.stream` sends unmarked payloads; no
+  DSCP is set anywhere in `sim/src` or `sim/scenarios`). PR 1 re-runs those four scripts and says in its
+  description whether their output changed, which it should not.
 - The sandbox's single radio has no per-link settings, so it takes none. It already agrees (§1).
 - At run time a scenario reads and sets it through `ManagementPort`, which serves the same adapter
   (`libs/wayfinder-py/src/driver.rs:57`), so §3.3 is the only code that path needs.
