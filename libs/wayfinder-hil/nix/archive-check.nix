@@ -15,6 +15,17 @@
 # archive carries, which fails unless every board kind the rig can flash has
 # its images there.
 #
+# The host deploy gate's tests (`deploy::tests`, design 49) are left out
+# here: they run `nix/machines/hil-rig/dut/hil-deploy-gate` under `/bin/sh`
+# with `od`, `head`, `wc`, `timeout`, `mv` and the rest of a POSIX userland,
+# which this check withholds on purpose. They need no board, so they run in
+# two places: CI's ordinary `cargo nextest run`, and every rig job, whose
+# default filter (`hil-run.nix`) keeps them. On the rig they rely on
+# `hil-job`'s `runtimeInputs` carrying coreutils, on the Pi's `/bin/sh`, and
+# on an executable ELF the tests can find on `PATH`, in `/bin` or in
+# `/run/current-system/sw/bin` to stand in for an upload. Drop coreutils from
+# `hil-job` and every job reports them as failures against the commit.
+#
 # This does not check the archive's closure: the sandbox already holds the
 # glibc and gcc-lib that `stdenv` and `cargo-nextest` bring, so a run here
 # passes whether or not the archive registers them. `check.sh` checks that
@@ -40,7 +51,8 @@ pkgs.runCommand "hil-archive-runs" { nativeBuildInputs = [ pkgs.zstd ]; } ''
     cargo-nextest nextest run \
       --archive-file ${archive}/wayfinder-hil.tar.zst \
       --workspace-remap ${src} \
-      --run-ignored all >"$log" 2>&1
+      --run-ignored all \
+      -E 'not test(/^deploy::tests::/)' >"$log" 2>&1
   status=$?
   set -e
   cat "$log"
