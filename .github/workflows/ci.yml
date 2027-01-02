@@ -315,6 +315,11 @@ jobs:
           key: ci-passed-${{ github.job }}-workspace-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ci-passed-${{ github.job }}-workspace-
       - run: echo "CI_PASS_DIR=$PWD/.ci-passed" >> "$GITHUB_ENV"
+      # Not skippable: a fuzz workspace is outside `--workspace`, so the pass
+      # marker above cannot see a change that stales its lockfile, and the
+      # root workspace's commands run without `--locked`. It only resolves,
+      # fetching the index and building nothing.
+      - run: scripts/check-locks.sh
       - run: scripts/ci-cached.sh clippy --workspace --extra assets --extra bins --extra .config --extra www/sim/sandbox/presets -- cargo clippy --workspace --all-targets -- -D warnings
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:

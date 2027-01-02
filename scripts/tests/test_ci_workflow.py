@@ -410,3 +410,10 @@ def test_the_sandbox_is_never_built_in_the_shell_that_builds_wayfinder_py():
         )
         assert block, f"no devShells.{shell[1]} in flake.nix"
         assert "shellHook" not in block[0] and "pytestEnv" not in block[0]
+
+
+def test_every_lockfile_is_checked_on_every_build():
+    """Not behind `ci-cached.sh`: its `--workspace` hash does not reach the
+    fuzz workspaces, so a pass marker would skip the very change that stales
+    one (wf-zpmf), and the root workspace's commands run without `--locked`."""
+    assert re.search(r"^\s+- run: scripts/check-locks\.sh$", WORKFLOW, re.MULTILINE)
