@@ -36,28 +36,32 @@ denied half the traffic (`reach_m`).
 
 **Results.** Seeds 0-19 of `RANGES`, at `POWERS_DBM` (5 and 20 dBm; the
 field's radios transmit 14 to 18 dBm), on each of three draws of the OGM
-schedule (`--mac-offset` 0, 1000, 5000). A range is over the three draws. The
-grid was run on the first only: on all three the gateway placement kept under
-`TIE` of the traffic, so no other could have been worse by more. No placement
-tried did worse than beside the gateway, on any field at either power: it kept
-at most 1% of the traffic. At 20 dBm many other spots tie it, so "worst" there means
-"no better". The busiest relay towards the gateway carried a median 43% of
-the field's flows. A 5 dBm jammer beside it kept a median 52-62% (under half on
-8 to 10 of 20 fields): roughly the flows that never crossed the relay, and on
-several fields less, because the jammer also deafens the relay's
-neighbours. Only on 6 to 9 of 20 did clearly more survive than missed the relay
-(`relay_rerouted`), so the mesh routing around the relay is the exception
-here, not the rule. A 20 dBm one kept a median 0% from the same spot and
-under half on all 20. The stand-offs show what power buys: reach. A 5 dBm
-jammer 100 m off the gateway halved traffic on 15 or 16 of 20 fields, at 200 m on
-4 and at 400 m on none. A 20 dBm one did so at 400 m on all 20 and at 800 m
-on 16 or 17. Median kept by stand-off on the second and third draws (0, 100,
-200, 400, 800 m): 5 dBm 0.00, 0.20-0.39, 0.88-0.90, 1.00-1.01, 0.99-1.01;
-20 dBm 0.00, 0.00, 0.00, 0.02-0.03, 0.30. With no jammer at all
-`kept` stays within about 8% of 1, far from these numbers. So on a
-single-gateway mesh what decides the damage is how close to the gateway a
-jammer gets: the busiest relay costs a weak jammer about half the traffic,
-the gateway costs it all of it. A second gateway is the defence this points at;
+schedule (`--mac-offset` 0, 1000, 5000), under design 50's arrival timing at
+the shared segment's 10 ms default delay (`build_simulation`). A range is over
+the three draws. The grid was run on the first only. Beside the gateway was the
+worst placement tried on every field at both powers, with one exception: on
+the second draw a 5 dBm jammer 100 m off seed 17's gateway kept 2% where
+beside it kept 6%. Beside the gateway kept at most 2-6% at 5 dBm and 0% at
+20 dBm. At 20 dBm many other spots tie it, so "worst" there means "no
+better". The busiest relay towards the gateway carried a median 43% of the
+field's flows. A 5 dBm jammer beside it kept a median 64-67% (under half on 8
+of 20 fields): roughly the flows that never crossed the relay, and on several
+fields less, because the jammer also deafens the relay's neighbours. Only on 6
+to 10 of 20 did clearly more survive than missed the relay (`relay_rerouted`),
+so the mesh routing around the relay is the exception here, not the rule. A
+20 dBm one kept a median 0% from the same spot and under half on all 20. The
+stand-offs show what power buys: reach. A 5 dBm jammer 100 m off the gateway
+halved traffic on 13 or 14 of 20 fields, at 200 m on 4 and at 400 m on none. A
+20 dBm one did so at 400 m on all 20 and at 800 m on 14. Median kept by
+stand-off on the first draw (0, 100, 200, 400, 800 m): 5 dBm 0.00, 0.35, 0.91,
+0.99, 1.00; 20 dBm 0.00, 0.00, 0.00, 0.02, 0.33. Under tick timing, on an
+older build, the same sweep gave a relay median of 52-62%, halving at 100 m on
+15 or 16 fields and at 800 m on 16 or 17, and the gateway never beaten: the
+conclusions below hold under both. With no jammer at all `kept` stays within
+about 8% of 1, far from these numbers. So on a single-gateway mesh what
+decides the damage is how close to the gateway a jammer gets: the busiest
+relay costs a weak jammer about a third of the traffic, the gateway costs it
+nearly all of it. A second gateway is the defence this points at;
 the sweep does not model one.
 
 Run: `uv run --group sim python sim/scenarios/jammer_sweep.py [--seeds N]
@@ -82,7 +86,7 @@ from wayfinder_sim.randomise import (
     draw_field,
     relay_load,
 )
-from wayfinder_sim.scenario import MacSeed
+from wayfinder_sim.scenario import MacSeed, Simulation
 from wayfinder_sim.showcase import Chart, Headline, Series, Showcase, write_showcase
 from wayfinder_sim.sweep import arguments, run_over
 
@@ -292,6 +296,13 @@ def placements(draw: FieldDraw) -> list[Placement]:
     return out
 
 
+def build_simulation(draw: FieldDraw, *, mac_seed: MacSeed = None) -> Simulation:
+    """A fresh run of `draw` on design 50's arrival timing, at the shared
+    segment's 10 ms default transmit delay. `mac_seed` draws its OGM
+    schedule (`FieldDraw.build_simulation`)."""
+    return draw.build_simulation(mac_seed=mac_seed, timing="arrival")
+
+
 def run_placement(
     draw: FieldDraw,
     placement: Placement | None,
@@ -303,7 +314,7 @@ def run_placement(
     jammer on at `placement` (none if `None`), and measure delivery before
     and during. `mac_seed` draws the run's OGM schedule
     (`FieldDraw.build_simulation`)."""
-    sim = draw.build_simulation(mac_seed=mac_seed)
+    sim = build_simulation(draw, mac_seed=mac_seed)
     flows = [
         sim.stream(
             n,
@@ -474,7 +485,8 @@ def showcase(results: Sequence[FieldResult], *, seeds: int) -> Showcase:
             ),
         ],
         summary=(
-            "On every drawn field no spot did worse than beside the gateway. A "
+            f"On {gw_worst} of {len(results)} runs no spot beat beside the "
+            "gateway. A "
             f"{weak:.0f} dBm jammer {STANDOFFS_M[0]:.0f} m off the gateway halves "
             f"traffic on {w_reach[STANDOFFS_M[0]]} of {n} fields; a {strong:.0f} dBm "
             f"one {far:.0f} m off does on {s_reach[far]}."
