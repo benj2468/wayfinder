@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::mem::size_of;
@@ -43,8 +44,8 @@ impl PortConfig {
     }
 }
 
-/// Opaque identifier for a port on a [`Switch`].
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+/// Opaque identifier for a port on a [`Switch`]. Ordered, so the switch steps its ports in the order they were added.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PortId(u32);
 
 /// The two channel endpoints a node uses to talk to a switch port: an `egress`
@@ -139,7 +140,7 @@ pub struct Switch<Ident> {
     // Random Number generator
     rng: StdRng,
     // Ports connected to the switch
-    ports: HashMap<PortId, Port>,
+    ports: BTreeMap<PortId, Port>,
     // Taps that we have registered on the switch for monitoring data in the application/test
     taps: HashMap<PortId, Vec<TapConfig>>,
     // Ident address mapping of port
@@ -168,7 +169,7 @@ where
     pub fn new() -> Self {
         Self {
             name: String::new(),
-            ports: HashMap::new(),
+            ports: BTreeMap::new(),
             taps: HashMap::new(),
             ident_map: HashMap::new(),
             hub: None,

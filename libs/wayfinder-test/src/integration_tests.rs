@@ -34,6 +34,8 @@ use zerocopy::IntoBytes;
 use crate::Direction;
 use crate::prelude::*;
 use crate::switch::PortComms;
+use crate::switch::PortConfig;
+use crate::switch::PortId;
 use crate::switch::TapConfig;
 use crate::test_router::parse_frame;
 use wayfinder::batman::wire::BATMAN_VERSION;
@@ -2337,7 +2339,7 @@ fn assert_forwarding_graph_loop_free(h: &TestHarness) {
     let by_ident: std::collections::HashMap<Mac, &TestRouter> = h
         .machines
         .values()
-        .map(|m| (m.router().self_ident(), m))
+        .map(|m| (m.router().self_ident(), &**m))
         .collect();
 
     let sources: Vec<Mac> = by_ident.keys().copied().collect();
@@ -6373,7 +6375,7 @@ fn a_node_enrolled_on_a_quiet_mesh_is_routed_to_promptly() {
                     .originator_table()
                     .any(|r| r.best_next_hop.is_some())
             };
-            while !harness.machines.values().all(routed) {
+            while !harness.machines.values().all(|m| routed(m)) {
                 assert!(harness.clock < enrolled + Duration::from_secs(100));
                 harness.trickle_step();
             }
@@ -6450,7 +6452,7 @@ fn a_node_unlocked_by_policy_is_routed_to_promptly() {
                     .originator_table()
                     .any(|r| r.best_next_hop.is_some())
             };
-            while !harness.machines.values().all(routed) {
+            while !harness.machines.values().all(|m| routed(m)) {
                 assert!(harness.clock < unlocked + Duration::from_secs(100));
                 harness.trickle_step();
             }
@@ -6461,4 +6463,81 @@ fn a_node_unlocked_by_policy_is_routed_to_promptly() {
         waits.iter().all(|w| *w < Duration::from_secs(5)),
         "time from unlocking to routes both ways: {waits:?}"
     );
+}
+
+/// Every frame one switch saw: the port, whether it was entering the switch,
+/// and the bytes.
+type FrameTrace = Vec<(PortId, bool, Vec<u8>)>;
+
+/// Build the same lossy two-switch mesh, converge it and run a few more OGM
+/// rounds, and return every frame each switch saw, in order, per switch.
+///
+/// The switches' RNGs are fixed-seed, so the only thing left to differ
+/// between two builds is the order the harness steps machines, switches and
+/// ports in.
+fn frame_trace_of_a_lossy_mesh() -> Vec<(String, FrameTrace)> {
+    let mut config = TestConfig::default();
+    config.switches.push(TestSwitchConfig::shared("air"));
+    config.switches.push(TestSwitchConfig::shared("cable"));
+    for i in 0..6 {
+        let mut links = vec![LinkConfig::test("air")];
+        if i % 2 == 0 {
+            links.push(LinkConfig::test("cable"));
+        }
+        config.machines.push(TestMachineConfig {
+            name: format!("m{i}"),
+            wayfinder: Config {
+                links,
+                ..Default::default()
+            },
+        });
+    }
+    let mut h = config.validate().unwrap();
+    let mut traces = Vec::new();
+    let mut names: Vec<String> = h.switches.keys().cloned().collect();
+    names.sort();
+    for name in names {
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let switch = h.switches.get_mut(&name).unwrap();
+        for port in switch.port_ids() {
+            switch.update_port(port, PortConfig::new(0.2, 0.2)).unwrap();
+            let trace = trace.clone();
+            switch
+                .add_tap(
+                    port,
+                    TapConfig::new(move |meta| {
+                        trace.lock().unwrap().push((
+                            meta.id,
+                            meta.direction == Direction::ToSwitch,
+                            meta.data.to_vec(),
+                        ));
+                        true
+                    }),
+                )
+                .unwrap();
+        }
+        traces.push((name, trace));
+    }
+    h.run_trickle(Duration::from_secs(1), Duration::from_secs(20));
+    traces
+        .into_iter()
+        .map(|(name, t)| (name, std::mem::take(&mut *t.lock().unwrap())))
+        .collect()
+}
+
+/// wf-ssyp: two harnesses built from one config and driven the same way put
+/// the same frames on the wire in the same order, so a failing routing test
+/// reproduces when it is run again.
+#[test]
+fn the_same_config_run_twice_gives_the_same_frames() {
+    setup();
+    let first = frame_trace_of_a_lossy_mesh();
+    assert!(first.iter().all(|(_, t)| !t.is_empty()), "no traffic seen");
+    for _ in 0..4 {
+        let again = frame_trace_of_a_lossy_mesh();
+        for ((name, a), (_, b)) in first.iter().zip(&again) {
+            assert_eq!(a.len(), b.len(), "{name}: frame counts differ");
+            assert!(a == b, "{name}: frame sequences differ");
+        }
+    }
 }
