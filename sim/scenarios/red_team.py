@@ -3969,9 +3969,17 @@ place of the certificate (lazy cert distribution)."""
 
 OUTSIDER_DISTANCES_M = (250.0, 1500.0, 2500.0, 5000.0)
 """Where the outsider stands, measured from `hq` along the line to `field`
-(500 m away). 250 m is between the two members; 1500 m and 2500 m are in
-range of both but far enough that a member's own frame out-powers the
-outsider's by the capture margin; 5000 m is out of range of both."""
+(500 m away). 250 m is between the two members. 1500 m and 2500 m are in
+range of both, and 5000 m is out of range of both.
+
+Only 2500 m is far enough for capture to protect both directions. The medium
+sums every junk frame that overlaps a reception (`Medium.capture_db`, 6 dB).
+At 1500 m the outsider is 1000 m from `field`, so at `field` `hq`'s frames are
+only 6.02 dB stronger than one junk frame. A 260-byte advert from `hq`
+overlapped by two junk frames is lost. At 20 Hz that is every advert of the
+flooded minute, on every seed measured (0, 1, 2, 11 and 24). At 2500 m the
+same adverts arrive (12 dB). `field`'s data still reaches `hq` at 1500 m
+(9.5 dB)."""
 
 OUTSIDER_RATES_HZ = (1.0, 5.0, 20.0)
 """Frames per second of junk. On this link 20 Hz takes about two thirds
@@ -4401,8 +4409,17 @@ def attack_outsider_from_range_spends_airtime(
     What would be a gap is a cost beyond that. Delivery must come back once
     the flood stops, because nothing the outsider sent may leave state
     behind. And an outsider out of range of both members, or far enough away
-    that their own frames capture over it, must cost nothing. Both hold on
-    every seed of `OUTSIDER_SEEDS`; the table reports each point's worst seed.
+    that their own frames capture over it in both directions (2500 m on, see
+    `OUTSIDER_DISTANCES_M`), must cost nothing. Both hold on every seed of
+    `OUTSIDER_SEEDS`; the table reports each point's worst seed.
+
+    1500 m is not such a point. There the outsider destroys every advert `hq`
+    sends to `field` during the flood, as a jammer with the same duty would.
+    `field` keeps its route to `hq` only for as long as its last advert
+    lasts, so delivery under fire there depends on when `field` last heard an
+    advert. On seed 11 that was at 19.7 s: it missed the adverts at 39 s, 61 s
+    and 94 s to its own frames sent at the same moment (wf-cr8r). So the route
+    aged out at 152.7 s and `field` delivered 53% of that minute.
 
     Each minute is judged against the same minute of the same seed with no
     flood, because the members can lose frames after a good quiet minute with
@@ -4424,7 +4441,7 @@ def attack_outsider_from_range_spends_airtime(
         return r.after / calm[r.seed].after
 
     recovered = all(after(r) >= 0.9 for r in runs)
-    captured = all(under_fire(r) >= 0.9 for r in runs if r.distance_m >= 1500.0)
+    captured = all(under_fire(r) >= 0.9 for r in runs if r.distance_m >= 2500.0)
     denied = [r for r in runs if under_fire(r) < 0.9]
 
     def cell(d: float, rate: float) -> str:
