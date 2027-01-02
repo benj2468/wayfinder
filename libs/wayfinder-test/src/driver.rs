@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -123,9 +124,9 @@ impl MachineSpec {
 #[derive(Default)]
 pub struct TestHarness {
     /// The switches (shared media) in the topology, keyed by name.
-    pub switches: HashMap<String, Switch<Mac>>,
+    pub switches: BTreeMap<String, Switch<Mac>>,
     /// The mesh nodes in the topology, keyed by machine name.
-    pub machines: HashMap<String, TestRouter>,
+    pub machines: BTreeMap<String, Box<TestRouter>>,
     /// Virtual clock driving the mesh.  [`poll`](Self::poll) sets it to the
     /// instant it is given, and [`tick`](Self::tick) stamps that same instant on
     /// every frame it processes, so received originator records age against the
@@ -379,7 +380,7 @@ impl TestHarness {
         self.links.insert(name.to_string(), handles);
         let mut router = TestRouter::new(spec.mac, interfaces, spec.trickle.clone());
         spec.apply_features(&mut router);
-        self.machines.insert(name.to_string(), router);
+        self.machines.insert(name.to_string(), Box::new(router));
         // The reborn node holds different ports than the one it replaced, so
         // any star it hubs has to be re-pointed at them.
         self.rewire_hubs();
@@ -611,7 +612,10 @@ impl TestConfig {
             spec.apply_features(&mut router);
             h.specs.insert(machine.name.clone(), spec);
             h.links.insert(machine.name.clone(), handles);
-            if h.machines.insert(machine.name.clone(), router).is_some() {
+            if h.machines
+                .insert(machine.name.clone(), Box::new(router))
+                .is_some()
+            {
                 return Err(format!(
                     "Machine '{}' is defined multiple times",
                     machine.name
