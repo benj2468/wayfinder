@@ -448,13 +448,19 @@ concern, through the same sink as everything else, and are never forwarded.
 `libs/wayfinder-linksec` departs from the text above in eight places. Each is
 the rule the crate follows, and its tests pin it.
 
-1. **A repeated `KeyReq` or `KeyResp` is ignored; nothing is cached or
-   resent.** A recorded message must cost no airtime on any later day, and a
-   cache of answers is per-request state a forger can fill. What it costs: a
-   lost answer is recovered only by the requester's own retry, after
-   `RETRY_MS` (5 s) and under a new nonce. Each interface's budget holds one
-   spare request and one spare answer beyond one per neighbour, so that retry
-   is not refused even when the node has a single neighbour (wf-qft1).
+1. **The last `KeyReq` answered, and a repeated `KeyResp`, are ignored;
+   nothing is cached or resent.** A cache of answers is per-request state a
+   forger can fill. What it costs: a lost answer is recovered only by the
+   requester's own retry, after `RETRY_MS` (5 s) and under a new nonce. Each
+   interface's budget holds one spare request and one spare answer beyond one
+   per neighbour, so that retry is not refused even when the node has a single
+   neighbour (wf-qft1). The spare is one per interface, shared by every
+   neighbour and spendable by a frame forged from any neighbour's MAC: when
+   several neighbours key at once (a rebooted hub), only the first lost message
+   is asked for again at 5 s, and the rest wait for the refill (wf-1q5e, filed
+   on #739). An older recorded `KeyReq` than the last one answered *is*
+   answered again, so two recorded requests replayed in turn hold a
+   neighbour's answer budget at zero (wf-q5nc).
 2. **A certificate from a MAC that is not a neighbour on that interface is
    answered at most once per refill period and interface**, with no peer
    slot, no budget, no request of ours and no place in the certificate cache.

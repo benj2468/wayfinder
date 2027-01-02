@@ -19,9 +19,13 @@ An outsider can cause the same delay on demand (design 27 §4.3.1 item 8): while
 
 Each interface's request and answer budgets now hold one spare beyond one per
 certified neighbour (`SPARE` and `budget_cap` in
-`libs/wayfinder-linksec/src/lib.rs`), refilled with the rest. A lost KeyResp
-or third message is asked for again after `RETRY_MS` (5 s), not after the
-5-minute refill; the forged-answer case recovers the same way. Tests:
+`libs/wayfinder-linksec/src/lib.rs`), refilled with the rest. One lost KeyResp
+or third message per interface is asked for again after `RETRY_MS` (5 s), not
+after the 5-minute refill; the forged-answer case recovers the same way. The
+spare is shared by every neighbour on the interface, so when several
+neighbours key at once only the first loss recovers at 5 s and the rest wait
+for the refill: that multi-neighbour case is wf-1q5e (filed on #739), not
+closed here. Replaying older recorded requests is wf-q5nc. Tests:
 `a_lost_answer_is_asked_for_again_after_the_retry_window`,
 `a_lost_third_message_is_asked_for_again_after_the_retry_window` and the
 rewritten `a_forged_answer_voids_one_carrying_a_certificate_we_do_not_hold`
