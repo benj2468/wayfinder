@@ -14,4 +14,4 @@ updated_at: 2027-01-02T06:09:06Z
 
 ## Summary of Changes
 
-Regenerated `libs/ieee802154/fuzz/Cargo.lock` with `cargo update --workspace` (+397/-16). `cargo check --locked` passes in that workspace. Done in the wf-zpmf PR because its new gate cannot pass while this lockfile is stale; `scripts/check-fuzz-locks.sh` now keeps it current.
+Regenerated `libs/ieee802154/fuzz/Cargo.lock` with `cargo update --workspace` (+397/-16). `cargo check --locked` passes in that workspace. Done in the wf-zpmf PR because its new gate cannot pass while this lockfile is stale; `scripts/check-locks.sh` now keeps it current.

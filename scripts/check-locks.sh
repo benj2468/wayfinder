@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
-# Fails if any `libs/*/fuzz` workspace's Cargo.lock no longer matches its
-# manifests. No CI job builds a fuzz workspace, so without this a PR that
-# changes a fuzzed crate's dependencies leaves that lockfile stale unnoticed
-# (wf-zpmf). `cargo update --workspace --locked` resolves without downloading
+# Fails if any tracked Cargo.lock no longer matches its manifests. Two kinds go
+# stale unnoticed otherwise: no CI job builds a `libs/*/fuzz` workspace
+# (wf-zpmf), and the root workspace's and wayfinder-py's CI commands run
+# without `--locked`, so cargo rewrites a stale lockfile on the runner and the
+# job passes. `cargo update --workspace --locked` resolves without downloading
 # or building anything, and refuses to write the lockfile.
 #
 # Run from the repository root. To fix a stale one, run the same command
 # without `--locked` in that directory.
 set -uo pipefail
 
-shopt -s nullglob
-dirs=(libs/*/fuzz)
-if [ ${#dirs[@]} -eq 0 ]; then
-	echo "no libs/*/fuzz workspace found; run this from the repository root" >&2
+# Exact name only: `nix/esp-toolchain/library-Cargo.lock` is a vendored std
+# lock with no manifest beside it.
+mapfile -t locks < <(git ls-files | grep -E '(^|/)Cargo\.lock$')
+if [ ${#locks[@]} -eq 0 ]; then
+	echo "no tracked Cargo.lock found; run this from the repository root" >&2
 	exit 1
 fi
 
 stale=()
-for dir in "${dirs[@]}"; do
+for lock in "${locks[@]}"; do
+	dir=$(dirname "$lock")
 	if ! (cd "$dir" && cargo update --workspace --locked --quiet); then
 		stale+=("$dir")
 	fi
@@ -29,4 +32,4 @@ if [ ${#stale[@]} -ne 0 ]; then
 	done
 	exit 1
 fi
-echo "every fuzz lockfile is current (${#dirs[@]} checked)"
+echo "every lockfile is current (${#locks[@]} checked)"
