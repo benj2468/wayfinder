@@ -542,6 +542,7 @@ async fn main() -> anyhow::Result<()> {
         check_encryption(
             encryption,
             config.auth.is_some() || settings.identity.is_some(),
+            config.server.is_some(),
             config.local_egress.as_ref(),
         )?;
     }
@@ -1515,13 +1516,21 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Refuse to start with encryption where it could not be what was asked for.
+///
+/// A node with no certificate yet starts if it has a management server, since
+/// `SetAuth` can enrol it there: until then the engine has no mesh and seals
+/// nothing, so no unicast passes, in either mode (design 70 §7).
 fn check_encryption(
     encryption: EncryptionConfig,
     has_certificate: bool,
+    has_server: bool,
     egress: Option<&LocalDistributionMechanism>,
 ) -> anyhow::Result<()> {
-    if !has_certificate {
-        bail!("encryption needs a membership certificate: configure `auth`, or enroll this node");
+    if !has_certificate && !has_server {
+        bail!(
+            "encryption needs a membership certificate: configure `auth`, or a management \
+             server to enroll this node over"
+        );
     }
     match egress {
         Some(LocalDistributionMechanism::Tap(_)) => {}
