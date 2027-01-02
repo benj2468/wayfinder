@@ -7,7 +7,7 @@ priority: low
 tags:
     - agent::routing
 created_at: 2026-12-30T14:17:02Z
-updated_at: 2026-12-31T13:53:59Z
+updated_at: 2027-01-02T08:04:03Z
 ---
 
 🤖 **ml-engineer**: found while measuring design 71 on the built router (`wf-izh1`), with `sim/scenarios/shared_relay.py`.
@@ -46,3 +46,25 @@ So this is an accepted limit measured at a rate, not a bug against the spec: §5
 **Pinned by** `sim/tests/test_shared_relay.py::test_senders_behind_a_lossy_relay_do_not_loop` (`known_bug`): five senders, lossy relay, arrival, seed 2, to 90 s. The seed and window are tied to one OGM schedule, so a router change that moves the timing can make it pass without closing the case.
 
 **Still open after #643.** Seed 2 stopped looping, as the line above warned it might, but the case did not close: five senders, lossy relay, to 150 s, loop 0.3% and 0.1% of packets on seeds 0 and 1, and six senders 0.06-0.58% on seeds 0-5 (0.17-0.42% on `main`). The pin moved to seed 0.
+
+
+## Tried in wayfinder-test (2027-01-02, main at 04803c72)
+
+🤖 **routing-engineer**: **it did not reproduce in 72 runs of the synchronous harness, with clock steps of 20, 5 and 1 ms.** The harness has the shape of `nodes_that_share_a_failing_relay_do_not_loop` (senders on one shared `air` switch, `n` on `air` and `cable`, `d` on `cable`, signed, every sender tracking, Trickle 1-2 s, 25 s warm-up), with each sender sending 5 packets a second to `d` from 30 s to 150 s. A packet counts as looped when one radio puts it on `air` twice. The 24 configurations ran three times each, and a run differs from one invocation to the next for two reasons, both `HashMap` iteration order, which is seeded per process. The scratch test seeds each `cable` port's loss pattern by its index in `Switch::port_ids` (`libs/wayfinder-test/src/switch.rs:262`, `self.ports.keys()`), so which of `n`'s and `d`'s ports gets which pattern changes. And `TestHarness::tick` steps `self.machines.values_mut()` and `self.switches.values_mut()` (`libs/wayfinder-test/src/driver.rs:180`, `:184`), so the order nodes take delivery and emit within a step changes too (filed as `wf-ssyp`). The 72 runs are therefore 72 draws of loss pattern and node order, not 3 repeats of 24 fixed configurations. None of them looped:
+
+| senders | arm | clock step | send phase | looped | runs where senders relayed for each other |
+|---|---|---|---|---|---|
+| 5, 6 | reports lost (every `DeliveryReport` on `cable` spoiled) | 20, 5, 1 ms | 2 offsets | 0 of 2,999 to 3,600 | 0 of 36 |
+| 5, 6 | lossy relay (60% of the `UnicastTracked` frames put on `cable` spoiled, xorshift) | 20, 5, 1 ms | 2 offsets | 0 of 2,999 to 3,600 | 8 of 36 |
+
+**The moves happen in some runs.** Two counts show it. *Relayed* is the number of times a radio put a packet on `air` that another radio had already sent. *Hop-steps* is the number of (clock step, sender) pairs at which `resolve_route` toward `d` named another sender. In the 8 runs above, 225 to 346 packets were relayed from one sender to another, and hop-steps ranged from 1,762 (20 ms step) to 56,281 (1 ms step). In the other 64 runs both counts were 0. Which runs relay changes from one invocation to the next, with the loss pattern and node order above. So senders do pick each other and forward for each other here, but in none of the 72 runs did a cycle close.
+
+**Why, probably:** `TestHarness::settle` (`libs/wayfinder-test/src/driver.rs:226`) delivers every frame, re-floods included, before the clock moves. D's new number therefore reaches every sender, from `n` and from each other, at the same virtual instant. No packet is then forwarded while one sender has moved to number 66 and the next still holds 65. The 30-40 ms window the sim traced needs frames that take time to arrive, and the sim shows no loops with `timing="tick"` either. This fits the runs, but they do not show it: nothing here observes a sender holding an older number than its next hop. A finer step only makes the polls finer. It does not spread the deliveries out.
+
+**What to decide:** whether to close the case. Options:
+
+- **(a) recommended: keep it a measured limit at low**, pinned by the sim test above. It costs at most 0.58% of packets, in a layout where the rule already costs 9-44% more sends. In the traced seed the loop ended about 110 ms after it closed (88.118 to 88.227-88.236 s), when the looped paths reached TQ 0.
+- **(b) give the harness a delivery delay per port**, so that a Rust test can pin the case on the virtual clock. That means changing `Switch` and `settle` to queue frames against time. It only pays off if (c) is taken, because the sim already pins the case.
+- **(c) close design 47 §11's open case**, so that a node leaves a hop that brings an older number when a failing hop brings the newest. This changes the routing semantics of design 47 and design 71 §5, so a design doc comes first, and it would need (b) for its test.
+
+The scratch test is in this bean's PR description.
