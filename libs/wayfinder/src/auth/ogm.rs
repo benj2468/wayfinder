@@ -1560,4 +1560,24 @@ mod tests {
             "an expired cert must not remain usable"
         );
     }
+    /// Every node sees a shared choice through the stride at which it meets the
+    /// numbers: one in eight on a link of an eight-link node, and one in
+    /// sixteen while a revocation takes every second OGM there. None of them
+    /// may leave a link long without the certificate, or without the groups.
+    #[test]
+    fn both_kinds_come_by_soon_at_every_stride() {
+        for stride in 1..=2 * crate::MAX_INTERFACES as u32 {
+            for start in 0..19 {
+                let kinds: Vec<bool> = (0..19 * 4)
+                    .map(|n| keeps_certificate(start + n * stride))
+                    .collect();
+                assert!(
+                    kinds
+                        .windows(5)
+                        .all(|w| w.contains(&true) && w.contains(&false)),
+                    "stride {stride} from {start}: {kinds:?}"
+                );
+            }
+        }
+    }
 }
