@@ -99,7 +99,6 @@ impl<
         self.renewal_authority = next.renewal_authority;
         self.pending_renewed_cert = None;
         self.rejudge_self_revocation();
-        self.rearm_cert_announcement();
         tracing::debug!(
             not_after = self.cert.not_after.get(),
             "auth: installed a certificate for the same identity in place"
@@ -422,7 +421,6 @@ impl<
 
         let installed = *cert;
         self.cert = installed;
-        self.rearm_cert_announcement();
         self.outstanding_renewal = None;
         self.pending_renewed_cert = Some(installed);
         self.renewal_replies_accepted = self.renewal_replies_accepted.saturating_add(1);
@@ -1336,37 +1334,6 @@ mod tests {
     /// Node 1's own identity, certified again `[0, valid_to]`.
     fn same_identity(authority: &Authority, valid_to: u64) -> OgmAuth {
         member(authority, 1, mac(1), valid_to)
-    }
-
-    /// On a lazy mesh the first OGM after an in-place renewal carries the full
-    /// new certificate, even though the old one's announcement was spent.
-    /// Without that, neighbours would be sent the fingerprint of a certificate
-    /// none of them holds, and would have to fetch it before verifying this
-    /// node again: the bean's worst case (wf-r3nw).
-    #[test]
-    fn an_in_place_renewal_announces_the_new_certificate_on_a_lazy_mesh() {
-        let authority = Authority::from_seed(&[7; 32], 42);
-        let mut router = enrolled_router(&authority);
-        let auth = router.auth_mut().unwrap();
-        auth.spend_cert_announcement();
-        let (mut buf, len) = bare_ogm(mac(1), 7);
-        let len = auth.augment_ogm_lazy(0, &mut buf, len).unwrap();
-        assert!(
-            find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert).is_none(),
-            "setup: the announcement is spent, so the OGM carries a fingerprint"
-        );
-
-        router.set_auth(same_identity(&authority, 5000));
-
-        let auth = router.auth_mut().unwrap();
-        assert_eq!(auth.cert().not_after.get(), 5000, "renewed in place");
-        let (mut buf, len) = bare_ogm(mac(1), 8);
-        let len = auth.augment_ogm_lazy(0, &mut buf, len).unwrap();
-        assert_eq!(
-            find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert),
-            Some(auth.cert().as_bytes()),
-            "the full new certificate goes out"
-        );
     }
 
     /// An in-place install replaces the renewal authority with the one it

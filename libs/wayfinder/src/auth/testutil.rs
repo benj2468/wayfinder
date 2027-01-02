@@ -247,3 +247,37 @@ pub(crate) fn with_session(auth: &mut OgmAuth, byte: u8) {
         wayfinder_auth::SessionEntropy::from_random_bytes([byte; 32]),
     ));
 }
+
+/// Rewrite the `Cert` record of an OGM built by
+/// [`augment_ogm`](OgmAuth::augment_ogm) into that certificate's `CertFp`, in
+/// place, keeping every other record. Returns the new length.
+///
+/// This is what a node of an older release sends with lazy certificate
+/// distribution on, and what `augment_ogm` itself sends over BLE while a
+/// revocation takes the certificate's room. The signature covers the full
+/// certificate whichever record carries it, so the result still verifies
+/// against a cache that holds it.
+pub(crate) fn to_fingerprint_ogm(buf: &mut [u8], len: usize) -> usize {
+    let mut out = buf[..OGM_HDR].to_vec();
+    let mut off = OGM_HDR;
+    while off < len {
+        let value_len = usize::from(u16::from_be_bytes([buf[off + 2], buf[off + 3]]));
+        let record = &buf[off..off + TVLV_HDR + value_len];
+        if record[0] == TvlvType::Cert.as_u8() {
+            let fp = MembershipCert::from_bytes(&record[TVLV_HDR..])
+                .expect("a well-formed certificate")
+                .fingerprint();
+            out.extend_from_slice(&[TvlvType::CertFp.as_u8(), record[1]]);
+            out.extend_from_slice(&u16::try_from(fp.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(&fp);
+        } else {
+            out.extend_from_slice(record);
+        }
+        off += TVLV_HDR + value_len;
+    }
+    assert!(out.len() < len, "the OGM carried a certificate");
+    let tvlv_len = u16::try_from(out.len() - OGM_HDR).unwrap();
+    out[TVLV_LEN_OFF..TVLV_LEN_OFF + 2].copy_from_slice(&tvlv_len.to_be_bytes());
+    buf[..out.len()].copy_from_slice(&out);
+    out.len()
+}

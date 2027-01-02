@@ -304,13 +304,6 @@ pub(crate) const CERT_REQ_BURST: u8 = 2;
 /// One `CertReq` token returns per this much monotonic time (design 39 §4.1).
 pub(crate) const CERT_REQ_REFILL: Duration = Duration::from_secs(30);
 
-/// Lazy OGMs that carry the full certificate after it changes (design 39 §4.2).
-pub(crate) const CERT_ANNOUNCE_COUNT: u8 = 3;
-
-/// After the announcement, every this-many-th lazy OGM carries the full
-/// certificate (design 39 §4.2).
-pub(crate) const CERT_BEACON_EVERY: u8 = 8;
-
 /// Minimum spacing between retransmissions of the same outstanding
 /// `CertReq` — the requester-side retry backstop for a dropped request or
 /// reply (design doc §3.5): a pending-query list at the responder is the
@@ -409,48 +402,6 @@ impl CertReqBudget {
         }
         self.tokens -= 1;
         true
-    }
-}
-
-/// Where one interface is in the lazy OGM's announce-then-beacon schedule
-/// (design 39 §4.2). Counts only emissions whose augmentation succeeded, since
-/// a failed one suppresses the OGM and an announcement that never went out
-/// must not be spent.
-#[derive(Clone, Copy, Debug)]
-struct CertAnnouncement {
-    /// Full-certificate OGMs still owed since the certificate in force
-    /// changed, or since a member asked for it.
-    remaining: u8,
-    /// Fingerprint OGMs since the last full-certificate one, once the
-    /// announcement is spent.
-    since_beacon: u8,
-}
-
-impl CertAnnouncement {
-    /// The schedule right after the certificate in force changed.
-    const fn armed() -> Self {
-        Self {
-            remaining: CERT_ANNOUNCE_COUNT,
-            since_beacon: 0,
-        }
-    }
-
-    /// Whether this interface's next lazy OGM should carry the full
-    /// certificate.
-    fn due(self) -> bool {
-        self.remaining > 0 || self.since_beacon + 1 >= CERT_BEACON_EVERY
-    }
-
-    /// Record an emission that went out, `full` or as a fingerprint.
-    fn note(&mut self, full: bool) {
-        if full {
-            if self.remaining > 0 {
-                self.remaining -= 1;
-            }
-            self.since_beacon = 0;
-        } else {
-            self.since_beacon = self.since_beacon.saturating_add(1);
-        }
     }
 }
 
@@ -1041,20 +992,6 @@ pub struct OgmAuth<
     /// naming originators faster than this node can learn them. Carried across
     /// a re-auth with the budget it reports on.
     cert_req_budget_denied_rate: crate::RateEstimator,
-    /// Each interface's place in the lazy OGM's announce-then-beacon
-    /// schedule (design 39 §4.2), indexed by the interface the OGM is built
-    /// for.
-    ///
-    /// Per interface, not one count for the node: each interface runs its
-    /// own Trickle timer, and two on the same timing emit alternately, so a
-    /// shared count would put every beacon on one of them and a neighbour
-    /// heard only over the other would never get one. An interface index past
-    /// [`crate::MAX_INTERFACES`] has no slot and always sends the full
-    /// certificate, which is what a non-lazy mesh sends anyway.
-    ///
-    /// **Not** carried across a re-auth: a new `OgmAuth` holds a certificate
-    /// its neighbours may not, so it announces it.
-    cert_announcements: [CertAnnouncement; crate::MAX_INTERFACES],
     /// Per interface, whether its last OGM left out what it otherwise carries,
     /// to make room for a revocation (design 68 §3.4).
     gave_way: [bool; crate::MAX_INTERFACES],
@@ -1333,7 +1270,6 @@ impl<
             cert_reply_tx_rate: crate::RateEstimator::default(),
             cert_req_budget: CertReqBudget::full(),
             cert_req_budget_denied_rate: crate::RateEstimator::default(),
-            cert_announcements: [CertAnnouncement::armed(); crate::MAX_INTERFACES],
             gave_way: [false; crate::MAX_INTERFACES],
             renewal_authority: None,
             outstanding_renewal: None,

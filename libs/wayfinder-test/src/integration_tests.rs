@@ -4049,8 +4049,8 @@ fn diamond_plus_k5_settles_to_i_max() {
 /// -bearing) OGM into its lazy-cert-distribution wire form: the same
 /// `OgmSig` bytes (the signature covers the full cert regardless of which
 /// TVLV shape carries it — see `auth.rs::signed_message`) but with the
-/// `Cert` record replaced by an 8-byte `CertFp` — matching what
-/// `OgmAuth::augment_ogm_lazy` emits directly; built by post-processing
+/// `Cert` record replaced by an 8-byte `CertFp` — matching what a node of an
+/// older release sends with lazy distribution on; built by post-processing
 /// genuine `augment_ogm` output (via the real `MembershipCert::fingerprint()`)
 /// so none of the actual signing logic is duplicated in this test helper.
 fn to_lazy_ogm(buf: &[u8], hdr_len: usize) -> Vec<u8> {
@@ -4186,7 +4186,7 @@ fn cert_fetch_round_trip_resolves_via_seeded_first_hop() {
     }
 
     // Build a real signed OGM from A via `augment_ogm`, then re-encode it as
-    // a fingerprint-only (lazy) OGM, matching what `augment_ogm_lazy` emits.
+    // a fingerprint-only (lazy) OGM, matching what an older release sends.
     let ogm_hdr_len = core::mem::size_of::<BatmanOgmPacket>();
     let mut ogm_buf = vec![0u8; 512];
     let ogm = BatmanOgmPacket {
@@ -4402,6 +4402,38 @@ fn cert_fetch_round_trip_with_real_responder() {
     };
     let lazy_ogm = to_lazy_ogm(&ogm_buf[..ogm_len], ogm_hdr_len);
 
+    // The fetch's on-air lengths, with the 14 B link header. They are pinned
+    // here because no cold mesh fetches since lazy certificates went
+    // (wf-xz06), so `authenticated_frame_lengths_on_the_wire_are_pinned` no
+    // longer sees them; the radio crates' `linksec_overhead_*` tests copy them.
+    let fetch_lengths: Arc<Mutex<std::collections::BTreeSet<(u8, usize)>>> = Arc::default();
+    {
+        let switch1 = harness.switches.get_mut("switch1").unwrap();
+        for port in switch1.port_ids() {
+            let fetch_lengths = fetch_lengths.clone();
+            switch1
+                .add_tap(
+                    port,
+                    TapConfig::new(move |meta| {
+                        let data = meta.data;
+                        let fetch = [
+                            BatmanPacketType::CertReq.as_u8(),
+                            BatmanPacketType::CertReply.as_u8(),
+                        ];
+                        if meta.direction == Direction::ToSwitch
+                            && data.len() > 14
+                            && data[12..14] == DEFAULT_BATMAN_ETHER_TYPE.to_be_bytes()
+                            && fetch.contains(&data[14])
+                        {
+                            fetch_lengths.lock().unwrap().insert((data[14], data.len()));
+                        }
+                        true
+                    }),
+                )
+                .unwrap();
+        }
+    }
+
     let (raw_port, _port_id) = harness.add_switch_port("switch1");
     let wire = build_frame(m1, Mac::BROADCAST, DEFAULT_BATMAN_ETHER_TYPE, &lazy_ogm);
     raw_port.egress.try_send(wire).unwrap();
@@ -4425,6 +4457,13 @@ fn cert_fetch_round_trip_with_real_responder() {
         .own_cert();
     assert_eq!(cached_cert.as_bytes(), a_own_cert.as_bytes());
     assert_eq!(cached_fp, a_own_cert.fingerprint());
+    assert_eq!(
+        *fetch_lengths.lock().unwrap(),
+        std::collections::BTreeSet::from([
+            (BatmanPacketType::CertReq.as_u8(), 243),
+            (BatmanPacketType::CertReply.as_u8(), 179),
+        ])
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -5823,7 +5862,8 @@ fn authenticated_frame_lengths_on_the_wire_are_pinned() {
     let bridged = 14 + BRIDGED_PAYLOAD + 47;
 
     // Lazy certificates are gone (wf-xz06), so a cold mesh sends no
-    // fingerprint-only OGM and no `CertReq`/`CertReply` any more.
+    // fingerprint-only OGM and no `CertReq`/`CertReply` any more: their
+    // lengths are pinned in `cert_fetch_round_trip_with_real_responder`.
     {
         let expected = BTreeSet::from([
             (ogm, 260),
