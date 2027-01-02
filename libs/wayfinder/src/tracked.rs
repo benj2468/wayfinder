@@ -771,6 +771,7 @@ mod tests {
     fn without_a_boot_epoch_data_goes_untracked() {
         let mut router = Router::with_capacities(mac(1));
         assert!(!router.tracks_own_traffic());
+        hear(&mut router, 0, mac(2));
         let packet = send(&mut router, 0, mac(2)).expect("sent");
         assert_eq!(packet[0], BatmanPacketType::Unicast.as_u8());
         assert_eq!(router.tracked_dest_occupancy(), (0, 2));
@@ -783,6 +784,19 @@ mod tests {
         router.set_boot_epoch(EPOCH).expect("first epoch");
         assert!(!router.tracks_own_traffic());
         let mut buf = [0u8; 256];
+        // `hear`, for the default profile: `mac(2)` is a neighbour, not a host
+        // that would be flooded.
+        let header = BatmanUnicastPacket {
+            packet_type: BatmanPacketType::Unicast.as_u8(),
+            version: BATMAN_VERSION,
+            ttl: TTL,
+            dest: mac(1),
+        };
+        let mut bytes = [mac(1).0, mac(2).0].concat();
+        bytes.extend_from_slice(&ETH_P_BATMAN.to_be_bytes());
+        bytes.extend_from_slice(header.as_bytes());
+        let frame = LinkFrame::ref_from_bytes(&bytes).expect("link frame");
+        router.handle_frame(at(0), 0, frame, &mut buf, &mut ());
         let frame = router
             .handle_local(at(0), mac(2), PAYLOAD, &mut buf)
             .expect("sent");
@@ -1088,13 +1102,15 @@ mod tests {
     fn data_with_no_interface_to_leave_on_goes_untracked() {
         let mut pair = Pair::open();
         let mut buf = [0u8; 256];
+        // Unknown to the router, `mac(7)` could be a host behind any node, so
+        // it is flooded (see `crate::hosts`).
         let frame = pair
             .source
             .handle_local(at(0), mac(7), PAYLOAD, &mut buf)
             .expect("built");
         assert_eq!(
             (frame.payload[0], frame.egress),
-            (BatmanPacketType::Unicast.as_u8(), None)
+            (BatmanPacketType::Bcast.as_u8(), None)
         );
         assert_eq!(pair.source.tracked_dest_occupancy(), (0, 2));
     }

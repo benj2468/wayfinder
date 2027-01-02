@@ -2113,12 +2113,22 @@ fn a_loop_opened_by_links_that_stop_sending_data_closes() {
         // With nobody offering a route, `station`'s ages out.
         harness.advance_trickle(stopped + Duration::from_secs(8 * 32));
         assert_eq!(best_hop(&harness, "station", "origin"), None);
-        for sender in fronts.iter().chain(&["station"]) {
+        for sender in fronts {
             harness
                 .get_machine_mut(sender)
                 .send_local(origin, b"nowhere to go");
             assert_eq!(harness.tick(), 0, "{sender} of {count} sent it on");
         }
+        // `station` has forgotten `origin` altogether, so to it `origin` is
+        // any unknown MAC: flooded, as a switch floods one it has aged out,
+        // and never sent as a unicast into the loop.
+        let (now, mut buf) = (harness.clock, [0u8; 256]);
+        let frame = harness
+            .get_machine_mut("station")
+            .router_mut()
+            .handle_local(now, origin, b"nowhere to go", &mut buf)
+            .expect("flooded");
+        assert_eq!(frame.dst, Mac::BROADCAST, "station of {count}");
     }
 }
 
@@ -6420,5 +6430,78 @@ fn a_node_unlocked_by_policy_is_routed_to_promptly() {
     assert!(
         waits.iter().all(|w| *w < Duration::from_secs(5)),
         "time from unlocking to routes both ways: {waits:?}"
+    );
+}
+
+/// A MAC that no node originates: a machine on the far side of a node's
+/// bridged port, such as a laptop plugged into a `RawL2Egress` NIC.
+const BRIDGED: Mac = Mac([0x02, 0, 0, 0, 0, 0x99]);
+
+/// Converge [`line_of_three`] and have `BRIDGED`, behind `machine1`, broadcast
+/// once — an ARP request, say — so the far end can learn where it lives.
+fn line_with_bridged_host() -> (TestHarness, Mac, Mac) {
+    let mut harness = line_of_three();
+    for round in [1, 3, 8, 20] {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+    let m1 = harness.get_machine("machine1").ident;
+    let m3 = harness.get_machine("machine3").ident;
+    harness.get_machine_mut("machine1").send_local_eth(
+        Mac::BROADCAST,
+        &host_frame(Mac::BROADCAST, BRIDGED, b"who-has"),
+    );
+    harness.settle();
+    (harness, m1, m3)
+}
+
+#[test]
+fn a_broadcast_teaches_the_far_end_which_node_fronts_its_source() {
+    let (harness, m1, _) = line_with_bridged_host();
+    let router = harness.get_machine("machine3").router();
+    assert_eq!(router.host_behind(BRIDGED), Some(m1));
+    // A node's own MAC is an originator, never a fronted host.
+    assert_eq!(router.host_behind(m1), None);
+}
+
+#[test]
+fn unicast_to_a_learned_host_is_addressed_to_the_node_fronting_it() {
+    let (mut harness, _, m3) = line_with_bridged_host();
+    let relay_before = harness.get_machine("machine2").local_deliveries().len();
+    harness
+        .get_machine_mut("machine3")
+        .send_local(BRIDGED, b"is-at");
+    harness.settle();
+    let reply = host_frame(BRIDGED, m3, b"is-at");
+    assert!(
+        harness
+            .get_machine("machine1")
+            .local_deliveries()
+            .contains(&reply),
+        "the fronting node hands the frame to its host side",
+    );
+    assert_eq!(
+        harness.get_machine("machine2").local_deliveries().len(),
+        relay_before,
+        "a learned destination is routed, not flooded",
+    );
+}
+
+#[test]
+fn unicast_to_an_unknown_host_is_flooded() {
+    let mut harness = line_of_three();
+    for round in [1, 3, 8, 20] {
+        converge_at(&mut harness, Duration::from_secs(round));
+    }
+    let m3 = harness.get_machine("machine3").ident;
+    harness
+        .get_machine_mut("machine3")
+        .send_local(BRIDGED, b"anyone");
+    harness.settle();
+    assert!(
+        harness
+            .get_machine("machine1")
+            .local_deliveries()
+            .contains(&host_frame(BRIDGED, m3, b"anyone")),
+        "an unknown unicast reaches every node, as a switch floods it",
     );
 }
