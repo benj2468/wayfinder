@@ -1555,8 +1555,10 @@ mod tests {
     /// The mesh this node's tests sign for.
     const MESH: u32 = 0x5741_594e;
 
-    /// Encryption refuses to start with no certificate, and `strict` where
-    /// nothing could be sealed end to end.
+    /// Encryption refuses to start on a node that could never be enrolled (no
+    /// certificate and no management server to take one over `SetAuth`), and
+    /// `strict` where nothing could be sealed end to end. A node that can
+    /// still enrol starts, and seals nothing until it has.
     #[test]
     fn encryption_refuses_what_it_cannot_protect() {
         let raw: LocalDistributionMechanism =
@@ -1567,11 +1569,13 @@ mod tests {
         let check = EncryptionConfig {
             mode: EncryptionMode::Check,
         };
-        assert!(check_encryption(strict, true, Some(&tap)).is_ok());
-        assert!(check_encryption(strict, false, Some(&tap)).is_err());
-        assert!(check_encryption(check, false, Some(&tap)).is_err());
-        assert!(check_encryption(strict, true, Some(&raw)).is_err());
-        assert!(check_encryption(check, true, Some(&raw)).is_ok());
+        assert!(check_encryption(strict, true, false, Some(&tap)).is_ok());
+        assert!(check_encryption(strict, false, true, Some(&tap)).is_ok());
+        assert!(check_encryption(check, false, true, Some(&tap)).is_ok());
+        assert!(check_encryption(strict, false, false, Some(&tap)).is_err());
+        assert!(check_encryption(check, false, false, Some(&tap)).is_err());
+        assert!(check_encryption(strict, true, true, Some(&raw)).is_err());
+        assert!(check_encryption(check, true, true, Some(&raw)).is_ok());
         assert_eq!(sealed_mtu(1400).unwrap(), 1366);
         assert!(sealed_mtu(1300).is_err());
     }
