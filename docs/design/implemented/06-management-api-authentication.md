@@ -446,6 +446,16 @@ this branch — this branch is built on top of it.
    certificate simply dies, and "sign in again" is a tolerable answer for
    `wayfinderctl` and not for a dashboard somebody is watching.
 
+   **The provider half has landed (wf-107):** `RenewSession`. It is simpler
+   than the wording above: the renewal keeps the session's keys, so the TLS
+   handshake that presents the session key is the proof of possession and no
+   signature over a new key is needed, and the issued record's `account_id`
+   (design 14) is the MAC-to-account link. The provider re-issues a live,
+   unrevoked session for a window starting now, with the account's current
+   role and lifetime, while the account is on file and enabled. A lockout does
+   not refuse it, since anybody can cause one. The clients that call it are
+   still to come.
+
    F7 is resolved rather than outstanding — see the note under the finding.
 
    **§8 records what the session layer turned out to be** — the decision taken

@@ -1444,13 +1444,19 @@ where
         // Otherwise an account could take a session under any device's public
         // key, and ending that session would revoke the device. `x_pubkey` is
         // vouched for by the same connection.
-        if let Some(ReqKind::AuthenticateUser(login)) = &request.request
-            && login.ed_pubkey != peer_key
-        {
+        //
+        // A renewal is held to the same rule: it extends the session this
+        // connection proved, and no other.
+        let names_unproven_key = match &request.request {
+            Some(ReqKind::AuthenticateUser(login)) => login.ed_pubkey != peer_key,
+            Some(ReqKind::RenewSession(renew)) => renew.ed_pubkey != peer_key,
+            _ => false,
+        };
+        if names_unproven_key {
             tracing::warn!(
                 key = ?peer_key,
                 %peer_addr,
-                "drop: login naming a session key this connection did not prove"
+                "drop: login or renewal naming a session key this connection did not prove"
             );
             send_response(
                 &mut responses,

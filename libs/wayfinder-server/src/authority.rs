@@ -2271,8 +2271,61 @@ impl MeshAuthority for CertAuthority {
     }
 
     fn renew_user_session(&mut self, ed_pubkey: &[u8]) -> Result<UserAuthOutcome, String> {
-        let _ = ed_pubkey;
-        Ok(UserAuthOutcome::Rejected)
+        // Fail closed without a clock, as a login does: every check below is
+        // against `now`.
+        if self.now_unix() == 0 {
+            return Err(
+                "the authority has no usable clock; cannot issue certificates yet".to_string(),
+            );
+        }
+        let ed = fixed::<32>(ed_pubkey, "ed_pubkey")?;
+        let mac = wayfinder_auth::derive_mac(&ed);
+        let now = self.now_unix();
+
+        // The session's own row: a user's, under this key, in its window and
+        // not revoked. Its `account_id` is the only link back to a person.
+        let session = self.log.issued().iter().find(|c| {
+            c.node_mac == mac.0 && c.user && !c.revoked && now <= c.not_after && c.ed_pubkey == ed
+        });
+        let Some((x, account_id)) = session.and_then(|c| {
+            let x: [u8; 32] = c.x_pubkey.as_slice().try_into().ok()?;
+            Some((x, c.account_id.clone()))
+        }) else {
+            tracing::warn!(node_mac = ?mac, "drop: renewal for no live session");
+            return Ok(UserAuthOutcome::Rejected);
+        };
+        // The account as it is now: gone or disabled ends renewal, and the
+        // role and lifetime are today's. A lockout does not refuse: anybody
+        // can cause one, and it must not end the sessions the account holds.
+        let Some((role, ttl_secs, account)) = self
+            .log
+            .users()
+            .iter()
+            .find(|u| u.id.matches(&account_id) && !u.disabled)
+            .map(|u| (u.role, u.session_ttl_secs, u.id))
+        else {
+            tracing::warn!(node_mac = ?mac, "drop: renewal for a session whose account is gone or disabled");
+            return Ok(UserAuthOutcome::Rejected);
+        };
+        check_session_ttl(ttl_secs, self.allow_unbounded_cert_ttl)?;
+
+        let (cert, record) = self.sign_user_session(mac, ed, x, ttl_secs, role, account);
+        let (_, persisted) = self.log.mutate_issued(|issued| {
+            // As at login: expired sessions go, and this one is replaced in
+            // place (the MAC is the key's, so it is the same row).
+            issued.retain(|c| !(c.user && c.not_after <= now));
+            match issued.iter_mut().find(|c| c.node_mac == record.node_mac) {
+                Some(existing) => *existing = record,
+                None => issued.push(record),
+            }
+        });
+        persisted?;
+
+        tracing::info!(node_mac = ?mac, ?role, ttl_secs, "renewed a user session certificate");
+        Ok(UserAuthOutcome::Issued(EnrollData {
+            cert: cert.as_bytes().to_vec(),
+            trust_anchor: self.trust_anchor_bytes(),
+        }))
     }
 
     fn submit_csr(

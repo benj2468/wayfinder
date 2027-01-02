@@ -35,3 +35,8 @@ Design 06's §7.4 (a provider replica of the user store) is a separate question 
 ---
 
 _Migrated from GitHub issue #107 (deleted after the move to beans, 2026-12-15), opened by benj2468._
+
+## Progress
+
+- 🤖 **security-engineer**, first PR: the provider half. `RenewSession` (wayfinder.proto field 51, answered with an `AuthenticateUserResponse`), on the admin, self-key and viewer tiers. `CertAuthority::renew_user_session` re-issues a live, unrevoked session under **the same keys** for a window starting now, with the account's current role and lifetime, while the account is on file and enabled. A lockout does not refuse it. The transport refuses a renewal naming any key but the one the handshake proved, as it does for a login. So no new signature or domain prefix is needed: the handshake is the proof of possession, and the issued record's `account_id` (design 14) already maps a session back to its account.
+- Left: the clients. `wayfinder-client` and `wayfinderctl` renew inside `SessionMeta::due_renewal`'s window, and the dashboard renews each held session ahead of expiry.
