@@ -390,18 +390,39 @@ async fn stored_session(
     wayfinderctl::session::load(config).unwrap().unwrap()
 }
 
+/// An enrolled provider holding the account `username` (password `hunter2`,
+/// no second factor), and an operator connection to it under the node's own
+/// key.
+///
+/// Enrolled, because only a provider with a trust anchor verifies the session
+/// certificate a renewal is made over: an un-enrolled one admits it at the
+/// enrollment tier, where `RenewSession` is not. On the real clock, because the
+/// transport judges that certificate by it.
+async fn provider_with_account(username: &str) -> (Endpoint, Client) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let endpoint = provider::spawn_provider_at(None, true, true, now).await;
+    let own_key = Identity {
+        seed: [9u8; 32],
+        cert: Vec::new(),
+    };
+    let mut operator = Client::connect_tls(&endpoint.addr, &endpoint.node_key, &own_key)
+        .await
+        .unwrap();
+    operator
+        .create_user(username, "hunter2", false, 0, true)
+        .await
+        .unwrap();
+    (endpoint, operator)
+}
+
 /// **A session inside its renewal window is renewed at its provider** and the
 /// renewed certificate replaces it on disk, under the same keys (wf-107).
 #[tokio::test]
 async fn a_session_due_renewal_is_renewed_and_stored() {
-    let endpoint = spawn_provider(None).await;
-    let mut operator = Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity)
-        .await
-        .unwrap();
-    operator
-        .create_user("rowan", "hunter2", false, 0, true)
-        .await
-        .unwrap();
+    let (endpoint, _operator) = provider_with_account("rowan").await;
     let dir = tempfile::tempdir().unwrap();
     let session = stored_session(&endpoint, dir.path(), "rowan", [5u8; 32]).await;
     let due = session.meta.not_after - 1;
@@ -430,14 +451,7 @@ async fn a_session_due_renewal_is_renewed_and_stored() {
 /// the provider, so a fresh session costs no extra connection.
 #[tokio::test]
 async fn a_fresh_session_is_not_renewed() {
-    let endpoint = spawn_provider(None).await;
-    let mut operator = Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity)
-        .await
-        .unwrap();
-    operator
-        .create_user("rowan", "hunter2", false, 0, true)
-        .await
-        .unwrap();
+    let (endpoint, _operator) = provider_with_account("rowan").await;
     let dir = tempfile::tempdir().unwrap();
     let session = stored_session(&endpoint, dir.path(), "rowan", [5u8; 32]).await;
     let cert = session.cert.clone();
@@ -453,14 +467,7 @@ async fn a_fresh_session_is_not_renewed() {
 /// revoked session is refused by the node it is presented to, not here.
 #[tokio::test]
 async fn a_refused_renewal_keeps_the_stored_session() {
-    let endpoint = spawn_provider(None).await;
-    let mut operator = Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity)
-        .await
-        .unwrap();
-    operator
-        .create_user("rowan", "hunter2", false, 0, true)
-        .await
-        .unwrap();
+    let (endpoint, mut operator) = provider_with_account("rowan").await;
     let dir = tempfile::tempdir().unwrap();
     let session = stored_session(&endpoint, dir.path(), "rowan", [5u8; 32]).await;
     let (cert, due) = (session.cert.clone(), session.meta.not_after - 1);
