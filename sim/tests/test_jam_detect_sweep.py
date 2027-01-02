@@ -53,6 +53,16 @@ def test_the_sweep_draws_static_fields():
     assert RANGES.mobile_fraction == (0.0, 0.0)
 
 
+def test_the_sweep_runs_under_arrival_timing():
+    """Design 50 §4: every run puts a frame on the air when the radio would,
+    at the shared segment's 10 ms default delay."""
+    from jam_detect_sweep import build_simulation
+
+    sim = build_simulation(draw_field(SMALL_SEED, RANGES), mac_seed=0)
+    assert sim.timing == "arrival"
+    assert {link.tx_delay_s for link in sim._links} == {0.010}
+
+
 def test_silent_share_counts_neighbours_not_heard_within_the_window():
     assert silent_share((), window_s=5.0) is None
     assert silent_share((1000.0, 6000.0), window_s=5.0) == 0.5
