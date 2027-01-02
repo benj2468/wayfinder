@@ -3224,13 +3224,35 @@ mod tests {
         assert_eq!(renewed(&mut ca, &ed).not_after, 1700);
     }
 
-    /// The role is the account's now, not the one stamped on the session.
+    /// A promotion does not reach a session signed in as a viewer: admin is
+    /// granted only by a sign-in, with the password and any second factor, so
+    /// a stolen viewer session cannot become an admin one by renewing.
     #[test]
-    fn a_renewal_takes_the_accounts_current_role() {
+    fn a_viewer_session_stays_a_viewer_after_a_promotion() {
         let (mut ca, secret) = ca_with_user(UserRole::Viewer, 900);
         let ed = session_key(&mut ca, &secret, 2);
         let (_, persisted) = ca.log.mutate_users(|users| users[0].role = UserRole::Admin);
         persisted.unwrap();
+        let cert = renewed(&mut ca, &ed);
+        assert!(!cert.admin && cert.viewer);
+        let row = ca
+            .log
+            .issued()
+            .iter()
+            .find(|c| c.node_mac == cert.mac.0)
+            .unwrap();
+        assert!(
+            !row.admin && row.viewer,
+            "the record keeps the viewer bound too"
+        );
+    }
+
+    /// An admin session renews as an admin while the account is one. (A
+    /// demotion revokes the account's sessions, so it never gets here.)
+    #[test]
+    fn an_admin_session_renews_as_an_admin() {
+        let (mut ca, secret) = ca_with_user(UserRole::Admin, 900);
+        let ed = session_key(&mut ca, &secret, 2);
         let cert = renewed(&mut ca, &ed);
         assert!(cert.admin && !cert.viewer);
     }
