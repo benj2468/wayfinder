@@ -1086,7 +1086,8 @@ draws from `Insider.tx_delay_ms` instead, default 0, the worst case;
 `Adversary` transmissions never wait. With no delay at all, every neighbour
 of a sender forwards at the same instant and a dense medium collapses. The
 browser sandbox has only arrival timing; the scenarios here move to it
-one by one (design 50 §4). Moved so far: `failover.py` and `crowded_lora.py`.
+one by one (design 50 §4). Moved so far: `failover.py`, `jammer_map.py` and
+`crowded_lora.py`.
 
 Under arrival timing a node also waits a random time before it answers another
 node's OGM, as every driver shell does (design 61): up to 4 ms, 40 ms or 2 s,
@@ -1105,6 +1106,45 @@ takes over after `TAKEOVER_S`, 3.6 s, against 3.0 to 3.2 s measured with real
 Linux gateways and keepalived. The gateways' own keep-alive messages and ARP are
 not modelled. Give each mesh links of its own, or its nodes hear the others' and
 the meshes merge.
+
+**With real Linux routers.** `sim/scenarios/live_joined.py` runs design 65 §2
+live (see "Real programs over the simulated radios"): two meshes of four
+radios, a host at each far end, and two routers, each a namespace holding one
+node of each mesh, forwarding IPv4 and running `keepalived`. `a` pings `b`
+through whichever router holds the gateway. It needs iproute2, ping and
+keepalived, and root, which a user namespace gives:
+
+```bash
+unshare -rnm sh -c 'mount -t tmpfs none /run && \
+    .venv/bin/python sim/scenarios/live_joined.py --cut-router 20'
+```
+
+`--cut-router 20` powers the active router off, both radios, 20 s in. On seeds
+0 to 4 (45 s runs, pinging every 0.1 s) every reply had TTL 63, one IP hop, the
+median round trip was 8.1 to 8.3 ms, and the longest wait for a reply across the
+cut was 3.1 s on four seeds and 3.7 s on one. The settings that did it:
+
+- **Size each mesh** by design 65 §3: 32 radios on Wi-Fi, Ethernet, UDP, ESP-NOW or
+  open 802.15.4, and 12 on LoRa SF7 (5 to 8 with certificates), routers
+  included.
+- **One IPv4 subnet per mesh.** A host's default route is its mesh's gateway
+  address (`.254` here), which only the active router holds. Routing, not
+  bridging: the mesh has no table of hosts behind a node.
+- **One router is two nodes on one machine**, one per mesh, each with its own
+  radio and TAP device, and `net.ipv4.ip_forward=1`. On NixOS that is two
+  entries under `services.wayfinder.nodes`.
+- **keepalived, one `vrrp_instance` per mesh**, all `state BACKUP` with
+  `nopreempt` and different priorities, `advert_int 1`:
+  - `unicast_peer` set to the other router's address in that mesh, since a
+    multicast advert is flooded to every radio in it;
+  - both instances in one `vrrp_sync_group`, so the router holding one mesh's
+    gateway holds the other's, and a packet never enters by one router and
+    leaves by the other.
+
+  `live_joined.keepalived_conf("x")` prints a working file.
+
+A radio that dies while its machine stays up, and more than two meshes routed
+with Babel or OSPF, were not tried (`wf-y45f`).
 
 **Under water** a link carries sound. `acoustic.AcousticChannel` has a modem's
 range, the absorption that grows with pitch, the sea's noise, and sound's
@@ -1171,9 +1211,10 @@ run's headline depends on the OGM schedule it draws. They take `--seeds` and
   networks deliver 95%, is 14 on each of three sets of 15 networks (seeds 0-14,
   15-29 and 30-44). 10, 11 and 9 of the 15 deliver there. The count for three
   networks in four read 8, 2 and 6, so the page does not quote it.
-- `jammer_map.py` (5 seeds): the strong jammer halves traffic from 47 to 49 of
-  154 positions over seeds 0-9 and 46 to 48 over 10-15. The weak jammer's one
-  position and the strong one's 875 m reach are the same on all sixteen.
+- `jammer_map.py` (5 seeds, arrival timing, on `main` at 04803c7): the strong jammer halves traffic
+  from 46 to 48 of 154 positions over seeds 0-4 (47 to 49 under tick timing).
+  The weak jammer's one position and the strong one's 875 m reach are the same
+  on every seed under both timings.
 - `battery_life.py` (10 seeds, each point): a typical sensor lasts 21.4 to 21.5
   days and spends 95% of its energy listening on every one of seeds 0-19. The
   sweep points move by up to half a day (10 sensors: 20.7 to 21.2 over 0-9).

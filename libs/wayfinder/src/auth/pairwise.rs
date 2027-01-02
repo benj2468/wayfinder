@@ -2684,8 +2684,6 @@ mod tests {
         let mut node = small_node(authority);
         hear_again(&mut node, &mut old, 1);
         hear_again(&mut node, &mut new, 2);
-        old.spend_cert_announcement();
-        new.spend_cert_announcement();
         (old, new, node)
     }
 
@@ -2696,7 +2694,8 @@ mod tests {
         seqno: u32,
     ) -> OgmVerdict {
         let (mut buf, len) = bare_ogm(Mac(peer.cert.node_mac), seqno);
-        let len = peer.augment_ogm_lazy(0, &mut buf, len).expect("augment");
+        let len = peer.augment_ogm(0, &mut buf, len).expect("augment");
+        let len = to_fingerprint_ogm(&mut buf, len);
         node.verify_ogm(&buf[..len])
     }
 
@@ -2727,8 +2726,6 @@ mod tests {
         for (seqno, t) in (3..).zip((220..=940).step_by(120)) {
             node.set_time(Duration::from_secs(t), Clocked::At(t));
             hear_again(&mut node, &mut old, 1);
-            // Never due a full certificate.
-            new.spend_cert_announcement();
             assert_eq!(
                 hears_fingerprint(&mut node, &mut new, seqno),
                 OgmVerdict::Verified,

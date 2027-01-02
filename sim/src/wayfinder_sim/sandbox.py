@@ -60,6 +60,7 @@ from wayfinder_sim.mobility import Static, Vec3
 from wayfinder_sim.node import Node
 from wayfinder_sim.recorder import Recorder
 from wayfinder_sim.scenario import FIXED_MACS, Simulation
+from wayfinder_sim.security import Credential, Mesh
 from wayfinder_sim.traffic import Flow
 
 SCHEMA_VERSION = 1
@@ -183,9 +184,13 @@ def loads(text: str) -> SandboxRun:
     return parse(doc)
 
 
-def parse(doc: Any) -> SandboxRun:
+def parse(doc: Any, *, mesh: Mesh | None = None) -> SandboxRun:
     """Validate a decoded scenario document and build its `Simulation`.
-    Raises `ValueError` naming the field at fault."""
+    Raises `ValueError` naming the field at fault.
+
+    `mesh`, when given, makes it the twin of the engine's `Engine::signed`:
+    every node is enrolled under `mesh`, signs its OGMs and refuses anyone
+    unenrolled. The file carries no key, so the caller brings the root."""
     scenario = _validate(doc)
     radio = scenario["radio"]
     router = scenario["router"]
@@ -211,6 +216,7 @@ def parse(doc: Any) -> SandboxRun:
             mobility=Static(Vec3(n["x"], n["y"], 0.0)),
             trickle=trickle,
             tx_keepalive_interval_ms=router["keepalive_ms"],
+            credential=Credential() if mesh is not None else None,
         )
         for n in scenario["nodes"]
     ]
@@ -233,6 +239,7 @@ def parse(doc: Any) -> SandboxRun:
         nodes,
         links,
         seed=scenario["seed"],
+        mesh=mesh,
         timing="arrival",
         # The Rust engine numbers a file's MACs from one unless it says otherwise.
         mac_seed=FIXED_MACS if scenario["mac_seed"] is None else scenario["mac_seed"],

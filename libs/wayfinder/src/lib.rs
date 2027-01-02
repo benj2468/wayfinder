@@ -5421,12 +5421,8 @@ mod cert_responder {
             tvlv_len: 0,
         };
         buf[..ogm_hdr_len].copy_from_slice(ogm.as_bytes());
-        // Past the full-certificate announcement (design 39 §4.2), which a
-        // receiver would verify without a fetch.
-        orig_auth.spend_cert_announcement();
-        let len = orig_auth
-            .augment_ogm_lazy(0, &mut buf, ogm_hdr_len)
-            .unwrap();
+        let len = orig_auth.augment_ogm(0, &mut buf, ogm_hdr_len).unwrap();
+        let len = auth::testutil::to_fingerprint_ogm(&mut buf, len);
         buf.truncate(len);
         buf
     }

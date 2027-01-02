@@ -1144,13 +1144,9 @@ mod tests {
 
     /// Emit `a`'s next OGM on link 0 into `room` bytes. Returns whether it
     /// carried the full certificate, and how many records.
-    fn emitted(a: &mut OgmAuth<4, 4, 2, 2>, room: usize, lazy: bool) -> (bool, usize) {
+    fn emitted(a: &mut OgmAuth<4, 4, 2, 2>, room: usize) -> (bool, usize) {
         let (mut buf, len) = bare_ogm(mac(2), 1);
-        let len = if lazy {
-            a.augment_ogm_lazy(0, &mut buf[..room], len)
-        } else {
-            a.augment_ogm(0, &mut buf[..room], len)
-        };
+        let len = a.augment_ogm(0, &mut buf[..room], len);
         let tail = &buf[OGM_HDR..len.expect("augment")];
         let full = find_tvlv(tail, TvlvType::Cert).is_some();
         assert_ne!(full, find_tvlv(tail, TvlvType::CertFp).is_some());
@@ -1164,16 +1160,16 @@ mod tests {
     fn a_record_that_does_not_fit_beside_the_certificate_goes_with_its_fingerprint() {
         let mut a = node::<4, 4>();
         says(&mut a, 3, 0, 1, Says::Same);
-        assert_eq!(emitted(&mut a, BLE_ROOM, false), (true, 0));
+        assert_eq!(emitted(&mut a, BLE_ROOM), (true, 0));
 
         learns(&mut a, 9);
-        assert_eq!(emitted(&mut a, BLE_ROOM, false), (false, 1));
-        assert_eq!(emitted(&mut a, BLE_ROOM, false), (true, 0));
-        assert_eq!(emitted(&mut a, BLE_ROOM, false), (false, 1));
+        assert_eq!(emitted(&mut a, BLE_ROOM), (false, 1));
+        assert_eq!(emitted(&mut a, BLE_ROOM), (true, 0));
+        assert_eq!(emitted(&mut a, BLE_ROOM), (false, 1));
 
         says(&mut a, 3, 0, 2, Says::Same);
         for _ in 0..3 {
-            assert_eq!(emitted(&mut a, BLE_ROOM, false), (true, 0), "it has it");
+            assert_eq!(emitted(&mut a, BLE_ROOM), (true, 0), "it has it");
         }
     }
 
@@ -1184,9 +1180,9 @@ mod tests {
         learns(&mut a, 9);
         says(&mut a, 3, 0, 1, Says::Same);
         says(&mut a, 3, 0, 2, Says::Nothing);
-        assert_eq!(emitted(&mut a, BLE_ROOM, false), (false, 1));
-        assert_eq!(emitted(&mut a, BLE_ROOM, false), (true, 0));
-        assert_eq!(emitted(&mut a, BLE_ROOM, false), (true, 0), "it waits");
+        assert_eq!(emitted(&mut a, BLE_ROOM), (false, 1));
+        assert_eq!(emitted(&mut a, BLE_ROOM), (true, 0));
+        assert_eq!(emitted(&mut a, BLE_ROOM), (true, 0), "it waits");
     }
 
     /// The certificate stays when there is room for both.
@@ -1195,19 +1191,7 @@ mod tests {
         let mut a = node::<4, 4>();
         says(&mut a, 3, 0, 1, Says::Same);
         learns(&mut a, 9);
-        assert_eq!(emitted(&mut a, 512, false), (true, 1));
-    }
-
-    /// An announcement that gave way to a record is still owed.
-    #[test]
-    fn a_lazy_announcement_gives_way_to_a_record_and_stays_owed() {
-        let mut a = node::<4, 4>();
-        says(&mut a, 3, 0, 1, Says::Same);
-        learns(&mut a, 9);
-        let full: Vec<_> = (0..8).map(|_| emitted(&mut a, BLE_ROOM, true)).collect();
-        let certs = full.iter().filter(|(full, _)| *full).count();
-        assert_eq!(certs, usize::from(CERT_ANNOUNCE_COUNT), "{full:?}");
-        assert_eq!(full[0], (false, 1), "the record goes first");
+        assert_eq!(emitted(&mut a, 512), (true, 1));
     }
 
     /// How many neighbours `a` reports as differing at second `now`.
