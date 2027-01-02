@@ -4,7 +4,7 @@ ceiling, contention short of collapse leaves the advert load at steady state, an
 closed-form ceilings are upper bounds on what the simulation delivers.
 
 It also pins that arrival timing at LoRa's transmit delay of 0 no longer costs
-delivery, so nothing in design 50 §4 holds the scenario on tick timing."""
+delivery (design 61), which is why the published sweep runs on it (wf-t1ck)."""
 
 from __future__ import annotations
 
@@ -53,11 +53,11 @@ def test_collisions_bind_before_the_duty_cycle_and_scale_as_a_square_root():
 HELD_SEEDS = range(10)
 
 
-def test_the_published_sweep_is_on_tick_timing_at_loras_delay():
+def test_the_published_sweep_is_on_arrival_timing_at_loras_delay():
     sim, _, _ = build_simulation(2, 900.0, seed=0)
-    assert sim.timing == "tick"
+    assert sim.timing == "arrival"
     # Both LoRa drivers send at once (design 50 §3.2), so the scenario's
-    # links carry LoRa's delay of 0, ready for arrival timing.
+    # links carry LoRa's delay of 0.
     assert LORA_TX_DELAY_S == 0.0
     assert all(link.tx_delay_s == LORA_TX_DELAY_S for link in sim.links)
 
@@ -127,3 +127,10 @@ def test_the_page_says_so_when_even_the_smallest_count_fails():
     assert fast["value"] == "<4"
     assert fast["detail"].startswith("1 of 3 random networks deliver")
     assert fast["detail"].endswith("at 4")
+
+
+def test_the_page_no_longer_says_it_is_on_the_older_timing():
+    from wayfinder_sim.showcase import showcase_dict
+
+    method = showcase_dict(showcase(_networks(60.0) + _networks(1800.0)))["method"]
+    assert "older transmit timing" not in method
