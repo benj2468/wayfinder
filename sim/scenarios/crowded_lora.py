@@ -47,15 +47,14 @@ arithmetic checks the simulation.
 **Radio and timing.** It stands for either LoRa radio we drive, a RYLR998
 module (`libs/rylr998`) or a raw SX126x (`libs/lora-link`), both of which
 send the moment they are handed a frame: a transmit delay of 0
-(`LORA_TX_DELAY_S`, design 50 §3.2). The published sweep still runs on
-`timing="tick"`. It was held there under design 50 §4, because under arrival
-timing the gateway and the other sensors answered an advert at the same
-instant and the answers collided at the sensor that sent it (wf-qbii). A node
-now waits a random time first, up to 2 s on LoRa (design 61), and arrival
-timing delivers what tick timing does. Moving the published sweep over is
-wf-t1ck. `--timing arrival` runs it the new way.
+(`LORA_TX_DELAY_S`, design 50 §3.2). The published sweep runs on
+`timing="arrival"`. Design 50 §4 once held it on tick timing, because under
+arrival timing the gateway and the other sensors answered an advert at the
+same instant and the answers collided at the sensor that sent it (wf-qbii). A
+node now waits a random time first, up to 2 s on LoRa (design 61), so that no
+longer holds (wf-t1ck). `--timing tick` runs it the old way.
 
-Run: `uv run --group sim python sim/scenarios/crowded_lora.py [--export DIR] [--timing arrival]`
+Run: `uv run --group sim python sim/scenarios/crowded_lora.py [--export DIR] [--timing tick]`
 """
 
 from __future__ import annotations
@@ -96,9 +95,9 @@ SEED = 0
 LORA_TX_DELAY_S = 0.0
 """Both LoRa drivers send at once, with no listen-before-talk (design 50
 §3.2), so a frame leaves the moment it reaches the head of the queue."""
-TIMING = "tick"
-"""The published sweep's timing: held on tick under design 50 §4 (see the
-module docstring)."""
+TIMING = "arrival"
+"""The published sweep's timing: a node sends when its frame is ready (design
+50), no longer held on tick (see the module docstring)."""
 
 
 def lora_radio() -> FreeSpacePathLoss:
@@ -491,9 +490,7 @@ def showcase(every: Sequence[ChannelRun]) -> Showcase:
             f"{RADIUS_M / 1000:g} km disc at {TX_POWER_DBM:.0f} dBm. Each point warms up for two advert rounds "
             f"and then measures one hour. Routing and data airtime are split by packet type from a "
             f"wiretap on the channel. Each point is the median-delivery run of {networks} networks, each with its "
-            "own sensor sites and advert schedule. "
-            "This showcase is still on the lab's older transmit timing, where a node sends only "
-            "on its own tick, and will be re-measured under the new one."
+            "own sensor sites and advert schedule."
         ),
         charts=[
             Chart(
@@ -607,7 +604,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--timing",
         choices=("tick", "arrival"),
         default=TIMING,
-        help="when a node sends (design 50); the published sweep is held on tick",
+        help="when a node sends (design 50); the published sweep is on arrival",
     )
     args = parser.parse_args(argv)
     wf.init_tracing()
