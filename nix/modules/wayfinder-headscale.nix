@@ -245,7 +245,8 @@ in
 
       owner = lib.mkOption {
         type = lib.types.str;
-        default = "wayfinder";
+        default = cfg.node;
+        defaultText = lib.literalExpression "config.services.wayfinder-headscale.node";
         description = ''
           User the key file is owned by, mode 0400. Must be whoever the node
           service runs as — the key is minted by root talking to Headscale and
