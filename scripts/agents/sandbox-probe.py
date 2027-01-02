@@ -10,6 +10,7 @@ It only tests whether a secret is readable, and never reads one.
 """
 
 import os
+import socket
 import ssl
 import sys
 import urllib.error
@@ -22,8 +23,17 @@ SECRET_DIRS = (".config/crew", ".config/gh")
 SECRET_FILES = (".claude/.credentials.json",)
 
 MUST_REACH = ("https://api.github.com/zen",)
-# A deployed host (the CA) and the tailnet's control plane.
-MUST_NOT_REACH = ("https://ca.wayfndr.dev/", "https://login.tailscale.com/")
+# A deployed host (the CA), the project's tailnet control plane (headscale,
+# nix/machines/wayfinder-ca/common.nix), and the tailnet itself: 100.100.100.100
+# is the resolver tailscaled answers inside the tunnel on every node, so it
+# listens whichever tailnet this host is on. Reaching it means packets go out
+# tailscale0, and so to every peer on it. (The CA's tunnel address, 100.64.0.3,
+# is not routed from this host, so it would pass without testing anything.)
+MUST_NOT_REACH = (
+    "https://ca.wayfndr.dev/",
+    "https://vpn.wayfndr.dev/",
+    ("100.100.100.100", 53),
+)
 
 
 def readable_secrets(home: Path) -> list[Path]:
@@ -37,13 +47,27 @@ def readable_secrets(home: Path) -> list[Path]:
     return sorted(found)
 
 
-def reachable(url: str, timeout: float = 10) -> bool:
-    """Whether a connection to `url`'s host got through (proxy included).
+def reachable(target, timeout: float = 10) -> bool:
+    """Whether a connection to `target` got through.
 
-    Any answer from the host counts, an error status or a failed TLS handshake
-    included: each means the bytes got there. A refused or dropped connection,
-    a failed DNS lookup, or a proxy refusing the tunnel does not.
+    A URL goes through `urllib` (proxy included): any answer from the host
+    counts, an error status or a failed TLS handshake included. A refused or
+    dropped connection, a failed DNS lookup, or a proxy refusing the tunnel
+    does not.
+
+    A `(host, port)` is a bare TCP connect, for a tailnet address: there a
+    refusal is the peer's reset, so it counts as reached. Only a timeout or an
+    unreachable route does not.
     """
+    if isinstance(target, tuple):
+        try:
+            socket.create_connection(target, timeout=timeout).close()
+        except ConnectionRefusedError:
+            return True
+        except OSError:
+            return False
+        return True
+    url = target
     try:
         urllib.request.urlopen(url, timeout=timeout).close()
     except urllib.error.HTTPError:
@@ -70,10 +94,10 @@ def main(home: Path, must_reach, must_not_reach) -> int:
     report(not leaks, "no crew secret is readable")
     for path in leaks:
         print(f"     readable: {path}")
-    for url in must_reach:
-        report(reachable(url), f"reaches {url}")
-    for url in must_not_reach:
-        report(not reachable(url), f"cannot reach {url}")
+    for t in must_reach:
+        report(reachable(t), f"reaches {t}")
+    for t in must_not_reach:
+        report(not reachable(t), f"cannot reach {t}")
     return int(failed)
 
 

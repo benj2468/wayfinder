@@ -90,4 +90,4 @@ def test_an_unroutable_tcp_address_is_not_reached():
 
 
 def test_the_tailnet_check_names_a_tailnet_address():
-    assert ("100.64.0.3", 7700) in probe.MUST_NOT_REACH
+    assert ("100.100.100.100", 53) in probe.MUST_NOT_REACH

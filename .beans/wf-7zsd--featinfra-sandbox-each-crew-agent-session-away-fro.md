@@ -7,7 +7,9 @@ priority: high
 tags:
     - agent::infra
 created_at: 2026-12-30T20:34:22Z
-updated_at: 2026-12-31T14:06:43Z
+updated_at: 2027-01-02T07:32:04Z
+blocked_by:
+    - wf-e4ba
 ---
 
 ## What
@@ -51,4 +53,4 @@ From inside a session, all of these fail:
 
 ## Progress
 
-- 2027-01-02: `scripts/agents/sandbox-probe.py` checks this bean's "Done when" from inside a session. It exits 1 today. crew's half is filed as wf-e4ba, with the bubblewrap binds measured on the host. Under bubblewrap with `/nix` read-only, `nix develop` enters the devShell through the daemon socket, so item 3's second-user fallback is not needed for Nix. What is left here, once crew ships wf-e4ba: the per-role `sandbox` blocks in `scripts/agents/settings*.json`, checked by the probe exiting 0.
+- 2027-01-02: `scripts/agents/sandbox-probe.py` checks this bean's "Done when" from inside a session. It exits 1 today. crew's half is filed as wf-e4ba, with the bubblewrap binds measured on the host. Under raw bubblewrap (`--ro-bind / / --tmpfs $HOME`) with `/nix` read-only, `nix develop` enters the devShell through the daemon socket. That is not yet measured under Claude Code's `sandbox` setting, which restricts Unix sockets by default, so item 3's second-user fallback stays open until it is. What is left here, once crew ships wf-e4ba: the per-role `sandbox` blocks in `scripts/agents/settings*.json`, checked by the probe exiting 0.
