@@ -584,8 +584,8 @@ ring / one left at the end of a number.
   295, 94 and 174; 4 to 7 are unchanged by it.
 
 The rename covers the Rust crates. The dissector and the comment in
-`wayfinder.proto` still say `PrevSender`. The dissector does not show the status
-yet either. Both are filed as a bean.
+`wayfinder.proto` were renamed to `RouteVia` after it, and the dissector shows
+the status, in `wf-v17i`.
 
 **Step 2** is one PR in the security-engineer's lane, `wf-3vay`.
 

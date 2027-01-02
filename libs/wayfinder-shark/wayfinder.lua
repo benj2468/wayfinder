@@ -116,14 +116,14 @@ local WF_TVLV_CERT = 0x80
 local WF_TVLV_ORIGINATOR_SIG = 0x81
 local WF_TVLV_REVOKE = 0x82
 local WF_TVLV_CERTFP = 0x83
-local WF_TVLV_PREV_SENDER = 0x84
+local WF_TVLV_ROUTE_VIA = 0x84
 local TVLV_TYPES = {
 	[BATADV_TVLV_MCAST] = "Multicast Membership",
 	[WF_TVLV_CERT] = "Membership Certificate",
 	[WF_TVLV_ORIGINATOR_SIG] = "Originator Signature",
 	[WF_TVLV_REVOKE] = "Revocation",
 	[WF_TVLV_CERTFP] = "Cert Fingerprint",
-	[WF_TVLV_PREV_SENDER] = "Previous Sender",
+	[WF_TVLV_ROUTE_VIA] = "Route Via",
 }
 
 -- Length of the Ed25519 signature following a CertReq's requester cert (see
@@ -173,7 +173,29 @@ f.tvlv_value = ProtoField.bytes("wayfinder.tvlv.value", "TVLV Value")
 -- deliberately outside the originator's signature. A capture showing this field
 -- equal to the receiving node's own address is that node's re-flood coming back
 -- to it, which is what the receiver drops rather than learning as a path.
-f.tvlv_prev_sender = ProtoField.ether("wayfinder.tvlv.prev_sender", "Previous Sender")
+f.tvlv_route_via = ProtoField.ether("wayfinder.tvlv.route_via", "Route Via")
+-- A RouteVia record's header byte is its route status (design 73 §3.1,
+-- `batman::wire::route_status`), not a format version: 1 says nothing, 2 says
+-- the route is in good order, and the high bit says it was given up, with the
+-- low seven bits of the last address byte of the node that gave it up. Any
+-- other unmarked value reads as saying nothing. `state` is what the status
+-- means, as the status constant it reads as, so a filter need not know the rule.
+local ROUTE_UNSAID = 1
+local ROUTE_IN_ORDER = 2
+local ROUTE_GIVEN_UP = 0x80
+f.route_status = ProtoField.uint8("wayfinder.tvlv.route_status", "Route Status", base.HEX)
+f.route_state = ProtoField.uint8("wayfinder.tvlv.route_status.state", "Route State", base.DEC, {
+	[ROUTE_UNSAID] = "unsaid",
+	[ROUTE_IN_ORDER] = "in good order",
+	[ROUTE_GIVEN_UP] = "given up",
+})
+f.route_given_up_by = ProtoField.uint8(
+	"wayfinder.tvlv.route_status.given_up_by",
+	"Given Up By (low 7 bits of its last address byte)",
+	base.HEX,
+	nil,
+	0x7f
+)
 
 -- Multicast membership announcement: a back-to-back list of group MACs.
 f.mcast_group = ProtoField.ether("wayfinder.tvlv.mcast_group", "Multicast Group")
@@ -445,7 +467,22 @@ local function walk_tvlv(tree, tvb, start, tvlv_len, cap_end)
 		local rec = records:add(f.tvlv_record, tvb(off, shown_end - off))
 		rec:append_text(string.format(" (%s)", TVLV_TYPES[ttype] or string.format("0x%02x", ttype)))
 		rec:add(f.tvlv_type, tvb(off, 1))
-		rec:add(f.tvlv_ver, tvb(off + 1, 1))
+		if ttype == WF_TVLV_ROUTE_VIA then
+			local status = tvb(off + 1, 1)
+			local st = rec:add(f.route_status, status)
+			local state = ROUTE_UNSAID
+			if bit.band(status:uint(), ROUTE_GIVEN_UP) ~= 0 then
+				state = ROUTE_GIVEN_UP
+			elseif status:uint() == ROUTE_IN_ORDER then
+				state = ROUTE_IN_ORDER
+			end
+			st:add(f.route_state, status, state)
+			if state == ROUTE_GIVEN_UP then
+				st:add(f.route_given_up_by, status)
+			end
+		else
+			rec:add(f.tvlv_ver, tvb(off + 1, 1))
+		end
 		rec:add(f.tvlv_vlen, tvb(off + 2, 2))
 
 		if voff + vlen <= cap_end then
@@ -457,8 +494,8 @@ local function walk_tvlv(tree, tvb, start, tvlv_len, cap_end)
 				decode_revoke(rec, tvb, voff, vlen, cap_end)
 			elseif ttype == WF_TVLV_CERTFP then
 				rec:add(f.cert_fp, tvb(voff, vlen))
-			elseif ttype == WF_TVLV_PREV_SENDER and vlen == 6 then
-				rec:add(f.tvlv_prev_sender, tvb(voff, 6))
+			elseif ttype == WF_TVLV_ROUTE_VIA and vlen == 6 then
+				rec:add(f.tvlv_route_via, tvb(voff, 6))
 			elseif ttype == BATADV_TVLV_MCAST then
 				local g = voff
 				while g + 6 <= voff + vlen do

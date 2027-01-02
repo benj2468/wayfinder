@@ -57,7 +57,7 @@ WF_TVLV_CERT = 0x80
 WF_TVLV_OGM_SIG = 0x81
 WF_TVLV_REVOKE = 0x82
 WF_TVLV_CERTFP = 0x83
-WF_TVLV_PREV_SENDER = 0x84
+WF_TVLV_ROUTE_VIA = 0x84
 
 
 def tvlv(tvlv_type: int, value: bytes, version: int = 1) -> bytes:
@@ -251,9 +251,8 @@ def test_certfp_tvlv_decodes(dissect):
     assert result["wayfinder.tvlv.cert_fp"] == fp.hex()
 
 
-def test_prev_sender_tvlv_decodes(dissect):
-    """A WF_TVLV_PREV_SENDER record surfaces the relay's stated upstream as a
-    MAC address.
+def test_route_via_tvlv_decodes(dissect):
+    """A RouteVia record surfaces the relay's stated upstream as a MAC address.
 
     This is the one record a *relay* writes about itself rather than carrying
     on the originator's behalf, so reading it off a capture is how an operator
@@ -262,25 +261,73 @@ def test_prev_sender_tvlv_decodes(dissect):
     rather than learning as a path.
     """
     addr = bytes([0x02, 0, 0, 0, 0, 0x07])
-    frame = ogm_frame(tvlv=tvlv(WF_TVLV_PREV_SENDER, addr))
+    frame = ogm_frame(tvlv=tvlv(WF_TVLV_ROUTE_VIA, addr))
     result = dissect(
         frame,
-        ["wayfinder.tvlv.type", "wayfinder.tvlv.prev_sender"],
+        ["wayfinder.tvlv.type", "wayfinder.tvlv.route_via"],
     )
     assert result["wayfinder.tvlv.type"] == "0x84"
-    assert result["wayfinder.tvlv.prev_sender"] == "02:00:00:00:00:07"
+    assert result["wayfinder.tvlv.route_via"] == "02:00:00:00:00:07"
 
 
-def test_prev_sender_of_wrong_length_falls_back_to_raw_bytes(dissect):
+def test_route_via_of_wrong_length_falls_back_to_raw_bytes(dissect):
     """A malformed record is shown as raw bytes rather than silently dropped.
 
     The dissector guards on a 6-byte value, so a record that is not one MAC
     must still be visible to whoever is debugging why the loop guard is not
     firing.
     """
-    frame = ogm_frame(tvlv=tvlv(WF_TVLV_PREV_SENDER, b"\x01\x02\x03\x04"))
+    frame = ogm_frame(tvlv=tvlv(WF_TVLV_ROUTE_VIA, b"\x01\x02\x03\x04"))
     result = dissect(frame, ["wayfinder.tvlv.value"])
     assert result["wayfinder.tvlv.value"] == "01020304"
+
+
+ROUTE_STATUS_FIELDS = [
+    "wayfinder.tvlv.route_status",
+    "wayfinder.tvlv.route_status.state",
+    "wayfinder.tvlv.route_status.given_up_by",
+    "wayfinder.tvlv.version",
+]
+
+
+@pytest.mark.parametrize(
+    ("status", "state", "given_up_by"),
+    [
+        # Design 73 §3.1: 1 says nothing, 2 is in good order, and any other
+        # unmarked value reads as saying nothing (`batman::wire::route_status`).
+        (1, "1", ""),
+        (2, "2", ""),
+        (0, "1", ""),
+        (5, "1", ""),
+        # The high bit marks the route given up; the low seven bits are those
+        # of the last address byte of the node that gave it up.
+        (0x80 | 0x07, "128", "0x07"),
+        (0xFF, "128", "0x7f"),
+    ],
+)
+def test_route_via_header_byte_is_the_route_status(dissect, status, state, given_up_by):
+    """A RouteVia record's header byte is its route status, not a version.
+
+    Shown as the raw status, what it means (the status constant it reads as:
+    1 unsaid, 2 in good order, 128 given up) and, for a given-up route, the
+    bits naming the node that gave it up. It is not shown as a TVLV version,
+    which would invite reading a mark as a format change.
+    """
+    addr = bytes([0x02, 0, 0, 0, 0, 0x07])
+    frame = ogm_frame(tvlv=tvlv(WF_TVLV_ROUTE_VIA, addr, version=status))
+    result = dissect(frame, ROUTE_STATUS_FIELDS)
+    assert result["wayfinder.tvlv.route_status"] == f"0x{status:02x}"
+    assert result["wayfinder.tvlv.route_status.state"] == state
+    assert result["wayfinder.tvlv.route_status.given_up_by"] == given_up_by
+    assert result["wayfinder.tvlv.version"] == ""
+
+
+def test_other_records_keep_their_version(dissect):
+    """Only RouteVia reads its header byte as a status."""
+    frame = ogm_frame(tvlv=tvlv(WF_TVLV_CERTFP, b"\x00" * 32, version=1))
+    result = dissect(frame, ROUTE_STATUS_FIELDS)
+    assert result["wayfinder.tvlv.version"] == "1"
+    assert result["wayfinder.tvlv.route_status"] == ""
 
 
 def test_walk_handles_cert_sig_then_revoke(dissect):
