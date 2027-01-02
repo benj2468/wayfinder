@@ -18,7 +18,8 @@
 # `services.wayfinder.enable` — it speaks to a node over the management API, so
 # it can equally be pointed at a node on another host — but the common case is
 # running it beside one, where it reuses that node's identity seed and needs no
-# key of its own.
+# key of its own. Each node and the dashboard run as separate users, so none
+# can reach another's files.
 #
 # `services.wayfinder.ethernetAccess` addresses and serves DHCP on a physical
 # NIC the node uses as a `RawL2Egress` local egress (see
@@ -152,10 +153,10 @@ in
         identity, so one machine can be in several meshes. They run only when
         `enable` is set.
 
-        Node `<name>` is the service `<name>`, and its state is in
-        `/var/lib/<name>`. Renaming a node therefore gives it a new, empty
+        Node `<name>` is the service `<name>`, runs as the user `<name>`, and
+        its state is in `/var/lib/<name>`, which only that user can enter. Renaming a node therefore gives it a new, empty
         directory and so a new identity, unless you move the old one. Do not
-        pick the name of another service on the machine.
+        pick the name of another service or user on the machine.
 
         That directory is mounted over `/var/lib/wayfinder` for the service, so
         paths in `config` are the same whatever the node is called:
@@ -381,8 +382,9 @@ in
         description = ''
           The Ed25519 seed the dashboard proves possession of in the management
           TLS handshake. Against a local, un-enrolled node this is the node's
-          own seed — which is why the service runs as the `wayfinder` user, so
-          it can read it without the file being widened.
+          own seed. systemd reads it as root and hands the dashboard a copy
+          (`LoadCredential`), so the file need not be readable by the
+          dashboard's user.
 
           On an enrolled mesh, point this at an admin identity and set `cert`.
         '';
@@ -479,11 +481,16 @@ in
       }
     ))
 
-    (lib.mkIf (wayfinderCfg.enable || wayfinderCfg.web.enable) {
-      users.users.wayfinder = {
+    # Each node runs as its own user, named after it, so a compromised node
+    # cannot read or write another's identity seed or CA state (wf-vyxw). The
+    # shared `wayfinder` group is only what opens `/dev/net/tun`. A node called
+    # `wayfinder` is the user every node shared before, so its files stay its
+    # own.
+    (lib.mkIf wayfinderCfg.enable {
+      users.users = lib.mapAttrs (_: _: {
         isSystemUser = true;
         group = "wayfinder";
-      };
+      }) wayfinderCfg.nodes;
       users.groups.wayfinder = { };
     })
 
@@ -547,18 +554,32 @@ in
                   wayfinderCfg.web.publicProviderAddress != null
                 ) " --public-provider-address ${wayfinderCfg.web.publicProviderAddress}"
               else
-                " --identity ${wayfinderCfg.web.identityPath}"
-                + lib.optionalString (wayfinderCfg.web.cert != null) " --cert ${wayfinderCfg.web.cert}"
+                " --identity %d/identity" + lib.optionalString (wayfinderCfg.web.cert != null) " --cert %d/cert"
             )
             + lib.optionalString (wayfinderCfg.web.nodeKey != null) " --node-key ${wayfinderCfg.web.nodeKey}";
 
           Restart = "always";
           RestartSec = "5s";
 
-          # The same user as the node, so the identity seed under
-          # /var/lib is readable without loosening its mode.
-          User = "wayfinder";
-          Group = "wayfinder";
+          # A uid of its own, which owns no node's files: an exposed dashboard
+          # that is compromised must not read a node's seed or, on a CA, the
+          # mesh root (wf-vyxw). DynamicUser also brings ProtectSystem=strict,
+          # ProtectHome, PrivateTmp and NoNewPrivileges. The static credential
+          # is handed over by systemd (as root) instead, into `%d`.
+          DynamicUser = true;
+          LoadCredential = lib.optionals (wayfinderCfg.web.provider == null) (
+            [ "identity:${wayfinderCfg.web.identityPath}" ]
+            ++ lib.optional (wayfinderCfg.web.cert != null) "cert:${wayfinderCfg.web.cert}"
+          );
+          # `""`, not `[ ]`: see the node's unit below.
+          CapabilityBoundingSet = "";
+          AmbientCapabilities = "";
+          PrivateDevices = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          LockPersonality = true;
 
           Environment = [ "RUST_LOG=${wayfinderCfg.web.logLevel}" ];
         };
@@ -655,8 +676,13 @@ in
           name: _:
           lib.nameValuePair "/var/lib/${name}" {
             d = {
-              mode = "0755";
-              user = "wayfinder";
+              mode = "0700";
+              user = name;
+              group = "wayfinder";
+            };
+            # Hands state written under the old shared user to the node's own.
+            Z = {
+              user = name;
               group = "wayfinder";
             };
           }
@@ -674,7 +700,7 @@ in
           Restart = "always";
           RestartSec = "5s";
 
-          User = "wayfinder";
+          User = name;
           Group = "wayfinder";
 
           Environment = [

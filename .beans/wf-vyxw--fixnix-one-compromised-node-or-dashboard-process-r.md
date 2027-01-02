@@ -1,14 +1,14 @@
 ---
 # wf-vyxw
 title: 'fix(nix): one compromised node or dashboard process reads every other node''s seed, and on the ca the mesh root'
-status: todo
+status: completed
 type: bug
 priority: normal
 tags:
     - found-by::pentest
     - agent::infra
 created_at: 2027-01-02T06:42:43Z
-updated_at: 2027-01-02T06:42:43Z
+updated_at: 2027-01-02T16:06:50Z
 ---
 
 **Attacker:** code execution inside one wayfinder process on a NixOS host built from `nix/modules/wayfinder.nix`, at that process's uid and nothing more: no root, no capability beyond what its unit grants. Two starting points matter: a node's `wayfinder-tap` (it parses radio and management input), and `wayfinder-web`, which `nix/machines/wayfinder-ca` exposes to the internet through its Cloudflare Tunnel. This bean proves what such a process can reach. It does not give the code-execution bug.
@@ -159,3 +159,23 @@ nix eval --json .#nixosConfigurations.wayfinder-ca.config.systemd.services.wayfi
 **Suggested fix (for the owner to decide):** a separate uid for each service: `User = name` (or `DynamicUser` with `StateDirectory`) for each node, and its own user for `wayfinder-web`. In login mode, the dashboard also gets the same sandbox the unprivileged node has, with no read access to `/var/lib/*`. Static-credential mode then needs the seed handed over explicitly (`LoadCredential=`) rather than by sharing a uid. `nix/tests/mesh-router.nix` is the natural place to assert that one node cannot read another's seed.
 
 **Owner:** `agent::infra`. `nix/modules/wayfinder.nix` and `nix/machines/` are the infra lane (wf-r5on, wf-w0hr); nothing in the fix touches product code.
+
+## Summary of Changes
+
+Each node runs as its own user and the dashboard as a DynamicUser, so no
+wayfinder process owns another's files.
+
+- `nix/modules/wayfinder.nix`: `users.users.<name>` per node, the unit's
+  `User = name`, `/var/lib/<name>` created `0700` owned by `<name>`, plus a
+  tmpfiles `Z` that hands state from the old shared user to the node's own. A
+  node named `wayfinder` (the CA, the orin) keeps the user it had.
+- `wayfinder-web`: `DynamicUser`, no capabilities, the unprivileged node's
+  sandbox. In static-credential mode systemd hands it the seed (and cert)
+  through `LoadCredential` (`--identity %d/identity`).
+- `nix/modules/wayfinder-headscale.nix`: `apiKey.owner` defaults to the node's
+  user.
+- Checked by `nix/tests/mesh-router.nix` (run in CI's `test-nixos` matrix):
+  from inside each node's unit and the dashboard's, with its uid and no
+  capabilities, nothing reads or writes another node's seed or a CA-style
+  `root.seed`. The test also checks that state owned by the old user is handed
+  over on upgrade.

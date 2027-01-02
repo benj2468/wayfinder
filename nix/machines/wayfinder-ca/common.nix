@@ -384,12 +384,6 @@ in
     loginServer = config.services.wayfinder-headscale.endpoint;
   };
 
-  # `/var/lib/wayfinder` holds both the node's own state and the trust material
-  # an operator provisions (see `secretsDir`). 0700 rather than the module's
-  # 0755: on this box the directory contains the mesh root seed, and only the
-  # `wayfinder` user — and root — has any business traversing it.
-  systemd.tmpfiles.settings."10-wayfinder".${secretsDir}.d.mode = lib.mkForce "0700";
-
   # The node reads its root of trust and must not be able to rewrite it. With
   # the secrets inside the unit's own `ReadWritePaths`, that is a namespace
   # remount rather than a directory it cannot reach — see `nodeReadOnly`.
