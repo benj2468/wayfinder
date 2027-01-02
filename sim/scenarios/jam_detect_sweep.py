@@ -56,7 +56,11 @@ draws.
   a 5 s window with every neighbour silent; it can come up to one OGM
   interval sooner, since the silence starts at the last OGM heard before the
   jammer). It kept it up for 45-50% of the rest of the jamming
-  (`target_hold`). The alarm drops when the router purges a silent
+  (`target_hold`). That hold is of the direct-path record this sweep reads
+  (`link_age_ms`), which ends when the record loses its direct path, not
+  only when the neighbour goes silent; it is not the per-row time design 53
+  §4.2's alarm will read, so it bounds that alarm's hold only loosely. The
+  alarm drops when the router purges a silent
   neighbour's record (`batman::MAX_MISSED_OGMS` of its learned interval) and
   the radio is left holding fewer than two: every unalarmed target sample
   after its first alarm, on the first draw, held one record or none.
@@ -88,8 +92,11 @@ draws.
   table (hold 50-54%, every-neighbour-silent 20-21%, half silent 32-35% at
   0.7%). The figures this sweep first published (#299, 2026-12-11: hold
   80-91%, targets holding a median 8-9 records, half silent catching 69-75%)
-  came from an older router, which kept silent neighbours' records longer
-  and held more of them. Which change did that is not traced here.
+  came from an older build of the sim and router, and the cause is not
+  traced (wf-izsr). Candidates: #650's channel change (fewer marginal links
+  heard, so fewer records), #502's echo ranking (a record may drop its
+  direct path while the neighbour is still heard, which `link_age_ms` counts
+  as gone), or another router change to record purging.
 
 So the router already holds what a jammed-receiver alarm needs, and a
 single rule gets the radio beside the jammer with almost no false alarms.
