@@ -6310,8 +6310,10 @@ fn a_mesh_longer_than_the_tq_scale_does_not_loop() {
 /// backed off for hours. Enrolled at several instants, because how long the old
 /// schedule had left is a matter of chance.
 ///
-/// It takes 3 s: a neighbour's first answer only starts its delivery count, so a
-/// route needs two (design 36 §4.4).
+/// A neighbour's first answer only starts its delivery count, so a route needs
+/// two (design 36 §4.4). The second is asked for as soon as the first arrives:
+/// it took 3 s when the first answer was taken for a miss and the second waited
+/// out a doubled backoff (wf-7nen).
 #[test]
 fn a_node_enrolled_on_a_quiet_mesh_is_routed_to_promptly() {
     setup();
@@ -6341,7 +6343,7 @@ fn a_node_enrolled_on_a_quiet_mesh_is_routed_to_promptly() {
         })
         .collect();
     assert!(
-        waits.iter().all(|w| *w < Duration::from_secs(5)),
+        waits.iter().all(|w| *w < Duration::from_millis(1_500)),
         "time from enrolment to routes both ways: {waits:?}"
     );
 }

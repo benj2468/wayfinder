@@ -269,6 +269,7 @@ impl<
     /// [`is_quarantined`](Self::is_quarantined) next, which says whether to use
     /// it only as a last resort.
     pub fn verify_challenge_response(&mut self, neighbor: Mac, body: &[u8]) -> bool {
+        self.count_started = false;
         self.authenticate_challenge_response(neighbor, body)
             .is_some_and(|report| self.judge_delivery(neighbor, report))
     }

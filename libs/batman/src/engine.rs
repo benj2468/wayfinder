@@ -1082,6 +1082,20 @@ impl<
         self.recompute_all_best(now);
     }
 
+    /// Record that `neighbor` answered a challenge with an answer that proves
+    /// it but only starts its delivery count (design 36 §4.4), so earns no
+    /// proof yet. Called by the router in place of
+    /// [`note_proven`](Self::note_proven).
+    ///
+    /// Drops the retry backoff, so the answer that is credited is asked for at
+    /// once. The answer was no miss, and without this the unanswered attempts
+    /// before it would make the next wait `i_min` or more (wf-7nen). The
+    /// router calls it once per neighbour's delivery record, not on every
+    /// uncredited answer, so it cannot become a challenge loop.
+    pub fn note_answered(&mut self, neighbor: Mac) {
+        self.challenged.remove(&neighbor);
+    }
+
     /// Record whether `neighbor` is now being refused for not delivering, which
     /// marks the proof it holds. Call it after [`note_proven`](Self::note_proven).
     ///
@@ -1274,7 +1288,8 @@ impl<
     /// on the wire.
     ///
     /// The miss count only grows here and is cleared in
-    /// [`note_proven`](Self::note_proven), so it counts *consecutive
+    /// [`note_proven`](Self::note_proven) and
+    /// [`note_answered`](Self::note_answered), so it counts *consecutive
     /// unanswered* attempts: an attempt that is answered before the next one
     /// is issued never lengthens the backoff. It saturates rather than wraps,
     /// which is what keeps a long-silent peer's backoff at the cap instead of
@@ -7156,6 +7171,41 @@ mod tests {
                 .next(),
             Some(mac(2)),
             "an answered challenge resets the backoff to i_min"
+        );
+    }
+
+    /// An answer that only starts the neighbour's delivery count (design 36
+    /// §4.4) is not a miss: the second answer is asked for at once, not after
+    /// the backoff the unanswered attempts before it had grown (wf-7nen).
+    #[test]
+    fn an_answer_that_only_starts_the_count_is_followed_at_once() {
+        let mut engine = proving_engine();
+        engine.configure_interface_ogm(
+            0,
+            core::time::Duration::from_secs(1),
+            core::time::Duration::from_secs(128),
+            core::time::Duration::ZERO,
+        );
+        feed(&mut engine, 0, &ogm_via(2, 2, 1, 255));
+
+        // The first challenge goes unanswered, the retry one i_min on is
+        // answered, and that answer only starts the count.
+        let mut at = core::time::Duration::ZERO;
+        engine.note_challenged(at, mac(2));
+        at += core::time::Duration::from_millis(1_000);
+        engine.note_challenged(at, mac(2));
+        at += core::time::Duration::from_millis(50);
+        engine.note_answered(mac(2));
+
+        assert_eq!(
+            engine.challenge_candidates(at).next(),
+            Some(mac(2)),
+            "the second answer is asked for straight away"
+        );
+        assert_eq!(
+            engine.next_challenge_after(at, |_| true),
+            Some(core::time::Duration::ZERO),
+            "and the driver is woken for it"
         );
     }
 

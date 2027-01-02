@@ -295,7 +295,9 @@ impl<
             .baseline
             .filter(|b| b.report.epoch == latest.report.epoch)
         else {
+            let first = row.baseline.is_none();
             row.baseline = Some(latest);
+            self.count_started = first;
             return false;
         };
         let sent = latest.sent.wrapping_sub(last.sent);
@@ -748,6 +750,26 @@ mod tests {
     #[test]
     fn a_first_proof_earns_no_credit_and_the_second_does() {
         Pair::proven();
+    }
+
+    /// The answer that only sets a new neighbour's first baseline says so, so
+    /// the router can ask for the second at once (wf-7nen). No other answer
+    /// does: not a credited one, and not one that starts a count over, which a
+    /// neighbour could otherwise do on every answer to be asked without end.
+    #[test]
+    fn only_a_new_neighbours_first_answer_asks_for_another_at_once() {
+        let mut pair = Pair::new();
+        assert!(!pair.round(), "the first answer only sets the baseline");
+        assert!(pair.a.take_count_started(), "the first answer asks again");
+        assert!(!pair.a.take_count_started(), "once");
+        assert!(pair.round(), "the second is credited");
+        assert!(!pair.a.take_count_started(), "a credited answer does not");
+        pair.b.delivery.clear();
+        assert!(!pair.round(), "a new run of the count is not credited");
+        assert!(
+            !pair.a.take_count_started(),
+            "nor asked again at once: a count started over is not a new neighbour"
+        );
     }
 
     /// Test 1, at the floor: a quarter is enough, and each window is judged on

@@ -1826,9 +1826,19 @@ airtime.
 **Airtime: by design.** Authentication cannot keep a frame off the air.
 Between the members at 20 Hz the outsider holds 67% of the air, and delivery
 falls to 0 on every seed. At 5 Hz it depends on the seed's timing, from 0 to
-100%. From 1500 m on, a member's own frame out-powers the
-junk by the capture margin, and delivery stays at 93% or more of what it is
-with no flood, at every rate on every seed. After the flood stops, delivery is what it is with no flood,
+100%. From 2500 m on, a member's own frame out-powers the junk by the capture
+margin in both directions, and the case holds delivery there to 90% or more of
+the same minute with no flood, at every rate on every seed. 1500 m is judged as
+a jammer with the same duty, because there capture holds in one direction only.
+The outsider is 1000 m from `field`, so `hq`'s adverts arrive only 6.02 dB over
+one junk frame, and the medium sums overlapping junk against a 6 dB margin: two
+overlapping frames take an advert. At 20 Hz `field` lost every advert of the
+flooded minute on seeds 0, 1, 2, 11 and 24, and at 2500 m (12.04 dB) none.
+Delivery at 1500 m then holds only while `field`'s last advert lasts. That was
+always so, and #777 (wf-7nen) only moved which draw shows it: over seeds 0 to
+299 at 20 Hz, delivery under fire fell below 90% at 1500 m on 0 of 289 seeds
+before it and 1 of 286 after (seed 11, 55%), and at 2500 m on none either side.
+After the flood stops, delivery is what it is with no flood,
 because nothing the outsider sent left state behind. That is the cost a jammer with the same
 duty would impose, which §4 already counts as the floor ("which jamming
 already achieves"). The verdict turns to `GAP` if delivery fails to recover,
@@ -1894,8 +1904,8 @@ and a full table refused a genuine newcomer's fetch until a slot was
 reclaimed. Measured with the same sweep, each frame naming a new random
 originator, on seed 0: the members sent 71 to 76 frames in the flooded minute
 against 45 in a quiet one, over the quarter-over bound in all 9 runs in range,
-and delivery fell to 73% at 1500 m and 1 Hz, where capture alone keeps it at
-97%: the members' own requests collided with their data.
+and delivery fell to 73% at 1500 m and 1 Hz, where the outsider's own frames
+alone leave it at 97%: the members' own requests collided with their data.
 
 Design 39 put every `CertReq` a member builds behind one token bucket (a
 burst of 2, then one per 30 s) and has a lazy node announce its certificate in
@@ -1903,7 +1913,10 @@ full on its first three OGMs and every eighth after, so the fetch is a
 fallback. Over 17 seeds the members now send at most 6 requests in the flooded
 minute, exactly what the one-originator case costs, against the 8 its bound
 allows, in 0 of 204 runs over; their other frames stay within a quarter of a
-quiet minute in every run, and the worst delivery where capture holds is 93%.
+quiet minute in every run, and the worst delivery with the outsider at
+2500 m, where capture holds both ways, is 93%. At 1500 m it is 53% (seed 11,
+20 Hz), the same draw where `hq`'s adverts do not capture at `field`, so that
+figure measures the junk and not the members' requests.
 The case is judged by the one-originator case's bounds, which its own
 docstring argues (a quarter-over bound on the *total* turns on Trickle's phase
 in the quiet minute rather than on the code). What the attacker keeps is a
