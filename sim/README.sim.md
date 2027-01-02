@@ -1086,8 +1086,8 @@ draws from `Insider.tx_delay_ms` instead, default 0, the worst case;
 `Adversary` transmissions never wait. With no delay at all, every neighbour
 of a sender forwards at the same instant and a dense medium collapses. The
 browser sandbox has only arrival timing; the scenarios here move to it
-one by one (design 50 §4). Moved so far: `failover.py`, `jammer_map.py` and
-`crowded_lora.py`.
+one by one (design 50 §4). Moved so far: `failover.py`, `jammer_map.py`,
+`crowded_lora.py` and `jam_detect_sweep.py`.
 
 Under arrival timing a node also waits a random time before it answers another
 node's OGM, as every driver shell does (design 61): up to 4 ms, 40 ms or 2 s,
