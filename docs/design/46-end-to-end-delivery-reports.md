@@ -546,8 +546,8 @@ row or slot is replaced, and the changed `first_seqno` (or epoch) shows it.
 
 | option | cost | what it gives |
 |---|---|---|
-| **counts at both ends (recommended, and built)** | 56 bytes per source row, 8 per receiver row, host only; nothing on the wire or on a board | the best evidence simulated (`ml/README.md`): catches 100% of selective forwarders and 88–90% of grayholes, and blames an honest relay in 0–11% of attacked meshes |
-| the source's counts only | 56 bytes per source row | a lost report reads as lost data: catches 69–81%, and blames an honest relay in 13–44% |
+| **counts at both ends (recommended, and built)** | 56 bytes per source row, 8 per receiver row, host only; nothing on the wire or on a board | the best evidence simulated (`ml/README.md`, re-measured at 6e0c9223 for wf-g1he): catches 98–100% of selective forwarders and 92–98% of grayholes, and blames an honest relay in 5–35% of attacked meshes |
+| the source's counts only | 56 bytes per source row | a lost report reads as lost data: catches 88–100%, and blames an honest relay in 41–62% |
 | none | nothing | the detector has only the ratio, which forgets |
 
 Merging the PR that adds `delivery.rs` accepts the first option.
