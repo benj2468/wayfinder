@@ -464,8 +464,9 @@ fn a_flood_of_spoiled_answers_costs_one_signature_check_per_request() {
 
 /// The cost design 27 §4.3.1 item 8 states: while `a`'s renewed certificate is
 /// not yet the one `b` holds, one spoiled copy of the answer spends the
-/// request's one signature check, the genuine answer is refused, and `b` asks
-/// again only once `a`'s answer budget has refilled (wf-qft1's delay).
+/// request's one signature check and the genuine answer is refused. `b` asks
+/// again with the interface's spare request once the retry window has passed
+/// (wf-qft1), not after the five-minute refill.
 #[test]
 fn a_forged_answer_voids_one_carrying_a_certificate_we_do_not_hold() {
     let (mut a, mut b) = pair();
@@ -476,8 +477,52 @@ fn a_forged_answer_voids_one_carrying_a_certificate_we_do_not_hold() {
     spoil(&mut spoiled, &a);
     assert!(b.hear(&spoiled, 0).0.is_err());
     assert_eq!(b.hear(&resp[0], 0).0, Err(Refusal::RateLimited));
-    for now in [6_000, 100_000, 299_000] {
-        assert_eq!(b.hear(&a.broadcast(b"x"), now).1.len(), 0, "at {now} ms");
+    assert!(b.hear(&a.broadcast(b"x"), 4_999).1.is_empty());
+    let again = request(&mut a, &mut b, 5_000);
+    settle(&mut a, &mut b, vec![again], 5_000);
+    assert!(b.hear(&a.broadcast(b"x"), 5_001).0.is_ok());
+}
+
+/// Deliver `queue` and every reply it draws, all at `now`.
+fn settle(a: &mut Node, b: &mut Node, mut queue: Vec<Frame>, now: u64) {
+    while !queue.is_empty() {
+        let f = queue.remove(0);
+        let to = if f.dst == a.mac { &mut *a } else { &mut *b };
+        let (got, replies) = to.hear(&f, now);
+        assert_eq!(got, Ok(None), "key message refused");
+        queue.extend(replies);
     }
-    assert_eq!(b.hear(&a.broadcast(b"x"), 300_001).1.len(), 1);
+}
+
+/// wf-qft1: a node with one neighbour has a budget of one request and one
+/// answer, so a lost answer used to leave the neighbour unread until the
+/// five-minute refill. The spare request and answer ask again after
+/// `RETRY_MS`, and both directions key.
+#[test]
+fn a_lost_answer_is_asked_for_again_after_the_retry_window() {
+    let (mut a, mut b) = pair();
+    let req = request(&mut a, &mut b, 0);
+    let (_, lost) = a.hear(&req, 0);
+    assert_eq!(lost.len(), 1);
+    assert!(b.hear(&a.broadcast(b"x"), 4_999).1.is_empty());
+    let again = request(&mut a, &mut b, 5_000);
+    settle(&mut a, &mut b, vec![again], 5_000);
+    assert!(b.hear(&a.broadcast(b"a"), 5_001).0.is_ok());
+    assert!(a.hear(&b.broadcast(b"b"), 5_001).0.is_ok());
+}
+
+/// wf-qft1's other direction: the third message, which carries the
+/// requester's key back, is lost. The responder asks again after `RETRY_MS`.
+#[test]
+fn a_lost_third_message_is_asked_for_again_after_the_retry_window() {
+    let (mut a, mut b) = pair();
+    let req = request(&mut a, &mut b, 0);
+    let (_, resp) = a.hear(&req, 0);
+    let (got, third) = b.hear(&resp[0], 0);
+    assert_eq!(got, Ok(None));
+    assert_eq!(third.len(), 1, "the third message, lost");
+    assert!(a.hear(&b.broadcast(b"b"), 4_999).1.is_empty());
+    let again = request(&mut b, &mut a, 5_000);
+    settle(&mut a, &mut b, vec![again], 5_000);
+    assert!(a.hear(&b.broadcast(b"b"), 5_001).0.is_ok());
 }
