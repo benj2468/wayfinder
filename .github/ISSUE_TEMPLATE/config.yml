@@ -1,0 +1,7 @@
+# GitHub Issues is an inbox for outside reports (wf-02yw); the backlog is the
+# beans in .beans/, and Ben files a report there if it is real work.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security weakness privately
+    url: https://github.com/benj2468/wayfinder/security/advisories/new
+    about: A public issue discloses the weakness to everyone. Use a private advisory instead.
