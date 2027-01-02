@@ -55,3 +55,7 @@ The obvious fix, ranking an honest path marked given up (or at TQ 0) ahead of a 
 **What is lost:** 10% to 26% of the data `field` sends over 300 s (18% to 36% lost in all), on a mesh where nobody lies about anything but distance.
 
 **Done when:** a design, accepted, that says how a member leaves a refused tunnel hop for the honest way sooner without reopening design 66's loop, and its implementation makes `attack_wormhole_joins_the_honest_way_twice` read `HELD` over seeds 0 to 9 with design 66's and 73 §10.1's loop counts no worse, as `sim/tests/test_red_team.py` says. Nothing on the auth side is needed for that (table above). Then wf-121 can be completed; the forged case is wf-3vay.
+
+## Traced (routing-engineer)
+
+🤖 **routing-engineer**: seed 2 traced with each path's status and TTL (design 82 §1.1). All three candidates occur, in order: `r8` has no honest path at first, because `r7` routes through it (candidate 3, about 4 s), then waits 2 s for `r7`'s copy of the newest number (candidate 1). The largest part comes after that: the good-order route crosses `r9` to `r11` **one hop per OGM number**, because each of them had already passed the number on, marked, from the faster tunnel side. `field` still reads its own mark on `r11`'s path (candidate 2) when its refusal of `r2` lapses. Design 82 proposes passing a number on again once its route is in good order. A prototype takes seeds 0-9 from 68.8% to 84.6% delivered, and the tunnel's hold from 22.9% to 8.1%, with five of ten `HELD`.
