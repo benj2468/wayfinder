@@ -117,6 +117,7 @@ use wayfinder_protos::wayfinder::v1alpha::PingResponse;
 use wayfinder_protos::wayfinder::v1alpha::PingStatusRequest;
 use wayfinder_protos::wayfinder::v1alpha::PingStatusResponse;
 use wayfinder_protos::wayfinder::v1alpha::RemoveUserRequest;
+use wayfinder_protos::wayfinder::v1alpha::RenewSessionRequest;
 use wayfinder_protos::wayfinder::v1alpha::RenewalProvider;
 use wayfinder_protos::wayfinder::v1alpha::ResolveRouteRequest;
 use wayfinder_protos::wayfinder::v1alpha::ResolveRouteResponse;
@@ -1281,6 +1282,30 @@ impl Client {
         {
             ResponseKind::AuthenticateUser(resp) => Ok(resp),
             other => Err(unexpected("AuthenticateUser", &other)),
+        }
+    }
+
+    /// Provider mode: renew this connection's own live session certificate,
+    /// for the same keys and a window starting now, without the password or
+    /// second factor.
+    ///
+    /// The connection must present the session being renewed (its seed and
+    /// certificate as the [`Identity`]), and `ed_pubkey` must be its key: the
+    /// handshake is the proof of possession, and the provider refuses a
+    /// renewal naming any other. A session that is expired, revoked, or whose
+    /// account is gone or disabled is answered `Rejected`.
+    pub async fn renew_session(
+        &mut self,
+        ed_pubkey: &[u8],
+    ) -> anyhow::Result<AuthenticateUserResponse> {
+        match self
+            .request(RequestKind::RenewSession(RenewSessionRequest {
+                ed_pubkey: ed_pubkey.to_vec(),
+            }))
+            .await?
+        {
+            ResponseKind::AuthenticateUser(resp) => Ok(resp),
+            other => Err(unexpected("RenewSession", &other)),
         }
     }
 

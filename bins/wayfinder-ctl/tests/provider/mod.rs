@@ -347,6 +347,9 @@ impl AuthorityDataProvider for ProviderMock {
     fn set_user_password(&mut self, username: &str, password: &str) -> Result<(), String> {
         self.adapted(|a| a.set_user_password(username, password))
     }
+    fn renew_user_session(&mut self, ed_pubkey: &[u8]) -> Result<UserAuthOutcome, String> {
+        self.ca.renew_user_session(ed_pubkey)
+    }
     fn revoke_user_sessions(&mut self, username: &str) -> Result<u32, String> {
         self.adapted(|a| a.revoke_user_sessions(username))
     }
@@ -427,20 +430,35 @@ pub async fn spawn_provider_full(
     auto_approve: bool,
     provider_enrolled: bool,
 ) -> Endpoint {
+    spawn_provider_at(token, auto_approve, provider_enrolled, 100).await
+}
+
+/// [`spawn_provider_full`] with the authority's clock at `now` rather than at
+/// 100.
+///
+/// The TLS transport in front of the authority judges a presented certificate
+/// by the real clock, so a test that presents a certificate this authority
+/// issued back to it, as a session renewal does, needs the real time here.
+pub async fn spawn_provider_at(
+    token: Option<String>,
+    auto_approve: bool,
+    provider_enrolled: bool,
+    now: u64,
+) -> Endpoint {
     // The node's TLS identity seed; the bootstrap client presents this same key.
     let seed = [9u8; 32];
     let node_key = Keypair::from_seed(&seed).ed_pubkey();
 
     let mut ca = CertAuthority::new(&[1; 32], 0xABCD, 1000, token, auto_approve);
-    ca.set_now_unix(100);
+    ca.set_now_unix(now);
 
     // `auth_present: true` because this provider *is* an authenticating node:
     // the adapter's flood gate refuses to sign a revocation it could not
     // announce, and a mock that published `false` would refuse every demotion
     // for a reason no real provider has.
-    let mut comms = AuthorityComms::new(100);
+    let mut comms = AuthorityComms::new(now);
     comms.publish(RouterFacts {
-        unix_secs: 100,
+        unix_secs: now,
         auth_present: true,
     });
     let (_unused_tx, unused_rx) = mpsc::channel(1);

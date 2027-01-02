@@ -404,6 +404,7 @@ async fn build_endpoint_in(
             session.meta.username
         );
     }
+    let session = renew_session_if_due(&config, session, now).await;
     let addr = cli.connection.connect.to_string();
     let node_key = match cli.connection.node_key.as_deref() {
         Some(hex) => wayfinder_client::parse_key32(hex).context("parsing --node-key")?,
@@ -421,6 +422,85 @@ async fn build_endpoint_in(
             seed: session.seed,
             cert: session.cert,
         },
+    })
+}
+
+/// How long a command waits for its session's renewal before going ahead
+/// with the session it has.
+const RENEWAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Renew `session` at its provider if it is inside the last
+/// [`session::RENEWAL_FRACTION`] of its life as of `now_unix`, storing and
+/// returning the renewed one under `config`.
+///
+/// A renewal that fails for any reason returns `session` unchanged: it is still
+/// valid, so the command it was loaded for goes ahead, and the next command in
+/// the window tries again. Once it expires, the operator signs in again.
+pub async fn renew_session_if_due(
+    config: &Path,
+    session: session::Session,
+    now_unix: u64,
+) -> session::Session {
+    if !session.meta.due_renewal(now_unix) {
+        return session;
+    }
+    // Bounded well under the client's own 10 s deadline: a renewal is a
+    // courtesy to the command it runs before, and a provider that is down must
+    // not hold up every command in the window.
+    // shortcut: a failure is silent (the CLI installs no subscriber), and
+    // `whoami` is where an operator sees a session still due renewal.
+    match tokio::time::timeout(RENEWAL_DEADLINE, renew_session(config, &session))
+        .await
+        .map_err(|_| anyhow::anyhow!("no answer within {RENEWAL_DEADLINE:?}"))
+        .and_then(|r| r)
+    {
+        Ok(renewed) => renewed,
+        Err(error) => {
+            tracing::debug!(error = format!("{error:#}"), "session renewal failed");
+            session
+        }
+    }
+}
+
+/// Ask `session`'s provider to renew it, and store the result.
+///
+/// Reaches the provider the session was issued by, pinned to the key recorded
+/// at login, never the node the command is for: only the authority that
+/// issued a session can renew it.
+async fn renew_session(
+    config: &Path,
+    session: &session::Session,
+) -> anyhow::Result<session::Session> {
+    let provider: NodeAddr = session
+        .meta
+        .provider
+        .parse()
+        .context("parsing the session's provider address")?;
+    let provider_key = wayfinder_client::parse_key32(&session.meta.provider_key)
+        .context("parsing the session's provider key")?;
+    let identity = wayfinder_client::Identity {
+        seed: session.seed,
+        cert: session.cert.clone(),
+    };
+    let mut client = Client::connect_tls(&provider, &provider_key, &identity).await?;
+    let response = client
+        .renew_session(&Keypair::from_seed(&session.seed).ed_pubkey())
+        .await?;
+    let Some(UserOutcome::Issued(issued)) = response.outcome else {
+        bail!("the provider refused the renewal");
+    };
+    let cert = MembershipCert::from_bytes(&issued.cert)
+        .context("the provider returned a certificate this build cannot parse")?;
+    let meta = session::SessionMeta {
+        not_before: cert.not_before.get(),
+        not_after: cert.not_after.get(),
+        ..session.meta.clone()
+    };
+    session::store(config, &session.seed, &issued.cert, &meta)?;
+    Ok(session::Session {
+        seed: session.seed,
+        cert: issued.cert,
+        meta,
     })
 }
 
