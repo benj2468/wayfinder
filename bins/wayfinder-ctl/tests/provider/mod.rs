@@ -347,6 +347,9 @@ impl AuthorityDataProvider for ProviderMock {
     fn set_user_password(&mut self, username: &str, password: &str) -> Result<(), String> {
         self.adapted(|a| a.set_user_password(username, password))
     }
+    fn renew_user_session(&mut self, ed_pubkey: &[u8]) -> Result<UserAuthOutcome, String> {
+        self.ca.renew_user_session(ed_pubkey)
+    }
     fn revoke_user_sessions(&mut self, username: &str) -> Result<u32, String> {
         self.adapted(|a| a.revoke_user_sessions(username))
     }

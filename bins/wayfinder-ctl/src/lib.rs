@@ -424,6 +424,22 @@ async fn build_endpoint_in(
     })
 }
 
+/// Renew `session` at its provider if it is inside the last
+/// [`session::RENEWAL_FRACTION`] of its life as of `now_unix`, storing and
+/// returning the renewed one under `config`.
+///
+/// A renewal that fails for any reason returns `session` unchanged: it is still
+/// valid, so the command it was loaded for goes ahead, and the next command in
+/// the window tries again. Once it expires, the operator signs in again.
+pub async fn renew_session_if_due(
+    config: &Path,
+    session: session::Session,
+    now_unix: u64,
+) -> session::Session {
+    let _ = (config, now_unix);
+    session
+}
+
 /// The current time in unix seconds, for session expiry arithmetic.
 fn now_unix() -> anyhow::Result<u64> {
     std::time::SystemTime::now()

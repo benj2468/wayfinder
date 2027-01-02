@@ -346,3 +346,130 @@ async fn a_login_cannot_name_the_key_of_a_device_certified_offline() {
         "got: {issued:?}"
     );
 }
+
+/// Sign `username` in on `endpoint` under the session seed `seed`, and store
+/// the session under `config` with `not_before` of zero, so a test can tell a
+/// renewed session's metadata (the provider's real clock) from the original.
+async fn stored_session(
+    endpoint: &Endpoint,
+    config: &std::path::Path,
+    username: &str,
+    seed: [u8; 32],
+) -> wayfinderctl::session::Session {
+    let keys = Keypair::from_seed(&seed);
+    let mut client = Client::connect_tls(
+        &endpoint.addr,
+        &endpoint.node_key,
+        &Identity {
+            seed,
+            cert: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let response = client
+        .authenticate_user(username, "hunter2", "", &keys.ed_pubkey(), &keys.x_pubkey())
+        .await
+        .unwrap();
+    let Some(Outcome::Issued(issued)) = response.outcome else {
+        panic!("login refused: {response:?}");
+    };
+    let cert = wayfinder_auth::MembershipCert::from_bytes(&issued.cert).unwrap();
+    let meta = wayfinderctl::session::SessionMeta {
+        username: username.to_string(),
+        provider: endpoint.addr.to_string(),
+        provider_key: endpoint
+            .node_key
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+        not_before: 0,
+        not_after: cert.not_after.get(),
+    };
+    wayfinderctl::session::store(config, &seed, &issued.cert, &meta).unwrap();
+    wayfinderctl::session::load(config).unwrap().unwrap()
+}
+
+/// **A session inside its renewal window is renewed at its provider** and the
+/// renewed certificate replaces it on disk, under the same keys (wf-107).
+#[tokio::test]
+async fn a_session_due_renewal_is_renewed_and_stored() {
+    let endpoint = spawn_provider(None).await;
+    let mut operator = Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity)
+        .await
+        .unwrap();
+    operator
+        .create_user("rowan", "hunter2", false, 0, true)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let session = stored_session(&endpoint, dir.path(), "rowan", [5u8; 32]).await;
+    let due = session.meta.not_after - 1;
+
+    let renewed = wayfinderctl::renew_session_if_due(dir.path(), session, due).await;
+
+    let cert = wayfinder_auth::MembershipCert::from_bytes(&renewed.cert).unwrap();
+    assert_ne!(renewed.meta.not_before, 0, "the session was not renewed");
+    assert_eq!(renewed.meta.not_before, cert.not_before.get());
+    assert_eq!(renewed.meta.not_after, cert.not_after.get());
+    assert_eq!(
+        renewed.seed, [5u8; 32],
+        "a renewal keeps the session's keys"
+    );
+    assert_eq!(
+        cert.ed_pubkey,
+        Keypair::from_seed(&[5u8; 32]).ed_pubkey(),
+        "the renewed certificate names the session's own key"
+    );
+    let on_disk = wayfinderctl::session::load(dir.path()).unwrap().unwrap();
+    assert_eq!(on_disk.cert, renewed.cert, "the renewal is stored");
+    assert_eq!(on_disk.meta.not_before, renewed.meta.not_before);
+}
+
+/// A session outside its renewal window is left alone: nothing is asked of
+/// the provider, so a fresh session costs no extra connection.
+#[tokio::test]
+async fn a_fresh_session_is_not_renewed() {
+    let endpoint = spawn_provider(None).await;
+    let mut operator = Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity)
+        .await
+        .unwrap();
+    operator
+        .create_user("rowan", "hunter2", false, 0, true)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let session = stored_session(&endpoint, dir.path(), "rowan", [5u8; 32]).await;
+    let cert = session.cert.clone();
+
+    let kept = wayfinderctl::renew_session_if_due(dir.path(), session, 1).await;
+
+    assert_eq!(kept.cert, cert);
+    assert_eq!(kept.meta.not_before, 0);
+}
+
+/// **A refused renewal keeps the session it was asked for**, on disk and in
+/// hand: it is still inside its window, so the command goes ahead, and a
+/// revoked session is refused by the node it is presented to, not here.
+#[tokio::test]
+async fn a_refused_renewal_keeps_the_stored_session() {
+    let endpoint = spawn_provider(None).await;
+    let mut operator = Client::connect_tls(&endpoint.addr, &endpoint.node_key, &endpoint.identity)
+        .await
+        .unwrap();
+    operator
+        .create_user("rowan", "hunter2", false, 0, true)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let session = stored_session(&endpoint, dir.path(), "rowan", [5u8; 32]).await;
+    let (cert, due) = (session.cert.clone(), session.meta.not_after - 1);
+    operator.revoke_user_sessions("rowan").await.unwrap();
+
+    let kept = wayfinderctl::renew_session_if_due(dir.path(), session, due).await;
+
+    assert_eq!(kept.cert, cert);
+    assert_eq!(kept.meta.not_before, 0);
+    let on_disk = wayfinderctl::session::load(dir.path()).unwrap().unwrap();
+    assert_eq!(on_disk.cert, cert, "nothing was written");
+}
