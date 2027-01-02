@@ -6,6 +6,13 @@
 //! same files through the Python simulator. The two draw from different random
 //! streams, so the bands are as wide as ten seeds need, and no wider: a rule
 //! ported wrongly moves the retries first.
+//!
+//! A scene whose `expect` says `signed` runs with every node enrolled in one
+//! mesh ([`Engine::signed`] here, `sandbox.parse(mesh=…)` there). The flag
+//! sits in `expect`, not in the scenario, because a scenario must not carry
+//! the secret. Each seed is its own mesh, whose root is the seed repeated.
+//! The two engines derive their keys differently, which the bands absorb as
+//! they absorb the random streams.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -24,6 +31,8 @@ struct Scene {
 #[derive(Deserialize)]
 struct Expect {
     seeds: u64,
+    #[serde(default)]
+    signed: bool,
     delivered: [f64; 2],
     retries_per_frame: [f64; 2],
 }
@@ -34,7 +43,14 @@ fn check(name: &str) {
     let (mut delivered, mut retries) = (0.0, 0.0);
     for seed in 0..scene.expect.seeds {
         scene.scenario.seed = seed;
-        let mut engine = Engine::new(&scene.scenario).unwrap();
+        let mut engine = if scene.expect.signed {
+            // A signed node's MAC comes from the secret, and a router's OGM
+            // schedule from its MAC: one secret for every seed would run them
+            // all on one schedule. Seeds stay below 256.
+            Engine::signed(&scene.scenario, &[seed as u8; 32]).unwrap()
+        } else {
+            Engine::new(&scene.scenario).unwrap()
+        };
         engine.run_until(engine.end_ms());
         let end = engine.snapshot();
         delivered += end
@@ -80,6 +96,7 @@ macro_rules! scenes {
 }
 
 scenes! {
+    the_failover_preset_signed => "failover-signed",
     a_grid => "grid",
     hidden_senders => "hidden-senders",
     a_jammed_pair => "jammed",
