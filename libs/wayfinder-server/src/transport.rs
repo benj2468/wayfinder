@@ -408,6 +408,15 @@ impl SourceLimiter {
 ///
 /// Mesh members stay counted after they authenticate; see
 /// [`PreAuthGuard::credentialed`].
+///
+/// A full cap evicts its oldest holder rather than refusing the newcomer
+/// (wf-ntq6). The slot is taken before the handshake, when the node's own key
+/// cannot be told from a stranger's, so refusing at the cap let a few sources
+/// hold every slot and keep the owner out for as long as they liked. Evicting
+/// the oldest means a connection keeps its slot until this many newer ones
+/// arrive, which at [`CONNECT_REFILL_PER_SEC`] per source is far longer than a
+/// handshake and an `Authenticate` take, unless the attacker has hundreds of
+/// sources.
 const MAX_UNCREDENTIALED_CONNECTIONS: usize = 64;
 
 /// How many of those slots one source address may hold at once.
@@ -484,7 +493,7 @@ pub(crate) struct PreAuthLimits {
     /// Rate limit on new connections, per source.
     connects: SourceLimiter,
     /// Slots for connections that have not proved a credential.
-    uncredentialed: std::sync::Arc<tokio::sync::Semaphore>,
+    uncredentialed: std::sync::Arc<Slots>,
     /// How many of those slots each source holds.
     per_source: std::sync::Arc<SourceShares>,
 }
@@ -497,31 +506,34 @@ impl PreAuthLimits {
             logins: SourceLimiter::for_logins(),
             registrations: SourceLimiter::for_registrations(),
             connects: SourceLimiter::for_connections(),
-            uncredentialed: std::sync::Arc::new(tokio::sync::Semaphore::new(
-                MAX_UNCREDENTIALED_CONNECTIONS,
-            )),
+            uncredentialed: std::sync::Arc::new(Slots::default()),
             per_source: std::sync::Arc::new(SourceShares::default()),
         }
     }
 
     /// Admit a newly accepted connection from `addr`, or refuse it.
     ///
-    /// `None` means the source is connecting too fast, or too many
-    /// uncredentialed connections are already open, from it or in total. The
-    /// caller drops the socket; there is no one to send an error to, since
-    /// nothing has been negotiated yet.
+    /// `None` means the source is connecting too fast, or already holds its
+    /// share of uncredentialed connections. The caller drops the socket; there
+    /// is no one to send an error to, since nothing has been negotiated yet.
+    /// When every slot is held, the oldest holder is told to close (see
+    /// [`PreAuthGuard::evicted`]) and the newcomer takes its place.
     fn admit(&self, addr: std::net::IpAddr, now: std::time::Instant) -> Option<PreAuthGuard> {
         if !self.connects.allow(addr, now) {
             return None;
         }
         let share = SourceShares::take(&self.per_source, addr)?;
-        let permit = std::sync::Arc::clone(&self.uncredentialed)
-            .try_acquire_owned()
-            .ok()?;
-        Some(PreAuthGuard(Some(UncredentialedSlot {
-            _permit: permit,
-            _share: share,
-        })))
+        let (slot, evicted) = Slots::take(&self.uncredentialed, share);
+        Some(PreAuthGuard {
+            slot: Some(slot),
+            evicted: Some(evicted),
+        })
+    }
+
+    /// How many uncredentialed slots are held.
+    #[cfg(test)]
+    fn held(&self) -> usize {
+        self.uncredentialed.held().len()
     }
 
     /// Whether a `SubmitCsr` from `addr` may proceed right now.
@@ -594,11 +606,69 @@ impl Drop for SourceShare {
     }
 }
 
+/// The listener's uncredentialed slots, keyed by admission order so the first
+/// is the oldest, each with the sender that tells its connection to close.
+#[derive(Default)]
+struct Slots(std::sync::Mutex<(u64, std::collections::BTreeMap<u64, oneshot::Sender<()>>)>);
+
+impl Slots {
+    /// The next id and the held slots. A poisoned lock is recovered, as in
+    /// [`SourceShares::counts`].
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, (u64, std::collections::BTreeMap<u64, oneshot::Sender<()>>)>
+    {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn held(&self) -> Vec<u64> {
+        self.lock().1.keys().copied().collect()
+    }
+
+    /// Take a slot, evicting the oldest holder if every one is held, and
+    /// return it with the receiver its own eviction will arrive on.
+    fn take(
+        slots: &std::sync::Arc<Self>,
+        share: SourceShare,
+    ) -> (UncredentialedSlot, oneshot::Receiver<()>) {
+        let (tx, rx) = oneshot::channel();
+        let mut guard = slots.lock();
+        let (next, held) = &mut *guard;
+        if held.len() >= MAX_UNCREDENTIALED_CONNECTIONS
+            && let Some((_, oldest)) = held.pop_first()
+        {
+            // Its connection may already be ending; nothing to do then.
+            let _ = oldest.send(());
+        }
+        let id = *next;
+        *next += 1;
+        held.insert(id, tx);
+        drop(guard);
+        let slot = UncredentialedSlot {
+            slots: std::sync::Arc::clone(slots),
+            id,
+            _share: share,
+        };
+        (slot, rx)
+    }
+}
+
 /// An uncredentialed slot: one of the listener's, and one of its source's.
 /// Dropping it frees both.
 struct UncredentialedSlot {
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    slots: std::sync::Arc<Slots>,
+    id: u64,
     _share: SourceShare,
+}
+
+impl Drop for UncredentialedSlot {
+    fn drop(&mut self) {
+        // Gone already if it was evicted.
+        self.slots.lock().1.remove(&self.id);
+    }
 }
 
 /// A connection's claim on an uncredentialed slot, held from accept until the
@@ -607,7 +677,12 @@ struct UncredentialedSlot {
 /// Released early by [`PreAuthGuard::credentialed`], which is what keeps the
 /// cap a bound on *strangers*: an admin's long-lived session must not be
 /// counted against a number a flood of strangers can exhaust.
-pub(crate) struct PreAuthGuard(Option<UncredentialedSlot>);
+pub(crate) struct PreAuthGuard {
+    /// The slot, until the connection proves a credential.
+    slot: Option<UncredentialedSlot>,
+    /// Where the slot's eviction arrives, until [`Self::evicted`] takes it.
+    evicted: Option<oneshot::Receiver<()>>,
+}
 
 impl PreAuthGuard {
     /// Hand the slot back: this connection has proved a management credential
@@ -617,13 +692,29 @@ impl PreAuthGuard {
     /// with no certificate at all, and a member's certificate is one every node
     /// on the mesh holds.
     fn credentialed(&mut self) {
-        self.0 = None;
+        self.slot = None;
+    }
+
+    /// Resolves when a newer connection evicts this one from a full cap, and
+    /// never if it is not evicted: a connection that gave its slot back, or
+    /// ended, cannot be. The caller races the connection against it. Taken
+    /// once; a second call never resolves.
+    fn evicted(&mut self) -> impl Future<Output = ()> + Send + 'static {
+        let evicted = self.evicted.take();
+        async move {
+            let Some(rx) = evicted else {
+                return std::future::pending().await;
+            };
+            if rx.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 
     /// How long this connection may sit between requests, or `None` for as long
     /// as it likes, which only a connection that gave its slot back may do.
     fn idle_limit(&self) -> Option<std::time::Duration> {
-        self.0.as_ref().map(|_| UNCREDENTIALED_IDLE_TIMEOUT)
+        self.slot.as_ref().map(|_| UNCREDENTIALED_IDLE_TIMEOUT)
     }
 }
 
@@ -1907,8 +1998,8 @@ pub async fn serve_tls_server_with_vpn(
         let (tcp, peer) = next_connection(|| listener.accept()).await;
         // Bound before spawning: a connection refused here has cost one accept,
         // and one that is not refused holds its slot until it authenticates or
-        // ends.
-        let Some(guard) = limits.admit(peer.ip(), std::time::Instant::now()) else {
+        // ends, or until a full cap evicts it as the oldest.
+        let Some(mut guard) = limits.admit(peer.ip(), std::time::Instant::now()) else {
             tracing::warn!(
                 %peer,
                 "drop: connection refused by the pre-authentication limits"
@@ -1926,8 +2017,16 @@ pub async fn serve_tls_server_with_vpn(
             authority_tx: authority_tx.clone(),
             router: router.clone(),
         };
+        let evicted = guard.evicted();
         tokio::spawn(async move {
-            match serve_tls_connection(acceptor, tcp, peer, snapshot_tx, guard, ctx).await {
+            let served = tokio::select! {
+                served = serve_tls_connection(acceptor, tcp, peer, snapshot_tx, guard, ctx) => served,
+                () = evicted => {
+                    tracing::debug!(%peer, "drop: evicted from a full pre-authentication cap");
+                    Ok(())
+                }
+            };
+            match served {
                 Ok(()) => {}
                 // The peer went away without a TLS `close_notify`. Anyone who
                 // can open a TCP connection can end one this way, so it must
@@ -3921,27 +4020,85 @@ mod tests {
         // flood worth bounding is spread across sources anyway.
         let source = |n: usize| std::net::IpAddr::from(std::net::Ipv4Addr::from(n as u32));
 
-        let held: Vec<_> = (0..MAX_UNCREDENTIALED_CONNECTIONS)
+        let mut held: Vec<_> = (0..MAX_UNCREDENTIALED_CONNECTIONS)
             .map(|n| {
                 limits
                     .admit(source(n), now)
                     .unwrap_or_else(|| panic!("connection {n} is within the cap"))
             })
             .collect();
+        assert_eq!(limits.held(), MAX_UNCREDENTIALED_CONNECTIONS);
 
-        assert!(
-            limits
-                .admit(source(MAX_UNCREDENTIALED_CONNECTIONS), now)
-                .is_none(),
-            "past the cap, a new connection is refused rather than accepted"
+        let _newcomer = limits
+            .admit(source(MAX_UNCREDENTIALED_CONNECTIONS), now)
+            .expect("past the cap, a newcomer takes the oldest slot");
+        assert_eq!(
+            limits.held(),
+            MAX_UNCREDENTIALED_CONNECTIONS,
+            "the cap still holds"
         );
 
-        drop(held);
+        drop(held.drain(1..));
+        assert_eq!(
+            limits.held(),
+            1,
+            "the slots come back when those connections end"
+        );
+    }
+
+    /// A full cap tells its oldest holder to close, and only that one
+    /// (wf-ntq6): strangers who got there first cannot keep a newcomer, the
+    /// node's own key included, from reaching its handshake.
+    #[test]
+    fn a_full_cap_evicts_its_oldest_holder() {
+        use futures::FutureExt;
+
+        let limits = PreAuthLimits::new();
+        let now = std::time::Instant::now();
+        let source = |n: usize| std::net::IpAddr::from(std::net::Ipv4Addr::from(n as u32));
+        let mut held: Vec<_> = (0..MAX_UNCREDENTIALED_CONNECTIONS)
+            .map(|n| limits.admit(source(n), now).expect("within the cap"))
+            .collect();
+        let evictions: Vec<_> = held.iter_mut().map(PreAuthGuard::evicted).collect();
+
+        let _newcomer = limits
+            .admit(source(MAX_UNCREDENTIALED_CONNECTIONS), now)
+            .expect("a full cap admits a newcomer");
+
+        let evicted: Vec<bool> = evictions
+            .into_iter()
+            .map(|e| e.now_or_never().is_some())
+            .collect();
+        assert!(evicted[0], "the oldest holder is told to close");
         assert!(
-            limits
-                .admit(source(MAX_UNCREDENTIALED_CONNECTIONS), now)
-                .is_some(),
-            "and the slots come back when those connections end"
+            !evicted[1..].contains(&true),
+            "and nobody else is: {evicted:?}"
+        );
+    }
+
+    /// A connection that proved a credential is never evicted: it no longer
+    /// holds a slot, however many strangers arrive after it.
+    #[test]
+    fn a_credentialed_connection_is_never_evicted() {
+        use futures::FutureExt;
+
+        let limits = PreAuthLimits::new();
+        let now = std::time::Instant::now();
+        let source = |n: usize| std::net::IpAddr::from(std::net::Ipv4Addr::from(n as u32));
+        let mut admin = limits.admit(source(0), now).expect("a free slot");
+        let mut evicted = std::pin::pin!(admin.evicted());
+        admin.credentialed();
+
+        let _strangers: Vec<_> = (1..=2 * MAX_UNCREDENTIALED_CONNECTIONS)
+            .map(|n| {
+                limits
+                    .admit(source(n), now)
+                    .expect("a stranger is admitted")
+            })
+            .collect();
+        assert!(
+            evicted.as_mut().now_or_never().is_none(),
+            "a credentialed connection was evicted"
         );
     }
 
@@ -3961,16 +4118,19 @@ mod tests {
         let mut held: Vec<_> = (0..MAX_UNCREDENTIALED_CONNECTIONS)
             .map(|n| limits.admit(source(n), now).expect("within the cap"))
             .collect();
-        assert!(
-            limits.admit(source(next), now).is_none(),
+        assert_eq!(
+            limits.held(),
+            MAX_UNCREDENTIALED_CONNECTIONS,
             "the cap is reached"
         );
 
         held[0].credentialed();
-        assert!(
-            limits.admit(source(next), now).is_some(),
+        assert_eq!(
+            limits.held(),
+            MAX_UNCREDENTIALED_CONNECTIONS - 1,
             "an authenticated session no longer occupies an uncredentialed slot"
         );
+        let _stranger = limits.admit(source(next), now).expect("a free slot");
     }
 
     /// Fill the listener to its cap, authenticate the last connection admitted
@@ -3995,8 +4155,9 @@ mod tests {
         let guard = limits
             .admit(source(spare - 1), now)
             .expect("the last slot is free");
-        assert!(
-            limits.admit(source(spare), now).is_none(),
+        assert_eq!(
+            limits.held(),
+            MAX_UNCREDENTIALED_CONNECTIONS,
             "the listener is at its cap before the connection authenticates"
         );
 
@@ -4031,7 +4192,7 @@ mod tests {
             "the connection is admitted at some tier"
         );
 
-        let freed = limits.admit(source(spare), now).is_some();
+        let freed = limits.held() < MAX_UNCREDENTIALED_CONNECTIONS;
         drop(client);
         let _ = server.await;
         freed
