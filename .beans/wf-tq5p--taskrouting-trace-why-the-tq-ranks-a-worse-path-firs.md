@@ -128,7 +128,7 @@ The perfect row ranks by the map it is scored on, so no window reaches it. In th
 
 ## Steps 1 and 2: the router loses what a perfect counter over its window would
 
-🤖 **routing-engineer**: main at 04803c72, fresh `wayfinder_py`. `sim/scenarios/reroute_sweep.py`, adverts alone, seeds 0-39, `--mac-offset` 0, 1000, 5000 and 9000: 117 reroutes (47 did not hold 90%, 70 held). Every route choice below is priced the sweep's way (`route_delivery` over `average_delivery`, every 0.5 s from the end of the restoration window to 100 s, the dead relay removed). The script is in a comment on this bean's PR.
+🤖 **routing-engineer**: main at 04803c72, fresh `wayfinder_py`. `sim/scenarios/reroute_sweep.py`, adverts alone, seeds 0-39, `--mac-offset` 0, 1000, 5000 and 9000: 117 reroutes (47 did not hold 90%, 70 held). Every route choice below is priced the sweep's way (`route_delivery` over `average_delivery`, every 0.5 s from the end of the restoration window to 100 s, the dead relay removed). The script is in a comment on this bean's PR, #761. This is not the sample of the first table above (103 reroutes, 30 not holding, at 91a4a946): it is a later router and sim, with 117 reroutes and 47 not holding. Which of the routing and sim changes between the two moved the not-held share was not traced.
 
 The four choices besides the router's own:
 
@@ -145,7 +145,7 @@ Mean delivery, points:
  held (70) | 95.0 | 98.2 | 97.0 | 95.0 | 93.9
  all (117) | 89.8 | 94.1 | 92.5 | 90.1 | 88.6
 
-Router minus counted, paired, 95% bootstrap: −1.00 [−1.70, −0.30] where it did not hold, +0.03 [−0.49, +0.52] where it held, −0.38 [−0.79, +0.04] overall. Router minus aged: +1.15 [+0.71, +1.60] overall.
+Router minus counted, paired, 95% bootstrap: −1.00 [−1.70, −0.30] where it did not hold, +0.03 [−0.49, +0.52] where it held, −0.38 [−0.79, +0.04] overall. Router minus aged: +1.15 [+0.71, +1.60] overall. The counted model also loses on the same reroutes the router does: over the 117, (attainable − router) and (attainable − counted) correlate at 0.71 (aged 0.70, exact 0.55), so the match is reroute by reroute, not only in the means.
 
 - **Step 1, the floor:** of the 4.3 points between the router and the best route, the metric's shape (the subtractive hop penalty and the square root of a round trip) costs 1.6 and counting 16 echoes costs 2.3, with nothing mis-estimated beyond that. Counting is the larger share, and the router pays it on every kind of reroute.
 - **Step 2, the comparison:** the router delivers what the counting floor delivers where the reroute held, and 1 point less where it did not. An aged count of the same window loses 1.2 points more than the router does, so the residual point is within what the window's age explains. No step-3 trace is needed: nothing here points at a TQ fault beyond the estimate's price, and this task closes.
