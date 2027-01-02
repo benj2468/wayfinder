@@ -801,6 +801,63 @@ mod tests {
         assert!(answered <= 661, "answered at {answered} s");
     }
 
+    /// The bound the fix gives: with every tracked member's request recorded
+    /// and replayed, each member waits its turn behind all the others, so a
+    /// rebooted one is answered within one refill per member (3 here), and no
+    /// sooner than that in the worst case.
+    #[test]
+    fn replaying_every_members_request_delays_each_by_one_refill_per_member() {
+        let members = [3, 4, 5];
+        let mut a = node(2, Mode::Strict, &members);
+        let mut last = [0u64; 3];
+        let mut worst = 0;
+        let mut answered = |dst: Mac, t: u64| {
+            let k = members.iter().position(|s| mac(*s) == dst).unwrap();
+            worst = worst.max(t - last[k]);
+            last[k] = t;
+        };
+        for t in 0..1200 {
+            if t % 10 == 0 {
+                for s in members {
+                    if a.receive(secs(t), mac(s), &req(s)).answer.is_some() {
+                        answered(mac(s), t);
+                    }
+                }
+            }
+            while let Some(due) = a.poll(secs(t)) {
+                if let Due::Answer { dst, .. } = due {
+                    answered(dst, t);
+                }
+            }
+        }
+        let n = members.len() as u64;
+        assert!(worst <= n * REFILL.as_secs(), "a member waited {worst} s");
+        assert!(worst > (n - 1) * REFILL.as_secs(), "worst wait {worst} s");
+    }
+
+    /// A lone member's request the budget held back is answered from `poll` at
+    /// the next refill, and a `KeyAns` from it drops the waiting request: it
+    /// holds our key, so no answer is due.
+    #[test]
+    fn a_held_back_request_is_answered_at_the_refill_unless_the_member_answers() {
+        let mut a = node(2, Mode::Strict, &[3]);
+        assert!(a.receive(secs(0), mac(3), &req(3)).answer.is_some());
+        assert!(a.receive(secs(20), mac(3), &req(3)).answer.is_none());
+        assert!(a.poll(secs(59)).is_none());
+        match a.poll(secs(60)) {
+            Some(Due::Answer { dst, answer }) => {
+                assert_eq!(dst, mac(3));
+                assert_eq!(answer, ans(2));
+            }
+            other => panic!("expected an answer, got {other:?}"),
+        }
+        assert!(a.receive(secs(80), mac(3), &req(3)).answer.is_none());
+        assert!(a.receive(secs(81), mac(3), &ans(3)).answer.is_none());
+        for t in 82..=200 {
+            assert!(a.poll(secs(t)).is_none(), "something due at {t} s");
+        }
+    }
+
     /// Even with budget to spare, one member is answered once in 10 s.
     #[test]
     fn one_member_is_answered_at_most_every_10_seconds() {

@@ -19,9 +19,16 @@ A verified `KeyReq` the answer budget cannot answer is remembered per member
 ago (`KeySwap::next_answer`), answered from `KeySwap::poll` as the new
 `Due::Answer` when it did not arrive itself. A replay of one member's recorded
 request therefore no longer takes every refill: the rebooted member is answered
-within one. The total answer rate, and so the airtime an outsider can cause, is
-unchanged. Test: `a_replayed_request_does_not_starve_a_rebooted_member` in
-`libs/wayfinder-auth/src/wg_swap.rs`. Design 70 §6 records it.
+within one. An outsider replaying every tracked member's request still delays
+each member by up to one refill per member (N minutes on a radio link for N
+members), since a replay of the rebooted member's own request puts it at the
+back. The total answer rate, and so the airtime an outsider can cause, is
+unchanged. Tests in `libs/wayfinder-auth/src/wg_swap.rs`:
+`a_replayed_request_does_not_starve_a_rebooted_member`,
+`replaying_every_members_request_delays_each_by_one_refill_per_member` and
+`a_held_back_request_is_answered_at_the_refill_unless_the_member_answers`.
+Design 70 §6 records the rule, the bound, and why the request gets no
+freshness (for Ben to confirm).
 
 Left: nothing on `main` drives the swap yet. `wayfinder-encrypt` on #743 does,
 and its `poll` match needs a `Due::Answer` arm (sent like `Due::Request`). That
