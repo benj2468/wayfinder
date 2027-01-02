@@ -92,10 +92,12 @@ cases are left, each with its own bean:
 - **Both radios hear relays of the honest way**
   (`attack_wormhole_joins_the_honest_way_twice`, 12 hops, `GAP`): 64% to 82%
   delivered on seeds 0 to 2 at 04803c72, all of it caught by the last quarter.
-  The delivery check refuses each tunnel hop within 2 to 3.5 s. The loss is in
-  route selection: a member keeps a refused tunnel hop as its last resort while
-  the honest relays follow it back into the tunnel. Traced in wf-2y2l
-  (routing).
+  The delivery check refuses each tunnel hop within 5 to 7 s of the opening,
+  and its refusals lapse and are caught again on design 36's schedule, which
+  costs 8% to 10% of the data and needs no change. The rest, 10% to 26% and
+  what keeps the case under 85%, is route selection: `field` and `r8` keep a
+  refused tunnel hop, as design 73 §3.4 ranks it, while the honest relays follow
+  them back into the tunnel. Traced in wf-2y2l (routing, needs a design).
 - **A tunnel that also forges that the honest way was given up**
   (`attack_wormhole_forges_a_route_given_up`, `GAP`, 40% to 45%): nothing
   signs the route status, so this needs design 73 step 2 (wf-3vay).
