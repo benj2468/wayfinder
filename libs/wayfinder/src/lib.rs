@@ -2498,15 +2498,19 @@ impl<
         // the engine's, and this is the seam between them. The
         // module never touches the proof table, so it can never
         // install a route on its own.
-        if let Some(auth) = self.auth.as_mut()
-            && auth.verify_challenge_response(frame.src, body)
-        {
-            debug!(neighbor = ?frame.src, "auth: next hop proved itself");
-            // One that is not delivering still proves itself, and the engine
-            // then prefers any other way.
-            let refused = auth.is_quarantined(frame.src);
-            self.batman.note_proven(now, frame.src, iface_idx);
-            self.batman.note_refused(now, frame.src, refused);
+        if let Some(auth) = self.auth.as_mut() {
+            if auth.verify_challenge_response(frame.src, body) {
+                debug!(neighbor = ?frame.src, "auth: next hop proved itself");
+                // One that is not delivering still proves itself, and the engine
+                // then prefers any other way.
+                let refused = auth.is_quarantined(frame.src);
+                self.batman.note_proven(now, frame.src, iface_idx);
+                self.batman.note_refused(now, frame.src, refused);
+            } else if auth.take_count_started() {
+                // Its first answer only started the count: ask for the one
+                // that is credited now (wf-7nen).
+                self.batman.note_answered(frame.src);
+            }
         }
         RxOutcome::empty()
     }

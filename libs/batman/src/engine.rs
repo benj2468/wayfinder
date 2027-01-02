@@ -1082,6 +1082,20 @@ impl<
         self.recompute_all_best(now);
     }
 
+    /// Record that `neighbor` answered a challenge with an answer that proves
+    /// it but only starts its delivery count (design 36 §4.4), so earns no
+    /// proof yet. Called by the router in place of
+    /// [`note_proven`](Self::note_proven).
+    ///
+    /// Drops the retry backoff, so the answer that is credited is asked for at
+    /// once. The answer was no miss, and without this the unanswered attempts
+    /// before it would make the next wait `i_min` or more (wf-7nen). The
+    /// router calls it once per neighbour's delivery record, not on every
+    /// uncredited answer, so it cannot become a challenge loop.
+    pub fn note_answered(&mut self, neighbor: Mac) {
+        self.challenged.remove(&neighbor);
+    }
+
     /// Record whether `neighbor` is now being refused for not delivering, which
     /// marks the proof it holds. Call it after [`note_proven`](Self::note_proven).
     ///

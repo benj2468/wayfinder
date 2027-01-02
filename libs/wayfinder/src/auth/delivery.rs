@@ -295,7 +295,9 @@ impl<
             .baseline
             .filter(|b| b.report.epoch == latest.report.epoch)
         else {
+            let first = row.baseline.is_none();
             row.baseline = Some(latest);
+            self.count_started = first;
             return false;
         };
         let sent = latest.sent.wrapping_sub(last.sent);

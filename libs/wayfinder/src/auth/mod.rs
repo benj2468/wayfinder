@@ -980,6 +980,10 @@ pub struct OgmAuth<
     /// backed-off emission interval.  Drained by
     /// [`take_trickle_reset_hint`](Self::take_trickle_reset_hint).
     trickle_reset_hint: bool,
+    /// Set when the last challenge response verified but only set a new
+    /// neighbour's first delivery baseline. Drained by
+    /// [`take_count_started`](Self::take_count_started).
+    count_started: bool,
     /// Bumped whenever a cached neighbor's keys stop being reachable under the
     /// address they were reachable under — expiry, revocation, or a full-table
     /// overwrite taking a live slot.
@@ -1325,6 +1329,7 @@ impl<
             recv_counters: HVec::new(),
             self_revocation: None,
             trickle_reset_hint: false,
+            count_started: false,
             key_generation: 0,
             in_flight: HVec::new(),
             pending_replies: HVec::new(),
@@ -1361,6 +1366,19 @@ impl<
     /// the backed-off emission interval.
     pub fn take_trickle_reset_hint(&mut self) -> bool {
         core::mem::take(&mut self.trickle_reset_hint)
+    }
+
+    /// Whether the last
+    /// [`verify_challenge_response`](Self::verify_challenge_response) was a
+    /// genuine answer that only set a new neighbour's first delivery baseline
+    /// (design 36 §4.4), so the router should ask for the next one at once
+    /// rather than on the retry backoff. Cleared by the read.
+    ///
+    /// Only the first baseline of a delivery record counts: a neighbour that
+    /// starts its count over on every answer would otherwise be challenged
+    /// back to back for ever.
+    pub fn take_count_started(&mut self) -> bool {
+        core::mem::take(&mut self.count_started)
     }
 
     /// Advance both of this node's clocks: `now` is monotonic (every duration
