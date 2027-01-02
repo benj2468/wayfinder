@@ -1,6 +1,6 @@
 # 80: Traffic classes in the simulator
 
-**Status:** Proposed. Step 4 of design 72 (`wf-ojcq`); merging it accepts §6's decisions, and the ml-engineer builds it.
+**Status:** Accepted (merged as #759, with every decision in §6). Step 4 of design 72 (`wf-ojcq`); the ml-engineer builds it.
 
 **Scope:** `plan_dispatch`'s class rule moved into a function of its own in `wayfinder-driver-core`, with no
 change to what it returns; two methods on `wayfinder-tick-driver`'s `Driver` and their `PyDriver` wrappers
@@ -174,13 +174,16 @@ Each is recommended, and merging accepts them.
 5. **Waiting counts the frame on the air.**
 6. **One class rule** (`egress_class`, §3.1), moved out of `plan_dispatch` and called by both engines, not a
    copy in each.
-7. **The build PR is `Part of wf-ojcq`.** It adds the model, the scenario and its records (§3.5). A second
+7. **The build is two PRs, each `Part of wf-ojcq`**, split at build time (#786) so each is a 20-minute read: the
+   first is the Rust seam (`egress_class`, `classify`, `void_sent`), the second the caps and rate in both engines,
+   parity and the scenario. Together they add the model, the scenario and its records (§3.5). A third
    PR runs the 40-seed sweep by hand and writes the answers to the bean's two questions in the scenario's
    README, and that PR completes `wf-ojcq`, since the bean is not done until both are explained.
 
 ## 7. Build order
 
-Two PRs (§6 decision 7). The first, `Part of wf-ojcq`, test first, in this order:
+Three PRs (§6 decision 7). The first two, each `Part of wf-ojcq` and test first, build this list in order: the
+seam (`classify` and `void_sent`) in the first, the rest from the sandbox engine on in the second.
 
 - `classify`, in `wayfinder-tick-driver` and again through `PyDriver`: a node's own OGM is control; a unicast
   of IPv4 marked EF is urgent, CS1 bulk, unmarked normal; a frame of another protocol is control; a BATMAN
@@ -196,7 +199,7 @@ Two PRs (§6 decision 7). The first, `Part of wf-ojcq`, test first, in this orde
 - Parity: the capped scene within bands in both engines.
 - The scenario's pinned rows (§3.5) and its records.
 
-The second PR is the hand-run sweep and the README that answers the bean (§3.5).
+The third PR is the hand-run sweep and the README that answers the bean (§3.5).
 
 **Outside the lane:** `libs/wayfinder-driver-core/src/lib.rs` (`egress_class` moved out of `plan_dispatch`,
 no change in behaviour), `libs/wayfinder-tick-driver/src/lib.rs` (`classify` and `void_sent`), and

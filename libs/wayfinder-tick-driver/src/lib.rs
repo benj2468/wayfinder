@@ -1435,6 +1435,74 @@ mod tests {
         }
     }
 
+    /// A marked multicast with a trailer gives the class it gives without one:
+    /// `McastPacketView::parse` reads by its own count (design 80 §4, §7).
+    #[test]
+    fn classify_ignores_a_multicast_trailer() {
+        use wayfinder::batman::wire::McastAuthForm;
+        use wayfinder::batman::wire::write_mcast;
+        use wayfinder::class::TrafficClass;
+
+        let (a, _, _) = converged_pair();
+        for (dscp, want) in [
+            (46, TrafficClass::Urgent),
+            (8, TrafficClass::Bulk),
+            (0, TrafficClass::Normal),
+        ] {
+            let mut out = [0u8; 256];
+            let n = write_mcast(
+                50,
+                McastAuthForm::Tag,
+                &[mac(2)],
+                &ipv4_host_frame(dscp),
+                &mut out,
+            )
+            .expect("fits");
+            let raw = frame_bytes(mac(2), mac(1), DEFAULT_BATMAN_ETHER_TYPE, &out[..n]);
+            let mut tagged = raw.clone();
+            tagged.extend_from_slice(&[0xa5; 24]);
+            let plain = a.classify(&raw).expect("well formed");
+            assert_eq!(plain.class, want, "dscp {dscp}");
+            assert_eq!(
+                a.classify(&tagged).expect("well formed"),
+                plain,
+                "dscp {dscp}"
+            );
+        }
+    }
+
+    /// With auth on, a tracked frame voided at its source takes back both its
+    /// tracked number and its sent count (design 80 §7).
+    #[test]
+    fn void_sent_takes_back_a_signed_tracked_frame() {
+        let (mut a, peer, now) = signed_pair();
+        a.router_mut().set_link_features(
+            0,
+            LinkFeatures {
+                track_data: true,
+                ..LinkFeatures::default()
+            },
+        );
+        a.router_mut().set_boot_epoch(1).expect("first epoch");
+        let sent = |a: &Driver| {
+            a.router()
+                .auth()
+                .and_then(|auth| auth.delivery_counts(peer))
+                .map_or(0, |c| c.sent)
+        };
+        let raw = sent_data(&mut a, now, peer, 0);
+        assert_eq!(
+            raw[14],
+            BatmanPacketType::UnicastTracked.as_u8(),
+            "a signed pair tracks its data under the tag"
+        );
+        let before = sent(&a);
+        assert!(before > 0, "the frame counted as sent toward its next hop");
+        a.void_sent(&raw).expect("well formed");
+        assert_eq!(a.router().delivery_counters().data_unsent, 1);
+        assert_eq!(sent(&a), before - 1);
+    }
+
     /// Design 80 §3.1.1: a tracked frame the simulator will not send is taken
     /// back whole, its tracked number as well as its sent count, as
     /// `plan_dispatch` does for a frame it refuses.
