@@ -50,16 +50,16 @@ So this is an accepted limit measured at a rate, not a bug against the spec: §5
 
 ## Tried in wayfinder-test (2027-01-02, main at 04803c72)
 
-🤖 **routing-engineer**: **the synchronous harness does not reproduce it, and a finer clock step does not change that.** The harness has the shape of `nodes_that_share_a_failing_relay_do_not_loop` (senders on one shared `air` switch, `n` on `air` and `cable`, `d` on `cable`, signed, every sender tracking, Trickle 1-2 s, 25 s warm-up), with each sender sending 5 packets a second to `d` from 30 s to 150 s. A packet counts as looped when one radio puts it on `air` twice. 24 runs, all 0 looped:
+🤖 **routing-engineer**: **it did not reproduce in 72 runs of the synchronous harness, with clock steps of 20, 5 and 1 ms.** The harness has the shape of `nodes_that_share_a_failing_relay_do_not_loop` (senders on one shared `air` switch, `n` on `air` and `cable`, `d` on `cable`, signed, every sender tracking, Trickle 1-2 s, 25 s warm-up), with each sender sending 5 packets a second to `d` from 30 s to 150 s. A packet counts as looped when one radio puts it on `air` twice. The same 24 configurations ran three times, because the harness is not deterministic from one invocation to the next (not traced). None of the 72 runs looped:
 
-| senders | arm | clock step | send phase | looped |
-|---|---|---|---|---|
-| 5, 6 | reports lost (every `DeliveryReport` on `cable` spoiled) | 20, 5, 1 ms | 2 offsets | 0 of 3,000 to 3,600 |
-| 5, 6 | lossy relay (60% of the `UnicastTracked` frames put on `cable` spoiled, xorshift) | 20, 5, 1 ms | 2 offsets | 0 of 3,000 to 3,926 |
+| senders | arm | clock step | send phase | looped | runs where senders relayed for each other |
+|---|---|---|---|---|---|
+| 5, 6 | reports lost (every `DeliveryReport` on `cable` spoiled) | 20, 5, 1 ms | 2 offsets | 0 of 2,999 to 3,600 | 0 of 36 |
+| 5, 6 | lossy relay (60% of the `UnicastTracked` frames put on `cable` spoiled, xorshift) | 20, 5, 1 ms | 2 offsets | 0 of 2,999 to 3,600 | 8 of 36 |
 
-Senders do relay for each other in the lossy arm (up to 3,926 sender-packet pairs for 3,600 packets), so the moves happen, but no cycle closes.
+**The moves happen in some runs.** Two counts show it. *Relayed* is the number of times a radio put a packet on `air` that another radio had already sent. *Hop-steps* is the number of (clock step, sender) pairs at which `resolve_route` toward `d` named another sender. In the 8 runs above, 225 to 346 packets were relayed from one sender to another, and hop-steps ranged from 1,762 (20 ms step) to 56,281 (1 ms step). In the other 64 runs both counts were 0. Which runs relay changes from one invocation to the next. So senders do pick each other and forward for each other here, but in none of the 72 runs did a cycle close.
 
-**Why:** `TestHarness::settle` (`libs/wayfinder-test/src/driver.rs:226`) delivers every frame, re-floods included, before the clock moves. D's new number therefore reaches every sender, from `n` and from each other, at the same virtual instant, and no packet is forwarded while one sender has moved to number 66 and the next still holds 65. The 30-40 ms window the sim traced needs frames that take time to arrive, which is why the sim shows no loops with `timing="tick"` either. A finer step only makes the polls finer. It does not spread the deliveries out.
+**Why, probably:** `TestHarness::settle` (`libs/wayfinder-test/src/driver.rs:226`) delivers every frame, re-floods included, before the clock moves. D's new number therefore reaches every sender, from `n` and from each other, at the same virtual instant. No packet is then forwarded while one sender has moved to number 66 and the next still holds 65. The 30-40 ms window the sim traced needs frames that take time to arrive, and the sim shows no loops with `timing="tick"` either. This fits the runs, but they do not show it: nothing here observes a sender holding an older number than its next hop. A finer step only makes the polls finer. It does not spread the deliveries out.
 
 **What to decide:** whether to close the case. Options:
 
