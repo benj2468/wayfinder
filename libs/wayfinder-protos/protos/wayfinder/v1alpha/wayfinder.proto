@@ -2476,7 +2476,7 @@ message NodeMetrics {
   uint32 ogm_refloods_suppressed = 21;
 
   // Count of OGMs dropped as this node's own re-flood, echoed back by a
-  // neighbour whose PrevSender record named this node.
+  // neighbour whose RouteVia record named this node.
   //
   // Steadily non-zero is normal and not a fault: it is the ordinary cost of
   // flooding out every interface, and counts exactly the frames this node

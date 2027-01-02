@@ -159,12 +159,9 @@ def build_simulation(
     seed: int = 0,
     trickle: tuple[int, int] = DEFAULT_TRICKLE,
     keepalive_ms: int | None = None,
-    timing: str = TIMING,
 ) -> Simulation:
     """The field grid on one shared radio channel, optionally with every node
-    sending keep-alive heartbeats every `keepalive_ms`. `timing` is
-    `Simulation`'s; another scenario that borrows the grid names its own until
-    it moves to arrival timing (design 50 §4)."""
+    sending keep-alive heartbeats every `keepalive_ms`."""
     nodes = [
         Node(
             node_name(r, c),
@@ -179,7 +176,7 @@ def build_simulation(
         nodes,
         shared_lan([n.name for n in nodes], build_radio()),
         seed=seed,
-        timing=timing,
+        timing=TIMING,
     )
 
 

@@ -16,6 +16,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scenarios"))
 from jammer_map import run_position
 
 
+def test_the_map_runs_under_arrival_timing():
+    """Design 50 §4: the grid is failover's, which already runs arrival timing
+    at the 10 ms default delay, and this map moves with it."""
+    from jammer_map import build_simulation
+
+    sim = build_simulation(0)
+    assert sim.timing == "arrival"
+    assert {link.tx_delay_s for link in sim._links} == {0.010}
+
+
 def test_no_jammer_delivers():
     assert run_position(None, None, 0.0).delivered > 0.98
 
