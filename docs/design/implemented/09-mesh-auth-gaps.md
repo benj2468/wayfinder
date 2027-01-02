@@ -1913,8 +1913,10 @@ full on its first three OGMs and every eighth after, so the fetch is a
 fallback. Over 17 seeds the members now send at most 6 requests in the flooded
 minute, exactly what the one-originator case costs, against the 8 its bound
 allows, in 0 of 204 runs over; their other frames stay within a quarter of a
-quiet minute in every run, and the worst delivery with the outsider beyond
-both members (1500 m and 2500 m) is 93%.
+quiet minute in every run, and the worst delivery with the outsider at
+2500 m, where capture holds both ways, is 93%. At 1500 m it is 53% (seed 11,
+20 Hz), the same draw where `hq`'s adverts do not capture at `field`, so that
+figure measures the junk and not the members' requests.
 The case is judged by the one-originator case's bounds, which its own
 docstring argues (a quarter-over bound on the *total* turns on Trickle's phase
 in the quiet minute rather than on the code). What the attacker keeps is a

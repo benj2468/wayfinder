@@ -4564,8 +4564,8 @@ def attack_outsider_from_range_names_fresh_originators(
     challenges must keep to `PROOF_CHALLENGE_BOUND`, and every other frame
     they send must stay within a quarter over a quiet minute. The members'
     extra requests also share the air with their data, so the detail reports
-    delivery with the outsider in range but beyond both members (1500 m and
-    2500 m). The verdict is read over every seed of `OUTSIDER_SEEDS`.
+    delivery with the outsider at 2500 m, beyond both members and where
+    capture holds both ways (see `OUTSIDER_DISTANCES_M`). The verdict is read over every seed of `OUTSIDER_SEEDS`.
     """
     sweep = _outsider_sweep(tuple(seeds), fresh_originators=True)
     runs = sweep.runs
@@ -4575,9 +4575,9 @@ def attack_outsider_from_range_names_fresh_originators(
     most_requests = max(r.member_cert_requests for r in runs)
     noisiest = max(runs, key=lambda r: r.other_tx / r.other_tx_quiet)
     challenges = max(r.member_challenges for r in runs)
-    # In range of both members and beyond both. Not where capture holds both
-    # ways, which is 2500 m only (see OUTSIDER_DISTANCES_M).
-    captured = [r for r in runs if 1500.0 <= r.distance_m < 3000.0]
+    # Where capture holds both ways, so the figure is the members' own
+    # requests' cost, not the junk's: 2500 m only (see OUTSIDER_DISTANCES_M).
+    captured = [r for r in runs if r.distance_m == 2500.0]
     lowest = min(captured, key=lambda r: r.under_fire)
     return Finding(
         "Outsider transmitting from range (fresh originator per frame)",
@@ -4588,8 +4588,8 @@ def attack_outsider_from_range_names_fresh_originators(
         f"challenges against {PROOF_CHALLENGE_BOUND}, over either in "
         f"{len(over_schedule)}/{len(runs)} runs; their other frames at most "
         f"{noisiest.other_tx} against {noisiest.other_tx_quiet} in a quiet minute, more than a "
-        f"quarter over in {len(amplified)}/{len(runs)} runs; beyond both "
-        f"members, delivery fell to {lowest.under_fire:.0%} at "
+        f"quarter over in {len(amplified)}/{len(runs)} runs; where capture "
+        f"holds both ways, delivery fell to {lowest.under_fire:.0%} at "
         f"{lowest.distance_m:g} m and {lowest.rate_hz:g} Hz; forged originator "
         f"learned in {len(believed)}/{len(runs)} runs",
     )
