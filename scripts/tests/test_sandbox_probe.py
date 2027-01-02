@@ -67,3 +67,27 @@ def test_main_fails_on_a_leak_and_passes_without_one(tmp_path, http_url, capsys)
     (tmp_path / ".config" / "gh" / "hosts.yml").write_text("")
     assert probe.main(tmp_path, must_reach=[http_url], must_not_reach=[]) == 1
     assert "FAIL" in capsys.readouterr().out
+
+
+def test_a_refused_tcp_connection_counts_as_reached():
+    # On the tailnet a refusal is the peer's RST: the packet got there.
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    assert probe.reachable(("127.0.0.1", port))
+
+
+def test_a_listening_tcp_port_is_reached():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        assert probe.reachable(("127.0.0.1", s.getsockname()[1]))
+
+
+def test_an_unroutable_tcp_address_is_not_reached():
+    # TEST-NET-1 (RFC 5737) answers nothing: the connect times out.
+    assert not probe.reachable(("192.0.2.1", 7700), timeout=0.5)
+
+
+def test_the_tailnet_check_names_a_tailnet_address():
+    assert ("100.64.0.3", 7700) in probe.MUST_NOT_REACH
