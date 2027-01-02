@@ -1288,7 +1288,8 @@ impl<
     /// on the wire.
     ///
     /// The miss count only grows here and is cleared in
-    /// [`note_proven`](Self::note_proven), so it counts *consecutive
+    /// [`note_proven`](Self::note_proven) and
+    /// [`note_answered`](Self::note_answered), so it counts *consecutive
     /// unanswered* attempts: an attempt that is answered before the next one
     /// is issued never lengthens the backoff. It saturates rather than wraps,
     /// which is what keeps a long-silent peer's backoff at the cap instead of
