@@ -64,13 +64,21 @@ this node's own host.
   entry. The frame itself is still delivered, as today: only the learning is refused, so no broadcast
   that is delivered today stops being delivered. §3.4 could not route to such an O anyway.
 - **Ageing:** an entry is gone 300 s after its last `learn`, as in a switch.
-- **Moves:** a `learn` with another originator replaces a remote entry. It does not replace a local
-  one that is still fresh, so a frame from the mesh cannot take a machine from the node it is behind.
+- **Moves:** a `learn` with another originator replaces a remote entry. It replaces a local one only
+  once that entry has had no `learn` for **5 s**, as a switch lets a newer source port win. A machine
+  that is talking from behind this node refreshes its entry with each frame, so a frame from the mesh
+  cannot take it away. A machine that really moved (a VM migrated, a cable moved) is reached at its
+  new node from its first frame there after 5 s of quiet here, not after 300 s. Keeping a local entry
+  until it ages would drop every frame this node's host sends it for up to 5 minutes (§3.4).
 - **Per-originator cap:** at most 32 entries for one originator, this node included, so one node
   with many sources cannot fill the table. At one originator's cap, that originator's oldest entry is
   evicted. With the table full, the oldest remote entry is evicted, as a switch does. Each eviction
   is counted. So a local entry is evicted only by another local one, and local machines can push out
   at most 32 remote entries. Design 78 §3.2 keeps this order on an encrypted mesh.
+- **Cost on the hot path:** `learn(S, self)` runs on every host frame, and `learn(S, O)` on every
+  delivered broadcast. A refresh, where S is in the table with the same originator, is one hash
+  lookup and a write of `last seen`, with no scan. Only an insert or a move scans the table, to
+  count O's entries against the cap and to find the oldest entry to evict: up to 1,024 entries.
 
 ### 3.2 Size
 
@@ -101,19 +109,25 @@ worth it.
 
 A plain `Unicast` does not name its sender, so it teaches nothing. That is why `UnicastFrom` exists
 (§3.4). `handle_local`'s payload is already the host's whole Ethernet frame
-(`libs/wayfinder-driver/src/driver.rs:2633`), so the router reads `dst` and `src` from its first
-12 bytes, and the BATMAN payload carries the whole frame on the mesh, as today.
+(`libs/wayfinder-driver/src/driver.rs:2633`), and the BATMAN payload carries the whole frame on the
+mesh, as today. **`dst` is `handle_local`'s `dest` argument**, as today; the router reads only `src`
+from the payload (bytes 6–11), so there is one source for each field. **A payload shorter than
+14 bytes teaches nothing**, and is otherwise sent by §3.4's rules. The host driver already refuses
+one (`libs/wayfinder-driver/src/driver.rs:2587`), but the tick driver and the sim call
+`handle_local` without that check, so the router checks the length itself.
 
 On a plain mesh any frame may teach, as on a switch. A member or an outsider on the air can forge a
 source and so draw a machine's traffic to another node, as ARP spoofing does on a LAN. A plain mesh
-already lets either read and rewrite every frame, so this adds no exposure it lacks. Design 78
+already lets either read and rewrite every frame, so this adds no exposure it lacks. The CPU cost of
+such forgeries is in §7. Design 78
 restricts the feeders on an encrypted mesh.
 
 ### 3.4 Sending
 
 `handle_local` to a unicast `dst` first picks the **mesh destination** D:
 
-- `dst` is an originator: D = `dst`, as today.
+- `dst` is an originator: D = `dst`, as today (`resolve_next_hop` then gives its next hop, or `None`
+  for `RouteUnproven`).
 - `dst` has a remote entry with originator A: **D = A**.
 - `dst` has a local entry: dropped and counted. The host's bridge should have delivered it.
 - Otherwise: an unknown unicast, below.
@@ -126,11 +140,14 @@ machine.
 
 **An unknown unicast is flooded** as a BATMAN broadcast carrying the frame, as a switch floods one.
 Every node delivers it to its host. A host that is not `dst` discards it, and a bridge node's bridge
-sends it onto its LAN. This replaces `resolve_next_hop`'s `Some(dest)` fallback **for a `dest` that
-is not an originator only**: that fallback, whose doc comment (`lib.rs:3854-3862`) defends addressing
-a non-mesh peer directly, is removed with its comment. The `None` for an originator with no proven
-route (`RouteUnproven`) stays as it is. `handle_local` is the fallback's only caller, so nothing else
-relies on "no route means one hop away".
+sends it onto its LAN. **`resolve_next_hop` and its doc comment (`lib.rs:3854-3862`) do not
+change.** `handle_local` picks D, and floods a `dst` that is neither an originator nor in the table,
+*before* it calls `resolve_next_hop`, so the `Some(dest)` fallback is never reached from
+`handle_local`. Its five other callers keep it: `pack_report` (`tracked.rs:239`),
+`answer_echo_request` (`lib.rs:2779`), `handle_local_mcast` (`lib.rs:3098`), `poll_ping`
+(`lib.rs:3552`) and `resolve_route` (`lib.rs:4495`). A delivery report, an echo reply, a multicast
+copy and a probe to a neighbour not yet announced still go straight to it, and
+`libs/wayfinder-test/src/integration_tests.rs:4675-4683`, which pins that for ping, still holds.
 
 **The flood is rate limited,** because each one costs every node a transmission, which on LoRa is
 0.1 to 0.3 s of airtime per hop at SF7, by the frame's length. One token bucket for each node: 8 frames of burst, 2 a
@@ -227,11 +244,26 @@ In `wayfinder-test`, on a `Switch`, with no hardware:
 - the per-originator cap evicts that originator's oldest entry; the full table evicts the oldest
   remote entry, never a local one; 33 local machines evict one local entry and no remote one;
 - the flood limit: a burst of 20 unknown unicasts sends 8, and counts 12;
+- a local entry with no `learn` for 4 s is not displaced by a mesh frame; after 5 s it is, and the
+  host's next frame to that machine goes to its new node instead of being dropped;
+- a `handle_local` payload of 13 bytes teaches nothing and is sent by §3.4's rules; `dst` is taken
+  from `dest`, not from the payload (a payload whose bytes 0–5 differ from `dest` goes to `dest`);
+- `resolve_next_hop`'s fallback is unchanged: a ping, an echo reply and a delivery report to a
+  neighbour whose first OGM has not arrived still go straight to it;
 - a board profile (`MAX_MACHINES` 2) holds at most 2 machines, floods to the rest, and relays a
   `UnicastFrom`.
 
 And a NixOS test: a namespace behind a bridge on one `wayfinder-tap` node pings a namespace behind
 another, across a third.
+
+**Existing tests that change meaning.** Many unit tests send a host frame to `mac(2)` on a router
+that knows no originator, and today get a unicast addressed straight to it. For example
+`libs/wayfinder/src/tracked.rs:787` and `:1027`, `libs/wayfinder/src/capacity_tests.rs:100`,
+`libs/wayfinder-driver-core/src/lib.rs:3101` and `:3182`, and
+`libs/wayfinder-server/src/adapter.rs:2497`. Under §3.4 each becomes a rate-limited flood. The
+implementation PR rewrites each one to converge first or to target an originator, so that none of
+them silently turns into a test of the flood. It finds them by running the touched crates' suites
+with the flood path counted, not from this list alone.
 
 ## 7. Correctness
 
@@ -242,6 +274,20 @@ another, across a third.
   M's next frame moves it.
 - **A node appearing** takes its MAC back from the table, so a node is always reached as an
   originator.
+- **A node not yet announced is flooded to, at start-up (accepted).** A host frame to a neighbour
+  whose first OGM has not arrived goes straight to it today, by the fallback. Under §3.4 it is an
+  unknown unicast, so it floods, through the 8 + 2 a second bucket, and a host's first frames to
+  real nodes can be dropped by the limit in the first seconds after start. That cost did not exist
+  before. It lasts until the first OGM, a second or so on a LAN and one Trickle interval on LoRa,
+  and it is what makes a machine reachable at all; the flood still delivers, where the fallback
+  reached only a direct neighbour.
+- **Forged sources cost CPU (accepted).** On a plain mesh anyone on the air can send broadcasts that
+  name a known O with a new inner `src` each time. Each is an insert (§3.1), so it costs every node a
+  scan of up to 1,024 entries, and it evicts O's real machines through the per-originator cap. The
+  eviction is the ARP-spoofing exposure §3.3 accepts. The scan is bounded by the rate the air
+  carries broadcasts, which the broadcast seqno's duplicate check already limits to new frames.
+  wf-41bd measures `learn` in the `handle_local` and broadcast-delivery benches.
+- **A moved machine** is reached at its new node within 5 s of quiet at its old one (§3.1).
 
 ## 8. Rejected
 
@@ -261,10 +307,10 @@ another, across a third.
 
 1. **Address a machine's packets to the node it is behind,** from a table learned from traffic.
 2. **The table is in `CentralRouter`,** a `FnvIndexMap` with `MAX_MACHINES` 1,024 on the host and 2
-   on boards, 300 s ageing, 32 entries for each originator, oldest remote entry evicted, and mesh
-   feeders only for a known originator.
-3. **An unknown unicast is flooded,** at most 8 in a burst and 2 a second for each node, in place of
-   `resolve_next_hop`'s fallback for a non-originator. Its LoRa cost is accepted (§3.4).
+   on boards, 300 s ageing, 32 entries for each originator, oldest remote entry evicted, mesh
+   feeders only for a known originator, and a local entry quiet for 5 s yields to a remote one.
+3. **An unknown unicast is flooded,** at most 8 in a burst and 2 a second for each node. `handle_local`
+   floods before it calls `resolve_next_hop`, which does not change. Its LoRa cost is accepted (§3.4).
 4. **A bridge node sends a machine's frames as `UnicastFrom`** (6 bytes, our own layout), only with
    `bridge: true` and on the untracked path.
    The alternative is `UnicastTrackedOpen`, with no new type, at 14 bytes and a delivery report.
@@ -272,7 +318,7 @@ another, across a third.
 
 ## 10. Files
 
-- `libs/wayfinder/src/lib.rs`: `resolve_next_hop`, `handle_local`, `finish_local_delivery`, the
+- `libs/wayfinder/src/lib.rs`: `handle_local` (not `resolve_next_hop`), `finish_local_delivery`, the
   `gate_tx` call, and a new `machines.rs` for the table and its tests; `router_ops.rs` and
   `config.rs` for the fourteenth capacity; `class.rs` for `TrafficClass`.
 - `libs/wayfinder-driver-core`: `plan_dispatch`'s auth tagging for the new type.
@@ -284,3 +330,5 @@ another, across a third.
 - `bins/wayfinder-tap`: the `bridge` setting.
 - `libs/wayfinder-protos`, `libs/wayfinder-server`, `bins/wayfinder-tui`: §4.
 - `libs/wayfinder-shark`: the new type.
+- The unit tests of §6's last paragraph, in `libs/wayfinder`, `libs/wayfinder-driver-core` and
+  `libs/wayfinder-server`.

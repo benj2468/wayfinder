@@ -92,8 +92,11 @@ A claim obeys design 79 §3.1's rules, and these on top:
    revoking and enrolling again without `--bridge` removes it. The flags are already signed, old
    verifiers mask off unknown bits, and it costs no bytes. It also implies design 79's `bridge`
    setting.
-2. **Never a node's MAC**, a local one, or a group or zero MAC: design 79 §3.1 already refuses these,
-   and a held certificate's MAC counts as a node's.
+2. **Never a node's MAC**, a fresh local one, or a group or zero MAC: design 79 §3.1 already refuses
+   these, and a held certificate's MAC counts as a node's. A local entry quiet for 5 s yields to a
+   claim, as design 79 §3.1 lets it yield to any remote entry, so a machine that moved to another
+   flagged node is reached there. A dishonest bridge node gains nothing new by it: this node's host
+   sends a frame for a local machine to the mesh only when its own bridge does not know the machine.
 3. **First claim holds.** On an authenticated table, `learn` does not move a fresh entry to another
    originator, unlike design 79 §3.1's plain "moves". A sealed frame from another node with that
    source is refused and raises an alarm. The claim ends as design 79's entry does, after 300 s
