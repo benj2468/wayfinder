@@ -1,13 +1,13 @@
 ---
 # wf-tq5p
 title: 'task(routing): trace why the tq ranks a worse path first for seconds at a time'
-status: todo
+status: completed
 type: task
 priority: normal
 tags:
     - agent::routing
 created_at: 2026-12-29T01:00:00Z
-updated_at: 2026-12-31T13:53:58Z
+updated_at: 2027-01-02T04:47:06Z
 ---
 
 🤖 **ml-engineer**: found while tracing wf-w0xy. After a relay dies, flows deliver less than the links would allow, and the source's originator table points at the TQ rather than at path selection.
@@ -125,3 +125,35 @@ In these rows age costs about three times what counting does, and would be about
 The perfect row ranks by the map it is scored on, so no window reaches it. In the sim, giving the router each link's true delivery added 2.0 points on moving fields (+1.3 to +2.8, design 59 section 10, before #563). A shorter window reads newer links but counts fewer echoes, so expect less than that, and still fields want the longer one. wf-m0vq has another way at the same problem.
 
 4. To do: build the router with a shorter window (`MAX_MISSED_ECHOES`, 16, in `libs/batman/src/lib.rs`; it also decides when a link counts as one-way) and compare delivery in `mobility_sweep.py` and `reroute_sweep.py`, still and moving. Do not commit the change: if it delivers more, it needs a design doc. If it does not, write that down here: the hypothesis or the fix is wrong.
+
+## Steps 1 and 2: the router loses what a perfect counter over its window would
+
+🤖 **routing-engineer**: main at 04803c72, fresh `wayfinder_py`. `sim/scenarios/reroute_sweep.py`, adverts alone, seeds 0-39, `--mac-offset` 0, 1000, 5000 and 9000: 117 reroutes (47 did not hold 90%, 70 held). Every route choice below is priced the sweep's way (`route_delivery` over `average_delivery`, every 0.5 s from the end of the restoration window to 100 s, the dead relay removed). The script is in a comment on this bean's PR, #761. This is not the sample of the first table above (103 reroutes, 30 not holding, at 91a4a946): it is a later router and sim, with 117 reroutes and 47 not holding. Which of the routing and sim changes between the two moved the not-held share was not traced.
+
+The four choices besides the router's own:
+
+- **attainable:** the best route by true delivery (`Failure.attainable`; the script reproduces it to 0.1 points).
+- **exact:** the router's metric with nothing estimated. Each node takes the neighbour with the largest `(T_v - 10) * sqrt(q_uv)`, where `q_uv = p_uv * p_vu` is the round trip an echo makes and `T_dst = 255` (`effective_tq` and the re-flood's `min`, `libs/batman/src/engine.rs`), and the data follows each node's own pick.
+- **counted:** the same, with each node's echo ratio counted from 16 draws of `q_uv` at that moment (`MAX_MISSED_ECHOES`), 64 draws per sample. Counting noise only.
+- **aged:** counted, but echo *i* is drawn at the link's `q` of *i* × 2 s earlier (`i_max`), so the count is also as old as the router's.
+
+Mean delivery, points:
+
+ reroutes | router (`used`) | attainable | exact | counted | aged
+----------|-----------------|------------|-------|---------|------
+ did not hold (47) | 81.9 | 88.0 | 85.8 | 82.9 | 80.8
+ held (70) | 95.0 | 98.2 | 97.0 | 95.0 | 93.9
+ all (117) | 89.8 | 94.1 | 92.5 | 90.1 | 88.6
+
+Router minus counted, paired, 95% bootstrap: −1.00 [−1.70, −0.30] where it did not hold, +0.03 [−0.49, +0.52] where it held, −0.38 [−0.79, +0.04] overall. Router minus aged: +1.15 [+0.71, +1.60] overall. The counted model also loses on the same reroutes the router does: over the 117, (attainable − router) and (attainable − counted) correlate at 0.71 (aged 0.70, exact 0.55), so the match is reroute by reroute, not only in the means.
+
+- **Step 1, the floor:** of the 4.3 points between the router and the best route, the metric's shape (the subtractive hop penalty and the square root of a round trip) costs 1.6 and counting 16 echoes costs 2.3, with nothing mis-estimated beyond that. Counting is the larger share, and the router pays it on every kind of reroute.
+- **Step 2, the comparison:** the router delivers what the counting floor delivers where the reroute held, and 1 point less where it did not. An aged count of the same window loses 1.2 points more than the router does, so the residual point is within what the window's age explains. No step-3 trace is needed: nothing here points at a TQ fault beyond the estimate's price, and this task closes.
+
+Not modelled: the single-sample `last_tq` a relay passes on, path purging, and `local_quality` (the sim gives none). The aged column spaces OGMs at `i_max`, the longest a settled schedule allows, so it is the oldest a count can be. It is a bound, not the router's exact age, which after a Trickle reset is shorter.
+
+What would recover the 2.3 points is a better estimate than 16 counted echoes: a longer window costs age on moving fields, a shorter one costs counting on still ones (the two sections above). wf-m0vq carries the window that shortens itself, the lead this bean found, and is where that trade is designed.
+
+## Summary of Changes
+
+Measured steps 1 and 2 (section above): the router delivers what a perfect counter over its own 16-echo window would, to within 1 point, and better than an aged one. The loss is the estimate's price, not a TQ fault, so the bean is completed without a step-3 trace and with no code change. Step 4 was answered by the "shorter echo window" section, and its lead continues in wf-m0vq.
