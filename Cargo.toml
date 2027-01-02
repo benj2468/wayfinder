@@ -27,6 +27,7 @@ members = [
     "libs/wayfinder-log",
     "libs/wayfinder-version",
     "libs/wayfinder-alarm",
+    "libs/wayfinder-encrypt",
     "libs/wayfinder-test",
     "libs/wayfinder-bench",
     "libs/wayfinder-client",
@@ -100,6 +101,7 @@ all = "deny"
 interfaces = { path = "./libs/interfaces" }
 batman = { path = "./libs/batman" }
 wayfinder-auth = { path = "./libs/wayfinder-auth", default-features = false }
+wayfinder-encrypt = { path = "./libs/wayfinder-encrypt" }
 wayfinder-fwupdate = { path = "./libs/wayfinder-fwupdate" }
 wayfinder = { path = "./libs/wayfinder" }
 wayfinder-protos = { path = "./libs/wayfinder-protos" }

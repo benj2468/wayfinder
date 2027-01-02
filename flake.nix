@@ -736,6 +736,9 @@
             # docs/design/implemented/08-internet-links-headscale-vpn.md's own
             # stated gap.
             wayfinder-vpn-data-plane = nixpkgsUnstamped.callPackage ./nix/tests/vpn-data-plane.nix { };
+            # End-to-end encryption between two nodes that reach each other
+            # only through a third (design 70).
+            wayfinder-encryption = nixpkgsUnstamped.callPackage ./nix/tests/encryption.nix { };
             # Two nodes on one machine, which routes IP between their meshes
             # (design 65).
             wayfinder-mesh-router = nixpkgsUnstamped.callPackage ./nix/tests/mesh-router.nix { };

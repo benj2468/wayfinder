@@ -49,9 +49,14 @@ use core::future::Future;
 use core::pin::Pin;
 use core::time::Duration;
 
+use alloc::vec::Vec;
 use tokio::sync::RwLock;
 use tokio::sync::watch;
+
 use wayfinder::CentralRouter;
+use wayfinder::interfaces::frame::Mac;
+use wayfinder::wayfinder_auth::TrustAnchor;
+use wayfinder::wayfinder_auth::VerifiedCert;
 use wayfinder_protos::service::EnrollmentPolicyStatusData;
 use wayfinder_protos::service::RenewalProviderData;
 use wayfinder_protos::service::handle_router_read;
@@ -253,6 +258,33 @@ impl<
         }
     }
 
+    /// Copy out what the node's end-to-end encryption task follows, under one
+    /// read lock.
+    ///
+    /// A fixed copy rather than a closure or a guard, so no caller can hold the
+    /// lock across an `.await` or run anything slow under it: the driver loop
+    /// cannot forward a frame while this read is held, and the lock is
+    /// write-preferring, so a stalled read would stall every management read
+    /// behind it too.
+    pub async fn encryption_inputs(&self) -> EncryptionInputs {
+        let guard = self.inner.read().await;
+        EncryptionInputs {
+            identity_seed: guard.identity_seed,
+            mesh: guard.router.auth().map(|a| {
+                (
+                    *a.anchor(),
+                    a.own_cert().ed_pubkey,
+                    a.advertised_members().copied().collect(),
+                )
+            }),
+            originators: guard
+                .router
+                .originator_table()
+                .map(|o| o.neighbor_ident)
+                .collect(),
+        }
+    }
+
     /// Report the enrollment policy from `rx` on `GetSecurityStatus`.
     ///
     /// Absent on a node that runs no certificate authority, which reports no
@@ -356,6 +388,21 @@ impl<
     }
 }
 
+/// What [`RouterHandle::encryption_inputs`] copies out of the router.
+///
+/// No `Debug`, on purpose: it holds the identity seed, and one `?inputs` in a
+/// log line would put that seed in `GetLogs`.
+pub struct EncryptionInputs {
+    /// This node's identity seed, or `None` on a node that has none.
+    pub identity_seed: Option<[u8; 32]>,
+    /// The mesh this node belongs to, or `None` with no trust anchor: its
+    /// anchor, this node's own Ed25519 public key, and the member certificates
+    /// its neighbours have advertised.
+    pub mesh: Option<(TrustAnchor, [u8; 32], Vec<VerifiedCert>)>,
+    /// The identity of every originator in the routing table.
+    pub originators: Vec<Mac>,
+}
+
 /// A [`RouterHandle`] with its capacity profile erased, for the management
 /// transport to hold.
 ///
@@ -417,7 +464,6 @@ impl<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wayfinder::interfaces::frame::Mac;
     use wayfinder_protos::wayfinder::v1alpha::GetNodeInfoRequest;
     use wayfinder_protos::wayfinder::v1alpha::SetAuthRequest;
     use wayfinder_protos::wayfinder::v1alpha::wayfinder_request::Request as ReqKind;
@@ -436,6 +482,20 @@ mod tests {
         WayfinderRequest {
             request: Some(kind),
         }
+    }
+
+    /// The encryption task's read copies the seed out and reports no mesh on
+    /// a node with no trust anchor, so it seals nothing.
+    #[tokio::test]
+    async fn encryption_inputs_are_copied_out() {
+        let handle = handle(mac(4));
+        handle.shared().write().await.identity_seed = Some([9; 32]);
+
+        let inputs = handle.encryption_inputs().await;
+
+        assert_eq!(inputs.identity_seed, Some([9; 32]));
+        assert!(inputs.mesh.is_none());
+        assert!(inputs.originators.is_empty());
     }
 
     /// The point of the type: a read is answered from the handle, with no

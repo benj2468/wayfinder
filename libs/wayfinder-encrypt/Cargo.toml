@@ -1,0 +1,25 @@
+[package]
+name = "wayfinder-encrypt"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+interfaces.workspace = true
+wayfinder-auth = { workspace = true, features = ["std"] }
+wayfinder-alarm.workspace = true
+tracing.workspace = true
+blake2.workspace = true
+
+# WireGuard's protocol without its UDP or IP layer (design 70 §3.2). MPL-2.0:
+# changes to its own files must be published. Pinned exactly: it became a crate
+# of its own after its audit.
+gotatun-noise = { version = "=0.1.0", features = ["ring"] }
+gotatun-packet = "=0.1.0"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+bytes = "1"
+# Not used directly. `gotatun-noise` draws random numbers through it, and
+# before 0.10.2 it faults on an x86 CPU without SSE4.1.
+chacha20 = "0.10.2"

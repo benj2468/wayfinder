@@ -11,6 +11,7 @@ wayfinder-version = { workspace = true, features = ["std"] }
 wayfinder.workspace = true
 wayfinder-alarm.workspace = true
 wayfinder-driver.workspace = true
+wayfinder-encrypt.workspace = true
 wayfinder-server.workspace = true
 wayfinder-storage = { workspace = true, features = ["std"] }
 

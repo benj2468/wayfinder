@@ -447,7 +447,11 @@ encryption: {}          # absent = off
   can put another member's MAC in `src`. A limit on failed verifications per member would let it stop
   a node ever learning that member's key, which under `check` sends their traffic plain. A replay of
   the held pair is compared, not verified, so only a member's forgeries cost a verification.
-- A node with no certificate refuses to start with it on.
+- A node with no certificate starts with it on if it can still be enrolled over `SetAuth`, and passes
+  no unicast until it is: with no mesh there is nobody to seal for. A certificate for the node's own
+  seed takes effect within a second, with no restart. One for a new seed takes effect at the next boot,
+  as the new address does, and until then nothing is sealed. A node with no management server and no
+  certificate could never be enrolled, so it refuses to start.
 - A `RawL2Egress` node cannot seal end to end, so it cannot take part in a `strict` mesh: its
   unicast is refused there. A mesh with one runs in `check`. A TAP egress has no such limit.
 - Boards store the setting and take it over the management API. The WL55 has no management port, so it
