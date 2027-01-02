@@ -468,6 +468,20 @@ mod tests {
         }
     }
 
+    /// The encryption task's read copies the seed out and reports no mesh on
+    /// a node with no trust anchor, so it seals nothing.
+    #[tokio::test]
+    async fn encryption_inputs_are_copied_out() {
+        let handle = handle(mac(4));
+        handle.shared().write().await.identity_seed = Some([9; 32]);
+
+        let inputs = handle.encryption_inputs().await;
+
+        assert_eq!(inputs.identity_seed, Some([9; 32]));
+        assert!(inputs.mesh.is_none());
+        assert!(inputs.originators.is_empty());
+    }
+
     /// The point of the type: a read is answered from the handle, with no
     /// channel and no driver loop involved.
     #[tokio::test]
