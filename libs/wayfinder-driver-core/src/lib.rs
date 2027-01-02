@@ -1716,6 +1716,28 @@ impl<'a> DispatchPlan<'a> {
     }
 }
 
+/// The class `plan_dispatch` gives an outgoing frame of `protocol` whose
+/// payload is `body`, for each link's lowest class (design 72 §3.2).
+///
+/// A frame that is not BATMAN, or whose type byte is not a known packet type,
+/// is never gated and so is control; anything else is what the router's
+/// classifier says. The classifier alone would answer normal for an unknown
+/// type. Public so a simulator can class a frame by this same rule (design 80
+/// §3.1). `body` may carry a pairwise trailer past the packet: every step of
+/// the classifier reads from the front.
+pub fn egress_class<R: RouterOps>(router: &R, protocol: u16, body: &[u8]) -> Classified {
+    let known = protocol == DEFAULT_BATMAN_ETHER_TYPE
+        && body
+            .first()
+            .and_then(|&t| BatmanPacketType::from_u8(t))
+            .is_some();
+    if known {
+        router.classify(body)
+    } else {
+        Classified::CONTROL
+    }
+}
+
 /// Decide how to put one planned frame on the wire: authenticate it, then
 /// resolve which interfaces carry it.
 ///
@@ -1765,13 +1787,8 @@ pub fn plan_dispatch<'a, R: RouterOps>(
         .then(|| buf.get(..body_len).and_then(<[u8]>::first).copied())
         .flatten()
         .and_then(BatmanPacketType::from_u8);
-    // Its class, for each link's lowest class (design 72 §3.2). Not a BATMAN
-    // frame: never gated, as `pkt_type` `None` is not.
-    let class = if pkt_type.is_some() {
-        router.classify(&buf[..body_len])
-    } else {
-        Classified::CONTROL
-    };
+    // Its class, for each link's lowest class (design 72 §3.2).
+    let class = egress_class(router, protocol, &buf[..body_len]);
 
     let mut targets = InterfaceSet::default();
     match egress {
