@@ -1,7 +1,8 @@
 # 81: Read and set a link's lowest class, over the management API and from the simulator
 
-**Status:** Proposed. Spells out the `tx_priority_min` part of design 72 §3.6 (`wf-lizb`) and the Python half of
-`wf-uazf`; merging it accepts §5's decisions.
+**Status:** Proposed. Specifies `wf-uazf`, both halves, and the `tx_priority_min` item of `wf-lizb`, which only
+that bean names (design 72's §3.6 and its step 3 row do not mention the setting); merging it accepts §5's
+decisions.
 
 **Scope:** the `LinkFeatures` and `LinkFeaturesEntry` protobuf messages, `RouterAdapter`'s link-features read
 and merge (`libs/wayfinder-server/src/adapter.rs`), `wayfinderctl link set` and `link features`, the TUI's and
@@ -26,12 +27,18 @@ config, and read nowhere:
   simulator cannot measure §3.2's own claim that `urgent` is the only thing that helps on a slow link.
 
 The simulator has one more problem, found while writing this. Its routers learn a link's speed only through
-`PyDriver.pace_refloods`, which `Simulation` calls under arrival timing alone (`scenario.py:566-567`). Under
-tick timing every link is `Medium` to the router, so the same LoRa link's lowest class is `bulk` under tick
-timing and `normal` under arrival timing. No scenario marks any traffic bulk yet (`Simulation.stream` sends
-unmarked payloads, which are normal), so no published number moves, but the first scenario that does would
-get a different answer from each engine. The sandbox paces every run (`libs/wayfinder-sandbox/src/engine.rs:636`)
-and agrees with arrival timing.
+`PyDriver.pace_refloods` (`libs/wayfinder-py/src/driver.rs:134`, the only caller of `set_link_speed` in
+`wayfinder-py`), which `Simulation` calls under arrival timing alone (`scenario.py:566-567`). Under tick timing
+every link is `Medium` to the router. That decides three things, not one:
+
+- the lowest class: a LoRa link is `bulk` under tick timing and `normal` under arrival timing
+  (`libs/wayfinder/src/lib.rs:1278`);
+- design 52's choice between two links to one neighbour, with auth off (`lib.rs:4046`);
+- which link a next-hop challenge goes out on (`lib.rs:1188-1190`).
+
+So the two timings can pick a different egress link as well as a different lowest class. The sandbox tells its
+router the speed on every run (`libs/wayfinder-sandbox/src/engine.rs:636`) and agrees with arrival timing. §3.5
+fixes the cause, and says what it moves.
 
 ## 2. Goals and non-goals
 
@@ -89,6 +96,14 @@ fails with "the node does not support tx_priority_min (design 81)" when it reads
 Every node with a management port, boards included, serves this adapter, so it reaches the boards with no
 board change. The WL55 relay has no management port, and keeps its speed default.
 
+**A runtime setting does not survive a restart.** Nothing persists link features: `apply_runtime_link_features`
+is called only from `set_config` (`adapter.rs:1899`), and the embedded driver takes them from the board's
+constants at start (`libs/wayfinder-embedded-driver/src/lib.rs:636`). A host node goes back to its YAML config,
+and a board goes back to its speed default, so a board set to `urgent` sends unmarked traffic again after a reset,
+with no notice. That is true of every gate `SetConfig` sets today, and this design accepts it rather than make
+this one gate different. `wayfinderctl link set --tx-priority-min` prints that the setting lasts until the node
+restarts. Keeping runtime link features across a board reset is filed as `wf-wqp4`, for the firmware-engineer.
+
 ### 3.4 The clients
 
 - `wayfinderctl link set --tx-priority-min <bulk|normal|urgent|default>`; `link features` gains a `min class`
@@ -104,9 +119,30 @@ board change. The WL55 relay has no management port, and keeps its speed default
   raising `ValueError` on anything else, the way `pace_refloods` reads a speed (`driver.rs:134-146`). `None`
   is the speed default.
 - `sim`'s `Link` gains `tx_priority_min: str | None = None`, validated in `__post_init__`.
-  `Simulation._make_driver` passes the link's value, or, when it is `None`, the class the link's own speed
-  gives (`normal` for `Link.speed == "slow"`, `bulk` otherwise). That makes both timings agree (§1) without
-  changing when the router is told the speed.
+  `Simulation._make_driver` passes the link's value, `None` unless the scenario sets it, so the router's own
+  speed default applies and `tx_priority_min_set` reads back false, as on a real node.
+- **The router is told each link's speed under both timings.** `PyDriver` gains `set_link_speeds(speeds)`,
+  which calls `router_mut().set_link_speed` per interface (`router_mut` is
+  `libs/wayfinder-tick-driver/src/lib.rs:345`), so it needs no change outside `wayfinder-py`.
+  `pace_refloods(speeds)` keeps its signature and still sets them too. `_make_driver` calls `set_link_speeds`
+  under tick timing and `pace_refloods` under arrival timing. Re-flood waiting stays off under tick timing: the
+  speed alone does nothing to it, since `reflood_window` is read only once `pace_refloods` has turned it on
+  (`lib.rs:1036-1050`).
+- **What that moves.** It changes a tick-timing result only where a speed other than `Medium` decides
+  something. I recorded the links of every `Simulation` the scenario scripts build (each script's first
+  `Simulation` under `--seeds 1 --jobs 1`, or `--quick`, plus every `medium=` in `sim/scenarios/` and the tests
+  that give a link a medium):
+  - **Two links of different speeds to one neighbour:** only `ocean_survey.py` (`buoy-1`–`buoy-2`, 6 Mbit/s
+    `fast` air and 10 kbit/s `slow` sea). It runs under arrival timing (`ocean_survey.py:172`), so its routers
+    are already told. No tick-timing scenario has such a pair, so design 52's choice and the challenge link do
+    not move.
+  - **`slow` links under tick timing:** `battery_life`, `crowded_lora`, `hopping_sweep` and `pulse_jam_sweep`.
+    Their lowest class goes from `bulk` to `normal`, which refuses only bulk, and nothing in `sim/` marks a
+    frame bulk (`Simulation.stream` sends unmarked payloads; no DSCP is set anywhere in `sim/src` or
+    `sim/scenarios`). Each has one link per pair, so nothing else moves.
+
+  So no published number depends on it. PR 1 re-runs those four scripts and says in its description whether
+  their output changed, which it should not.
 - The sandbox's single radio has no per-link settings, so it takes none. It already agrees (§1).
 - At run time a scenario reads and sets it through `ManagementPort`, which serves the same adapter
   (`libs/wayfinder-py/src/driver.rs:57`), so §3.3 is the only code that path needs.
@@ -117,9 +153,10 @@ Two PRs, either first:
 
 1. **The simulator (§3.5).** Failing tests first: `PyLinkFeatures(tx_priority_min="control")` raises; a
    LoRa link drops a bulk-marked IPv4 frame handed in with `Simulation.host_send` under both timings (today it
-   passes under tick timing); `Link(tx_priority_min="urgent")` drops an unmarked frame and passes one marked
-   DSCP 46. `libs/wayfinder-py` is the one file
-   outside the ML lane.
+   passes under tick timing); a node with a LoRa and a wired link to one neighbour sends on the wired one under
+   both timings; `Link(tx_priority_min="urgent")` drops an unmarked frame and passes one marked DSCP 46; a link
+   with no setting reads back its speed default with `tx_priority_min_set` false over `ManagementPort` (after
+   PR 2). `libs/wayfinder-py` is the one crate outside the ML lane.
 2. **The management API (§3.1 to §3.4).** Failing tests first: the adapter's existing `set_track_data`
    pattern (`adapter.rs:2447`) for a set, a reset to the default and an unknown value; the entry reports the
    speed default on a slow link with `tx_priority_min_set` false; the CLI's read-back against a response
@@ -136,7 +173,17 @@ Two PRs, either first:
    (`LinkFeatureGate`, `bins/wayfinder-tui/src/app.rs:804`), makes that one keypress away, and the CLI names
    the value in full. **Recommend: shown on both dashboards, set from the CLI and `SetConfig` only.** A
    control can follow once someone asks for it, with a confirmation as the provider tabs have.
-3. **Who builds §3.1 to §3.4.** It is the third item of `wf-lizb` (design 72 step 3, the routing lane's
-   design), in the management API, which is outside the ML lane. **Recommend: `wf-lizb` keeps it and goes to
-   the routing-engineer; `wf-uazf` narrows to §3.5, which the ml-engineer builds.** This PR makes both bean
-   changes, so that Ben sees the assignment when he merges it.
+3. **Who builds §3.1 to §3.4.** Two facts bear on it. `wf-uazf`, on `main` and tagged `agent::ml`, already names
+   the management-API half in its title and body, so Ben's merge assigned it to the ml-engineer. And none of the
+   files it needs is in the routing lane either: the protos, `wayfinder-server`'s adapter, `wayfinderctl`, the
+   TUI and the web dashboard belong to no agent's lane, and the router half is already built (#682). The
+   options:
+   - (a) the routing-engineer builds it under `wf-lizb`, whose third item names it, and `wf-uazf` narrows to §3.5;
+   - (b) the ml-engineer builds both halves under `wf-uazf`, as `main` assigns it, and `wf-lizb`'s
+     `tx_priority_min` item points at `wf-uazf`;
+   - (c) `wf-lizb` stays untagged and Ben assigns it.
+
+   (a) would move work Ben assigned, to a role whose lane it is not in either. (c) leaves the
+   management-API half with no owner until Ben picks one. **Recommend (b).** The protos part waits for
+   Ben whoever writes it. This PR leaves `wf-uazf`'s title and tag as they are, and adds to each bean which part
+   of design 81 it is; `wf-lizb`'s tag is left as Ben set it.
