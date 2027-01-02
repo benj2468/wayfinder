@@ -40,3 +40,7 @@ _Migrated from GitHub issue #185 (deleted after the move to beans, 2026-12-15), 
 #196 merged the shared half only: the hook and `BoardRevocations` in `libs/wayfinder-embedded-driver`. No board calls `Driver::set_revocation_store` on `main` at `afff4e9` (`grep -rn set_revocation_store bins libs`), so a board that resets still trusts a revoked peer until it hears the revocation again or the peer's certificate expires.
 
 What is left is design 40 (`docs/design/40-board-revocation-store.md`): a store region per board and the wiring, as the PRs in its §8. The host-testable parts, the cross-compile, the flash-layout gate and the stack budget need no board; the check that a revocation survives a real reset does.
+
+## Progress (2026-12-21)
+
+Ben accepted design 40's layouts for every board. The layout gate is its own PR, ahead of the DK's. The nRF52840 DK is wired but its restart check needs a board: enrol, revoke a member, isolate the DK, reset it, and confirm `GetSecurityStatus` still reports the revocation. Still to do, one PR each: the dongle, the ESP32, the WL55.

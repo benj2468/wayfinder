@@ -20,6 +20,7 @@ pub mod fwslot;
 pub mod identity;
 pub mod link;
 pub mod node;
+pub mod revocations;
 pub mod stack;
 pub mod usb_link;
 pub mod usb_mgmt;

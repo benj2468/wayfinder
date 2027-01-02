@@ -391,7 +391,7 @@ pub const NRF52840_DK: Part = Part {
         length: 1024 * K,
     },
     page_size: 4 * K,
-    stores: &[DURABLE_STORE],
+    stores: &[REVOCATION_STORE, DURABLE_STORE],
     reserved: &[],
     boot_origin: 0,
     update_write_size: Some(4),
@@ -420,6 +420,8 @@ pub const NRF52840_DONGLE: Part = Part {
         ),
     ],
     boot_origin: 0x1000,
+    // No revocation store yet: design 40 §8 gives the dongle its own change.
+    stores: &[DURABLE_STORE],
     ..NRF52840_DK
 };
 
