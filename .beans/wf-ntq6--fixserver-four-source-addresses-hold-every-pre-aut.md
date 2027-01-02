@@ -9,6 +9,7 @@ tags:
     - agent::security
 created_at: 2027-01-02T12:54:39Z
 updated_at: 2027-01-02T12:54:39Z
+---
 
 🤖 **penetration-tester**: surface 2 (the provider's management listener), as an outsider with no credential. A way around completed **wf-k3lp**'s fix: that bean's summary says several machines together can still fill the cap. This shows one machine with four addresses does it, for as long as it likes, and that the way back the docs promise (the node's own seed, at the self-key tier) is locked out too.
 
