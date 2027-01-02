@@ -149,6 +149,9 @@ pub struct Switch<Ident> {
     // the hub, and every other port is a spoke that can reach only it.  See
     // `set_hub_port`.
     hub: Option<PortId>,
+    // The id the next added port takes. Never reused, so a port added after a
+    // `disconnect_port` cannot replace a live one or inherit a dead one's taps.
+    next_port: u32,
 }
 
 impl<Ident> Default for Switch<Ident>
@@ -173,6 +176,7 @@ where
             taps: HashMap::new(),
             ident_map: HashMap::new(),
             hub: None,
+            next_port: 0,
             rng: StdRng::from_seed([0; 32]),
         }
     }
@@ -200,7 +204,8 @@ where
         duplex: PortComms,
         port_config: PortConfig,
     ) -> Result<PortId, SwitchError> {
-        let id = PortId(self.ports.len() as u32);
+        let id = PortId(self.next_port);
+        self.next_port += 1;
         self.ports.insert(
             id,
             Port {
