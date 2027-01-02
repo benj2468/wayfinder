@@ -3064,6 +3064,123 @@ mod tests {
         );
     }
 
+    /// Strangers holding every uncredentialed slot do not lock the owner out
+    /// (wf-ntq6).
+    ///
+    /// The pentester's attack, over the real listener: four source addresses,
+    /// each inside its per-source share and its connection burst, open every
+    /// slot, finish the handshake, authenticate at the enrollment tier with no
+    /// certificate and sit there. The slot is taken before the handshake, when
+    /// nobody can be told apart, so a refusal at the cap refuses the node's
+    /// own key along with everyone else. Linux-only for the reason
+    /// [`submit_csr_rate_limit_is_isolated_per_source_over_real_connections`]
+    /// gives.
+    #[tokio::test]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        ignore = "needs more loopback addresses (127.0.0.2-5); see the doc comment"
+    )]
+    async fn strangers_holding_every_slot_do_not_lock_out_the_owner() {
+        use tokio_rustls::TlsConnector;
+
+        let server_seed = [7u8; 32];
+        let server_key = Keypair::from_seed(&server_seed).ed_pubkey();
+
+        let (snapshot_tx, mut snapshot_rx) = mpsc::channel::<oneshot::Sender<AuthSnapshot>>(4);
+        tokio::spawn(async move {
+            while let Some(reply) = snapshot_rx.recv().await {
+                let _ = reply.send(AuthSnapshot {
+                    own_key: Some(server_key),
+                    anchor: None,
+                    revoked: Vec::new(),
+                    own_mac: Mac([2, 0, 0, 0, 0, 1]),
+                });
+            }
+        });
+        let (query_tx, query_rx) = mpsc::channel(16);
+        spawn_echo(query_rx);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve_tls_server(
+            listener,
+            server_seed,
+            snapshot_tx,
+            query_tx,
+        ));
+
+        // Connect from `local` as `seed` and authenticate with no
+        // certificate: an error if the listener drops it on the way.
+        async fn authenticate(
+            server: SocketAddr,
+            server_key: [u8; 32],
+            local: std::net::IpAddr,
+            seed: [u8; 32],
+        ) -> anyhow::Result<
+            tokio_util::codec::Framed<
+                tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
+                LengthDelimitedCodec,
+            >,
+        > {
+            let connector = TlsConnector::from(crate::tls::test_support::test_client_config(
+                &seed,
+                &server_key,
+            ));
+            let socket = tokio::net::TcpSocket::new_v4()?;
+            socket.bind((local, 0).into())?;
+            let tcp = socket.connect(server).await?;
+            let name = rustls::pki_types::ServerName::try_from("localhost")?;
+            let tls = connector.connect(name, tcp).await?;
+            let mut client = LengthDelimitedCodec::builder().new_framed(tls);
+            client
+                .send(encode_request(Request::Authenticate(AuthenticateRequest {
+                    cert: Vec::new(),
+                })))
+                .await?;
+            let ack = client
+                .next()
+                .await
+                .ok_or_else(|| anyhow::anyhow!("closed before the ack"))??;
+            let ack = WayfinderResponse::decode(ack)?;
+            anyhow::ensure!(
+                matches!(ack.response, Some(Response::Empty(_))),
+                "refused: {ack:?}"
+            );
+            Ok(client)
+        }
+
+        let sources = MAX_UNCREDENTIALED_CONNECTIONS / MAX_UNCREDENTIALED_PER_SOURCE;
+        let mut strangers = Vec::new();
+        for src in 0..sources {
+            let local = std::net::Ipv4Addr::new(127, 0, 0, 2 + src as u8).into();
+            for _ in 0..MAX_UNCREDENTIALED_PER_SOURCE {
+                strangers.push(
+                    authenticate(addr, server_key, local, [0x41; 32])
+                        .await
+                        .expect("a stranger within its share is admitted"),
+                );
+            }
+        }
+
+        let owner = tokio::time::timeout(
+            Duration::from_secs(5),
+            authenticate(
+                addr,
+                server_key,
+                std::net::Ipv4Addr::LOCALHOST.into(),
+                server_seed,
+            ),
+        )
+        .await
+        .expect("the owner's connection is answered");
+        assert!(
+            owner.is_ok(),
+            "{} strangers locked out the node's own key: {:?}",
+            strangers.len(),
+            owner.err()
+        );
+    }
+
     /// A fully-granted connection (admin or self-key) is exempt from the
     /// enrollment-tier rate limit: `PreAuthLimits` gates `SubmitCsr` only
     /// for `GrantedEnrollment`, so an admin enrolling many nodes on their
