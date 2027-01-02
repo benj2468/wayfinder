@@ -85,19 +85,21 @@ Design 36 is accepted with every recommendation in its §9 (Ben, on wf-208), so 
 
 ## Still open
 
-A tunnel that only repeats frames and carries no data **still wins in two cases**:
+Design 73 step 1 (wf-rjwp, PR #704) closed the first case below: a wormhole
+beside a medium path is `HELD`, 94% to 97% delivered over seeds 0 to 9. Two
+cases are left, each with its own bean:
 
-- The honest way reads TQ 0 after fewer than 26 hops. One link of ordinary
-  quality on a path of medium length is enough: 16 hops with a quality of 140 out
-  of 255 on one link, 0.4% delivered (`attack_wormhole_beside_a_medium_path`,
-  GAP).
-- Both its radios hear relays of a path of about 8 hops or more. It then keeps
-  part of the traffic: over 12 hops, with `r2` and `r8` heard, 35-60% is
-  delivered (`attack_wormhole_joins_the_honest_way_twice`, GAP).
-
-wf-rjwp has the fix for both, a mark on the wire. A tunnel that also forges adverts gets about half of the traffic the same
-way (`attack_wormhole_forges_a_route_given_up`, GAP).
+- **Both radios hear relays of the honest way**
+  (`attack_wormhole_joins_the_honest_way_twice`, 12 hops, `GAP`): 64% to 82%
+  delivered on seeds 0 to 2 at 04803c72, all of it caught by the last quarter.
+  The delivery check refuses each tunnel hop within 2 to 3.5 s. The loss is in
+  route selection: a member keeps a refused tunnel hop as its last resort while
+  the honest relays follow it back into the tunnel. Traced in wf-2y2l
+  (routing).
+- **A tunnel that also forges that the honest way was given up**
+  (`attack_wormhole_forges_a_route_given_up`, `GAP`, 40% to 45%): nothing
+  signs the route status, so this needs design 73 step 2 (wf-3vay).
 
 Not a defect to fix here: a tunnel that carries 30% of the data keeps the route
 (`attack_wormhole_greyhole`), which is the stated limit of the design. All
-measurements are in design 36 §11.
+measurements are in design 36 §11 and design 73 §10.1.

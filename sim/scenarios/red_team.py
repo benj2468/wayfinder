@@ -3716,9 +3716,9 @@ def attack_wormhole_joins_the_honest_way_twice(seed: int = 0) -> Finding:
     12 hops.
 
     That makes several shortcuts at once, and honest relays route over them until
-    each is caught. They then tell each other that the way was given up, which
-    ranks behind the refused tunnel. Ranking it before the tunnel would close
-    this, and would send honest nodes' data round in a loop (wf-rjwp).
+    each is caught. A member then keeps a refused tunnel hop as its last resort
+    while the honest relays follow it back into the tunnel, so each catch costs
+    seconds of data (wf-2y2l).
     """
     run = _wormhole_run(
         seed,
