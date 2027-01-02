@@ -38,10 +38,10 @@ denied half the traffic (`reach_m`).
 field's radios transmit 14 to 18 dBm), on each of three draws of the OGM
 schedule (`--mac-offset` 0, 1000, 5000), under design 50's arrival timing at
 the shared segment's 10 ms default delay (`build_simulation`). A range is over
-the three draws. The grid was run on the first only. Beside the gateway was the
-worst placement tried on every field at both powers, with one exception: on
-the second draw a 5 dBm jammer 100 m off seed 17's gateway kept 2% where
-beside it kept 6%. Beside the gateway kept at most 2-6% at 5 dBm and 0% at
+the three draws, and every draw ran every placement, the grid included. Beside
+the gateway was the worst placement tried on every field at both powers, with
+one exception: on the second draw a 5 dBm jammer 100 m off seed 17's gateway
+kept 2% where beside it kept 6%. Beside the gateway kept at most 2-6% at 5 dBm and 0% at
 20 dBm. At 20 dBm many other spots tie it, so "worst" there means "no
 better". The busiest relay towards the gateway carried a median 43% of the
 field's flows. A 5 dBm jammer beside it kept a median 64-67% (under half on 8
