@@ -96,8 +96,10 @@ pub trait MeshAuthority {
     ) -> Result<UserAuthOutcome, String>;
 
     /// Renew the live session certificate bound to `ed_pubkey` (design 06 §6
-    /// item 4): the same keys, a window starting now, and the account's
-    /// current role and session lifetime.
+    /// item 4): the same keys, a window starting now, the account's current
+    /// session lifetime, and the lesser of the session's role and the
+    /// account's. A viewer session renews as a viewer even after the account
+    /// is promoted: a promotion takes effect only at a fresh sign-in.
     ///
     /// No password and no second factor: holding the live session is the
     /// proof, and, as for [`authenticate_user`](Self::authenticate_user),

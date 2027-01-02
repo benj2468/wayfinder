@@ -2698,9 +2698,10 @@ message AuthenticateUserRequest {
 // Made over a connection that presents the session key and its certificate,
 // so the handshake is the proof of possession and the request needs none of
 // its own.  The authority re-issues for the same keys, with a window starting
-// now and the account's current role and session lifetime, while the session
-// is still inside its window, not revoked, and its account is on file and
-// enabled.  Anything else is refused with the login's one rejection, and the
+// now, the account's current session lifetime, and the lesser of the session's
+// role and the account's (a viewer session stays a viewer after a promotion),
+// while the session is still inside its window, not revoked, and its account
+// is on file and enabled.  Anything else is refused with the login's one rejection, and the
 // client signs in again.
 //
 // A lockout from failed sign-ins does not refuse a renewal: anybody can cause
