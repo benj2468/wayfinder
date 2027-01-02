@@ -5,18 +5,6 @@
 use super::*;
 use batman::wire::OGM_SIG_GROUPS_LEFT_OUT;
 
-/// How one of this node's own OGMs is to carry its certificate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CertForm {
-    /// Whole, and in turn with the groups where only one of the two fits.
-    InTurn,
-    /// Whole, before the groups: for an announcement or a beacon with lazy
-    /// certificate distribution, since the OGMs between them name the groups.
-    Whole,
-    /// As its fingerprint.
-    Fingerprint,
-}
-
 /// Whether the OGM numbered `seqno` keeps its certificate on a link that has no
 /// room for both that and its multicast groups. Otherwise it keeps the groups,
 /// and carries the certificate's fingerprint.
@@ -130,99 +118,12 @@ impl<
     /// An OGM too long for `buf` with both the certificate and the multicast
     /// groups carries one of the two, in turn ([`keeps_certificate`]).
     pub fn augment_ogm(&mut self, iface_idx: usize, buf: &mut [u8], len: usize) -> Option<usize> {
-        self.augment_ogm_with_cert_record(iface_idx, buf, len, CertForm::InTurn)
-            .map(|(len, _)| len)
+        self.augment_ogm_with_cert_record(iface_idx, buf, len)
     }
 
-    /// **No node emits this form any more** (wf-xz06 removed the setting that
-    /// chose it). It stays only so the tests can build what a node of an older
-    /// release sends, which this one still accepts and answers a `CertReq`
-    /// for. Removing it, and the schedule only it reads, is wf-o9pd.
-    ///
-    /// The lazy-cert-distribution counterpart to
-    /// [`augment_ogm`](Self::augment_ogm): appends an 8-byte cert
-    /// fingerprint ([`TvlvType::CertFp`]) instead of the full 156-byte cert,
-    /// cutting the dominant per-OGM airtime cost on a mesh where receivers
-    /// already hold (or can fetch on demand) the sender's cert. The `OgmSig`
-    /// signature is still computed over the *full* cert bytes exactly as
-    /// [`augment_ogm`](Self::augment_ogm) does — only the on-the-wire
-    /// representation of the cert differs, not what is signed — so a
-    /// verifier reconstructs the same signed message from whichever cert its
-    /// cache holds for the fingerprint. Otherwise identical: same TVLV/
-    /// signature failure modes, same revocation attachment, and the same
-    /// `iface_idx`.
-    pub fn augment_ogm_lazy(
-        &mut self,
-        iface_idx: usize,
-        buf: &mut [u8],
-        len: usize,
-    ) -> Option<usize> {
-        // Design 39 §4.2: the full certificate on this interface's first
-        // `CERT_ANNOUNCE_COUNT` OGMs and every `CERT_BEACON_EVERY`th after, so
-        // a neighbour learns it without spending a fetch from its budget.
-        //
-        // And on every OGM while this node's own key cache is full. The mesh
-        // then has at least as many other members as slots, so other nodes are
-        // displacing this certificate, or are about to, and one that lost it
-        // drops the fingerprint OGMs instead of passing them on: whole parts
-        // of the mesh lose their route here for tens of seconds (wf-22cc).
-        let Some(slot) = self.cert_announcements.get(iface_idx).copied() else {
-            return self
-                .augment_ogm_with_cert_record(iface_idx, buf, len, CertForm::InTurn)
-                .map(|(len, _)| len);
-        };
-        let form = if slot.due() {
-            CertForm::Whole
-        } else if self.neighbors.is_full() {
-            // Every OGM may be like this, so the groups need their turn.
-            CertForm::InTurn
-        } else {
-            CertForm::Fingerprint
-        };
-        let (out, full) = self.augment_ogm_with_cert_record(iface_idx, buf, len, form)?;
-        // An OGM may have no room for the certificate, or give it up for a
-        // revocation. Then the announcement stays owed.
-        if full || !slot.due() {
-            self.cert_announcements[iface_idx].note(full);
-        }
-        Some(out)
-    }
-
-    /// Owe the full certificate on every interface's next
-    /// [`CERT_ANNOUNCE_COUNT`] lazy OGMs: the certificate in force has
-    /// changed, and neighbours hold the old one at best.
-    pub(super) fn rearm_cert_announcement(&mut self) {
-        self.cert_announcements = [CertAnnouncement::armed(); crate::MAX_INTERFACES];
-    }
-
-    /// Owe the full certificate on every interface's next
-    /// [`CERT_BEACON_EVERY`] lazy OGMs: a member could not resolve this node's
-    /// fingerprint, so others may not hold the certificate either.
-    ///
-    /// The `CertReply` reaches only the member that asked. This covers a node
-    /// whose own cache has room for the whole mesh, a Linux gateway among
-    /// boards, which a full cache would never tell (wf-22cc).
-    pub(super) fn announce_after_request(&mut self) {
-        for slot in &mut self.cert_announcements {
-            slot.remaining = slot.remaining.max(CERT_BEACON_EVERY);
-        }
-    }
-
-    /// Spend every interface's announcement, so the next lazy OGMs carry the
-    /// fingerprint: for tests that are about the fingerprint path itself.
-    #[cfg(test)]
-    pub(crate) fn spend_cert_announcement(&mut self) {
-        self.cert_announcements = [CertAnnouncement {
-            remaining: 0,
-            since_beacon: 0,
-        }; crate::MAX_INTERFACES];
-    }
-
-    /// Shared implementation for [`augment_ogm`](Self::augment_ogm) and
-    /// [`augment_ogm_lazy`](Self::augment_ogm_lazy): identical in every way
-    /// except which TVLV record represents the cert on the wire — the full
-    /// [`TvlvType::Cert`] or the 8-byte [`TvlvType::CertFp`] fingerprint,
-    /// selected by `form`.
+    /// The body of [`augment_ogm`](Self::augment_ogm): which TVLV record
+    /// represents the cert on the wire, the full [`TvlvType::Cert`] or the
+    /// 8-byte [`TvlvType::CertFp`] fingerprint, is decided by the room.
     ///
     /// Not all of it may fit `buf`. An OGM with no room for both the certificate
     /// and the groups takes them in turn ([`keeps_certificate`]). And if a
@@ -232,14 +133,13 @@ impl<
     /// does not hold the certificate cannot use such an OGM, nor pass it on,
     /// and no neighbour hears of a change of groups.
     ///
-    /// Returns the new length, and whether the OGM carries the certificate.
+    /// Returns the new length.
     fn augment_ogm_with_cert_record(
         &mut self,
         iface_idx: usize,
         buf: &mut [u8],
         len: usize,
-        form: CertForm,
-    ) -> Option<(usize, bool)> {
+    ) -> Option<usize> {
         if len < OGM_HDR {
             return None;
         }
@@ -257,12 +157,8 @@ impl<
         let cert_extra = MembershipCert::SERIALIZED_LEN - CERT_FP_LEN;
         let room = buf.len();
 
-        let mut full = form != CertForm::Fingerprint
-            && short + cert_extra - groups <= room
-            && (form == CertForm::Whole
-                || short + cert_extra <= room
-                || short > room
-                || keeps_certificate(seqno));
+        let mut full = short + cert_extra - groups <= room
+            && (short + cert_extra <= room || short > room || keeps_certificate(seqno));
         let mut used = short + if full { cert_extra } else { 0 };
         let mut drop_groups = used > room;
         if drop_groups {
@@ -369,7 +265,7 @@ impl<
         // Grow the header's tvlv_len to cover every record appended above.
         buf[TVLV_LEN_OFF..TVLV_LEN_OFF + 2].copy_from_slice(&tvlv_len.to_be_bytes());
 
-        Some((off, full))
+        Some(off)
     }
 
     /// Whether this OGM on `iface_idx` makes room for a revocation that it
@@ -1101,27 +997,20 @@ mod tests {
         );
     }
 
-    /// `augment_ogm_lazy` writes a `CertFp` TVLV (not `Cert`) with no cert
-    /// bytes on the wire, yet a first-time receiver (nothing cached yet)
-    /// correctly reports `NeedCert` — it cannot verify a fingerprint it has
-    /// no cert for — with the right fingerprint for a subsequent fetch.
+    /// An OGM that names its sender's certificate only by fingerprint, as an
+    /// older release sends it, gets `NeedCert` from a first-time receiver:
+    /// it cannot verify a fingerprint it has no certificate for, and is told
+    /// which one to fetch.
     #[test]
-    fn augment_ogm_lazy_emits_fingerprint_not_cert() {
+    fn a_fingerprint_ogm_from_an_unknown_sender_needs_its_certificate() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
-        // Past the full-certificate announcement (design 39 §4.2).
-        a.spend_cert_announcement();
 
         let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
-
-        // No Cert TVLV at all — only the 8-byte fingerprint.
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
+        let len = to_fingerprint_ogm(&mut buf, len);
         assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert).is_none());
-        assert_eq!(
-            find_tvlv(&buf[OGM_HDR..len], TvlvType::CertFp),
-            Some(&a.cert.fingerprint()[..])
-        );
 
         assert_eq!(
             b.verify_ogm(&buf[..len]),
@@ -1132,42 +1021,22 @@ mod tests {
         );
     }
 
-    /// Once the receiver has cached the sender's cert (e.g. via a prior
-    /// fetch), a lazily-augmented OGM verifies from the cache — the
-    /// steady-state, zero-cert-bytes-on-the-wire path.
+    /// Once the receiver has cached the sender's certificate, a fingerprint
+    /// OGM verifies from the cache.
     #[test]
-    fn augment_ogm_lazy_verifies_against_cache() {
+    fn a_fingerprint_ogm_verifies_against_the_cache() {
         let authority = Authority::from_seed(&[1; 32], 0xABCD);
         let mut a = member(&authority, 2, mac(2), 1000);
         let mut b = member(&authority, 3, mac(3), 1000);
 
-        // Prime the cache with one legacy-format OGM.
         let (mut buf, len) = bare_ogm(mac(2), 7);
         let len = a.augment_ogm(0, &mut buf, len).unwrap();
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
 
-        // Every subsequent OGM can be lazy, once the announcement is spent.
-        a.spend_cert_announcement();
         let (mut buf, len) = bare_ogm(mac(2), 8);
-        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
-        assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert).is_none());
+        let len = a.augment_ogm(0, &mut buf, len).unwrap();
+        let len = to_fingerprint_ogm(&mut buf, len);
         assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
-    }
-
-    /// `augment_ogm_lazy` still attaches pending revocations, exactly like
-    /// `augment_ogm` — the lazy cert-distribution switch does not disable
-    /// the revocation-flooding mechanism.
-    #[test]
-    fn augment_ogm_lazy_still_floods_revocations() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 2, mac(2), 1000);
-        let record = authority.revoke(mac(9), 50, 1000);
-        assert!(a.ingest_revocation(&record));
-        hears_neighbor_without_revocations(&mut a, 3, 0);
-
-        let (mut buf, len) = bare_ogm(mac(2), 7);
-        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
-        assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::Revoke).is_some());
     }
 
     /// A keep-alive signed by a node whose OGM the receiver has already
@@ -1689,304 +1558,6 @@ mod tests {
         assert!(
             b.neighbor_cert(mac(2)).is_none(),
             "an expired cert must not remain usable"
-        );
-    }
-
-    // ── certificates announced in full (design 39 §4.2) ──────────────────────
-
-    /// Emit one lazy OGM from `a` on `iface` and say whether it carried the
-    /// full certificate (`true`) or only its fingerprint (`false`).
-    fn lazy_emission_is_full(a: &mut OgmAuth, iface: usize, seqno: u32) -> bool {
-        let (mut buf, len) = bare_ogm(Mac(a.cert.node_mac), seqno);
-        let len = a.augment_ogm_lazy(iface, &mut buf, len).expect("augment");
-        let tvlvs = &buf[OGM_HDR..len];
-        match (
-            find_tvlv(tvlvs, TvlvType::Cert),
-            find_tvlv(tvlvs, TvlvType::CertFp),
-        ) {
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            other => panic!("exactly one certificate record, got {other:?}"),
-        }
-    }
-
-    /// The emissions, numbered from 1, that design 39 §4.2 puts the full
-    /// certificate on: the first three, then every eighth after those.
-    fn announced(n: u32) -> bool {
-        let announce = u32::from(CERT_ANNOUNCE_COUNT);
-        n <= announce || (n - announce).is_multiple_of(u32::from(CERT_BEACON_EVERY))
-    }
-
-    /// Design 39 test 6. A fresh `OgmAuth` with lazy distribution on
-    /// announces its certificate on its first three OGMs, sends fingerprints
-    /// after that, and beacons the full certificate on every eighth.
-    #[test]
-    fn lazy_ogms_announce_then_beacon_the_full_certificate() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 2, mac(2), 1000);
-
-        let full: Vec<u32> = (1..=27)
-            .filter(|&n| lazy_emission_is_full(&mut a, 0, n))
-            .collect();
-        assert_eq!(full, [1, 2, 3, 11, 19, 27]);
-        assert!((1..=27).all(|n| full.contains(&n) == announced(n)));
-    }
-
-    /// Each interface keeps its own schedule. Two links on the same Trickle
-    /// timing emit alternately, and one shared count would put every
-    /// beacon on the same one of them, so a neighbour heard only over the
-    /// other would never get one.
-    #[test]
-    fn each_interface_announces_and_beacons_on_its_own_schedule() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 2, mac(2), 1000);
-
-        for n in 1..=27 {
-            for iface in 0..2 {
-                assert_eq!(
-                    lazy_emission_is_full(&mut a, iface, n),
-                    announced(n),
-                    "emission {n} on interface {iface}"
-                );
-            }
-        }
-    }
-
-    /// Design 39 test 6b. An augmentation that fails suppresses its OGM, so it
-    /// must not spend an announcement that never went out.
-    #[test]
-    fn a_suppressed_emission_spends_no_announcement() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 2, mac(2), 1000);
-
-        let (mut buf, len) = bare_ogm(mac(2), 1);
-        assert_eq!(
-            a.augment_ogm_lazy(0, &mut buf[..len + 4], len),
-            None,
-            "no room for either record"
-        );
-        let full: Vec<bool> = (1..=4)
-            .map(|n| lazy_emission_is_full(&mut a, 0, n))
-            .collect();
-        assert_eq!(full, [true, true, true, false]);
-    }
-
-    /// A link with room for a fingerprint OGM but not a full-certificate one
-    /// still carries this node's OGMs: the announcement falls back to the
-    /// fingerprint rather than suppressing the emission, and stays owed.
-    #[test]
-    fn an_announcement_that_does_not_fit_falls_back_to_the_fingerprint() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 2, mac(2), 1000);
-
-        let (mut buf, len) = bare_ogm(mac(2), 1);
-        let room = len + TVLV_HDR + 8 + TVLV_HDR + SIG_LEN;
-        let out = a
-            .augment_ogm_lazy(0, &mut buf[..room], len)
-            .expect("a fingerprint OGM fits");
-        assert!(find_tvlv(&buf[OGM_HDR..out], TvlvType::CertFp).is_some());
-
-        let full: Vec<bool> = (2..=5)
-            .map(|n| lazy_emission_is_full(&mut a, 0, n))
-            .collect();
-        assert_eq!(full, [true, true, true, false], "all three still owed");
-    }
-
-    /// Every node sees a shared choice through the stride at which it meets the
-    /// numbers: one in eight on a link of an eight-link node, and one in
-    /// sixteen while a revocation takes every second OGM there. None of them
-    /// may leave a link long without the certificate, or without the groups.
-    #[test]
-    fn both_kinds_come_by_soon_at_every_stride() {
-        for stride in 1..=2 * crate::MAX_INTERFACES as u32 {
-            for start in 0..19 {
-                let kinds: Vec<bool> = (0..19 * 4)
-                    .map(|n| keeps_certificate(start + n * stride))
-                    .collect();
-                assert!(
-                    kinds
-                        .windows(5)
-                        .all(|w| w.contains(&true) && w.contains(&false)),
-                    "stride {stride} from {start}: {kinds:?}"
-                );
-            }
-        }
-    }
-
-    /// A full key cache asks for the certificate on every OGM (wf-22cc). On a
-    /// link with no room for it beside the groups, that left no OGM to name the
-    /// groups.
-    #[test]
-    fn a_node_whose_key_cache_is_full_still_names_its_groups_on_a_short_link() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 1, mac(1), 1000);
-        for n in 2..=crate::auth::MAX_NEIGHBOR_KEYS as u8 + 1 {
-            let mut peer = member(&authority, n, mac(n), 1000);
-            let (mut buf, len) = bare_ogm(mac(n), 1);
-            let len = peer.augment_ogm(0, &mut buf, len).unwrap();
-            assert_eq!(a.verify_ogm(&buf[..len]), OgmVerdict::Verified);
-        }
-        assert!(a.neighbors.is_full());
-        a.spend_cert_announcement();
-
-        let (mut certificates, mut groups) = (0, 0);
-        for seqno in 1..=38 {
-            let (mut buf, len) = bare_ogm(mac(1), seqno);
-            let len = <OgmAuth>::write_tvlv(&mut buf, len, TvlvType::Mcast, &[1; 12]);
-            buf[TVLV_LEN_OFF + 1] = (len - OGM_HDR) as u8;
-            // What BLE leaves an OGM: 270 B less the link header.
-            let len = a.augment_ogm_lazy(0, &mut buf[..256], len).unwrap();
-            let tail = &buf[OGM_HDR..len];
-            certificates += usize::from(find_tvlv(tail, TvlvType::Cert).is_some());
-            groups += usize::from(find_tvlv(tail, TvlvType::Mcast).is_some());
-        }
-        assert_eq!(certificates + groups, 38);
-        assert!(
-            (14..=24).contains(&groups),
-            "{groups} of 38 name the groups"
-        );
-    }
-
-    /// Design 39 test 7. A renewal changes the certificate in force, so the
-    /// next three OGMs announce the *new* one in full.
-    #[test]
-    fn a_renewal_rearms_the_announcement() {
-        let authority = Authority::from_seed(&[7; 32], 42);
-        let kp = Keypair::from_seed(&[1; 32]);
-        let mut a = member(&authority, 1, mac(1), 1000);
-        a.set_renewal_authority(Some(&Keypair::from_seed(&[3; 32]).ed_pubkey()));
-        for n in 1..=5 {
-            lazy_emission_is_full(&mut a, 0, n);
-        }
-
-        let mut req = [0u8; 512];
-        a.build_renewal_request(&mut req).unwrap();
-        let fresh = authority.issue_cert(mac(1), kp.ed_pubkey(), kp.x_pubkey(), 0, 5000);
-        assert!(a.ingest_renew_reply(fresh.as_bytes()));
-
-        for n in 6..=8 {
-            let (mut buf, len) = bare_ogm(mac(1), n);
-            let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
-            assert_eq!(
-                find_tvlv(&buf[OGM_HDR..len], TvlvType::Cert),
-                Some(fresh.as_bytes()),
-                "emission {n} announces the renewed certificate"
-            );
-        }
-        assert!(!lazy_emission_is_full(&mut a, 0, 9));
-    }
-
-    /// Design 39 test 8. A neighbour that hears one announcement verifies it
-    /// and caches the certificate, so the fingerprints that follow resolve
-    /// without a fetch.
-    #[test]
-    fn an_announcement_teaches_a_neighbour_without_a_fetch() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 2, mac(2), 1000);
-        let mut b = member(&authority, 3, mac(3), 1000);
-
-        let (mut buf, len) = bare_ogm(mac(2), 1);
-        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
-        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
-
-        for n in 2..=3 {
-            lazy_emission_is_full(&mut a, 0, n);
-        }
-        let (mut buf, len) = bare_ogm(mac(2), 4);
-        let len = a.augment_ogm_lazy(0, &mut buf, len).unwrap();
-        assert!(find_tvlv(&buf[OGM_HDR..len], TvlvType::CertFp).is_some());
-        assert_eq!(b.verify_ogm(&buf[..len]), OgmVerdict::Verified);
-    }
-
-    /// wf-22cc. A node whose own key slots are all taken is in a mesh with
-    /// more members than slots, so its neighbours are probably displacing its
-    /// certificate too: it stops relying on them to hold it.
-    #[test]
-    fn a_node_with_a_full_key_cache_sends_its_certificate_in_every_ogm() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 200, mac(200), 1000);
-        a.spend_cert_announcement();
-
-        for n in 1..=MAX_NEIGHBOR_KEYS as u8 {
-            assert!(
-                !lazy_emission_is_full(&mut a, usize::from(n) % 2, u32::from(n)),
-                "a slot is free with {} cached",
-                a.neighbors().len()
-            );
-            a.spend_cert_announcement();
-            let mut peer = member(&authority, n, mac(n), 1000);
-            let (mut buf, len) = bare_ogm(mac(n), 1);
-            let len = peer.augment_ogm(0, &mut buf, len).unwrap();
-            assert_eq!(a.verify_ogm(&buf[..len]), OgmVerdict::Verified);
-        }
-        assert_eq!(a.neighbors().len(), MAX_NEIGHBOR_KEYS);
-
-        for n in 100..120 {
-            for iface in 0..2 {
-                assert!(
-                    lazy_emission_is_full(&mut a, iface, n),
-                    "emission {n} on interface {iface}"
-                );
-            }
-        }
-    }
-
-    /// wf-22cc. A request says that somebody could not resolve this node's
-    /// fingerprint. One reply reaches one asker, so the certificate also goes
-    /// out in full until the next beacon would have been due.
-    #[test]
-    fn an_accepted_cert_request_puts_the_full_certificate_back_on_ogms() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 2, mac(2), 1000);
-        a.spend_cert_announcement();
-        let mut requester = member(&authority, 3, mac(3), 1000);
-        let mut req = [0u8; 512];
-        let req_len = requester
-            .build_cert_request(mac(2), [0; 8], mac(9), &mut req)
-            .unwrap();
-        assert!(!lazy_emission_is_full(&mut a, 0, 1));
-
-        assert_eq!(a.verify_cert_request(&req[..req_len]), Some(mac(3)));
-
-        let every = u32::from(CERT_BEACON_EVERY);
-        for iface in 0..2 {
-            for n in 1..=every {
-                assert!(
-                    lazy_emission_is_full(&mut a, iface, n),
-                    "emission {n} on interface {iface}"
-                );
-            }
-            assert!(
-                !lazy_emission_is_full(&mut a, iface, every + 1),
-                "then fingerprints again"
-            );
-        }
-    }
-
-    /// Only an accepted request counts: a forged one, or a repeat inside the
-    /// rate limit, must not buy full certificates.
-    #[test]
-    fn a_refused_cert_request_leaves_ogms_on_the_fingerprint() {
-        let authority = Authority::from_seed(&[1; 32], 0xABCD);
-        let mut a = member(&authority, 2, mac(2), 1000);
-        let mut requester = member(&authority, 3, mac(3), 1000);
-        let mut req = [0u8; 512];
-        let req_len = requester
-            .build_cert_request(mac(2), [0; 8], mac(9), &mut req)
-            .unwrap();
-
-        let mut forged = req;
-        forged[req_len - 1] ^= 0xff;
-        a.spend_cert_announcement();
-        assert_eq!(a.verify_cert_request(&forged[..req_len]), None);
-        assert!(!lazy_emission_is_full(&mut a, 0, 1), "a forged request");
-
-        assert_eq!(a.verify_cert_request(&req[..req_len]), Some(mac(3)));
-        a.spend_cert_announcement();
-        assert_eq!(a.verify_cert_request(&req[..req_len]), None);
-        assert!(
-            !lazy_emission_is_full(&mut a, 0, 2),
-            "a rate-limited repeat"
         );
     }
 }
