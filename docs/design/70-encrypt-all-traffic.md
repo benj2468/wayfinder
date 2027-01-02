@@ -98,10 +98,10 @@ The second line is what BATMAN's unicast carries as its payload, the same over e
 - **Only members' own addresses.** Nothing on `main` knows which machine sits behind which node: a
   destination with no route is taken to be one hop away (`libs/wayfinder/src/lib.rs:3710`). So a
   machine bridged behind a node's TAP, such as one on the Orin's Ethernet port after wf-r5on, has no
-  member to seal for. Under `strict` its unicast is dropped both ways; under `check` it goes plain and
-  is counted. Reaching it needs a signed announcement of which node a machine is behind, with the same
-  problem as §3.6 one layer down (a member could announce another's machine). That is wf-cl1m's own
-  design.
+  member to seal for. Its unicast does not arrive in either mode, sealed or plain: the sender puts the
+  machine's MAC in the BATMAN destination, and the bridge node relays it, finds no route and drops it
+  (design 79 §1, run in `wayfinder-test`). Design 79 reaches it on a plain mesh, addressed to the
+  bridge node, and design 78 seals it, with the whole Ethernet frame inside.
 - **Revoking** a member drops its session as soon as the revocation arrives (checked every second).
 - **Never plain by accident.** With encryption on, a frame for a member with no session waits for
   the handshake or is dropped, and a unicast frame that comes from a member without end-to-end
