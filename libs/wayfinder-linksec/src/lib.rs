@@ -38,6 +38,12 @@ pub const MAX_INTERFACES: usize = 8;
 /// replace it.
 pub const RETRY_MS: u64 = 5_000;
 
+/// Requests and answers each interface's budget holds beyond one per certified
+/// neighbour, so that one lost key message is asked for again after
+/// [`RETRY_MS`] rather than after a whole refill period (wf-qft1). The spare
+/// refills with the rest, so a flood's steady rate does not change.
+const SPARE: u32 = 1;
+
 /// The source of sender keys and nonces.
 ///
 /// A weak or repeating source repeats every key on every boot, which is total
@@ -336,8 +342,9 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
         *slot = Some(Interface {
             config,
             sender,
-            requests: 0,
-            answers: 0,
+            // The spare (`SPARE`): nobody is certified here yet.
+            requests: SPARE,
+            answers: SPARE,
             // A rebooted node knows nobody yet.
             need_certs: 1,
             strangers: 1,
@@ -466,10 +473,10 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
             self.forget(mac);
         }
         for n in 0..MAX_INTERFACES {
-            let cap = self.peer_count(n as u8);
+            let (cap, peers) = (self.budget_cap(n as u8), self.peer_count(n as u8));
             if let Some(i) = self.interfaces[n].as_mut() {
                 i.sender = mint(&mut self.entropy);
-                (i.requests, i.answers, i.need_certs) = (cap, cap, cap.max(1));
+                (i.requests, i.answers, i.need_certs) = (cap, cap, peers.max(1));
                 i.strangers = 1;
                 i.refilled_ms = now_ms;
             }
@@ -489,20 +496,26 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
         self.peers.iter().filter(|p| p.iface == iface).count() as u32
     }
 
+    /// The most requests or answers `iface` may hold: one per certified
+    /// neighbour, and the spare.
+    fn budget_cap(&self, iface: u8) -> u32 {
+        self.peer_count(iface) + SPARE
+    }
+
     fn clamp_budgets(&mut self) {
         for n in 0..MAX_INTERFACES {
-            let cap = self.peer_count(n as u8);
+            let (cap, peers) = (self.budget_cap(n as u8), self.peer_count(n as u8));
             if let Some(i) = self.interfaces[n].as_mut() {
                 i.requests = i.requests.min(cap);
                 i.answers = i.answers.min(cap);
-                i.need_certs = i.need_certs.min(cap.max(1));
+                i.need_certs = i.need_certs.min(peers.max(1));
             }
         }
     }
 
     /// Give back one of each budget for every whole period that has passed.
     fn refill(&mut self, iface: u8, now_ms: u64) {
-        let cap = self.peer_count(iface);
+        let (cap, peers) = (self.budget_cap(iface), self.peer_count(iface));
         let Some(i) = self
             .interfaces
             .get_mut(usize::from(iface))
@@ -518,7 +531,7 @@ impl<E: Entropy, const PEERS: usize, const SAS: usize> LinkSec<E, PEERS, SAS> {
         let add = u32::try_from(n).unwrap_or(u32::MAX);
         i.requests = i.requests.saturating_add(add).min(cap);
         i.answers = i.answers.saturating_add(add).min(cap);
-        i.need_certs = i.need_certs.saturating_add(add).min(cap.max(1));
+        i.need_certs = i.need_certs.saturating_add(add).min(peers.max(1));
         i.strangers = 1;
         i.refilled_ms += n * period;
     }

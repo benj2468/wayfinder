@@ -452,7 +452,9 @@ the rule the crate follows, and its tests pin it.
    resent.** A recorded message must cost no airtime on any later day, and a
    cache of answers is per-request state a forger can fill. What it costs: a
    lost answer is recovered only by the requester's own retry, after
-   `RETRY_MS` (5 s) and under a new nonce (wf-qft1).
+   `RETRY_MS` (5 s) and under a new nonce. Each interface's budget holds one
+   spare request and one spare answer beyond one per neighbour, so that retry
+   is not refused even when the node has a single neighbour (wf-qft1).
 2. **A certificate from a MAC that is not a neighbour on that interface is
    answered at most once per refill period and interface**, with no peer
    slot, no budget, no request of ours and no place in the certificate cache.
@@ -490,9 +492,9 @@ the rule the crate follows, and its tests pin it.
    until the answer lands. What it costs: while a neighbour's renewed
    certificate is not yet the one we hold, an outsider who heard our request
    spends that verify with one spoiled copy of the answer, and the genuine
-   answer is then refused (`RateLimited`). We ask again only after the
-   neighbour's answer budget refills, up to 5 minutes later: wf-qft1's lost
-   answer, on demand. No limit on unpaid verifies avoids it, since the
+   answer is then refused (`RateLimited`). We ask again after `RETRY_MS`
+   (5 s), from the spare (item 1); a second spoiled answer in a row costs a
+   wait for the refill, up to 5 minutes. No limit on unpaid verifies avoids it, since the
    forger can spend any such limit first. An answer whose certificate we
    already hold is never checked, so a forgery cannot void it.
 

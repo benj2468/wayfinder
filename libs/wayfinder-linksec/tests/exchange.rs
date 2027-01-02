@@ -248,8 +248,8 @@ fn a_flood_of_forged_frames_stays_within_the_budget() {
         forged.body[1..5].copy_from_slice(&i.to_be_bytes());
         sent += b.hear(&forged, u64::from(i) * 100).1.len();
     }
-    // One at once, then one every five minutes.
-    assert_eq!(sent, 2);
+    // One at once and the spare after `RETRY_MS`, then one every five minutes.
+    assert_eq!(sent, 3);
 }
 
 #[test]
@@ -266,7 +266,8 @@ fn a_flood_of_requests_is_answered_within_the_budget_and_keeps_no_state() {
         forged.src = Mac([2, 0, 0, 0, i as u8, 1]);
         assert!(a.hear(&forged, u64::from(i)).1.is_empty());
     }
-    assert_eq!(answers, 1);
+    // The neighbour's answer and the spare.
+    assert_eq!(answers, 2);
     assert_eq!(a.sec.keys_held(), 0);
 }
 
@@ -324,8 +325,11 @@ fn a_revocation_drops_that_certificates_keys_mints_new_ones_and_refuses_it() {
 fn a_new_revocation_refills_the_budget_and_a_forgotten_neighbor_costs_anew() {
     let (mut a, mut b) = pair();
     exchange(&mut a, &mut b, 0);
-    // The one request is spent; a new key of A's must wait five minutes.
+    // The spare goes on the first new key of A's; a second must wait five
+    // minutes.
     a.sec.on_revocation([9; 8], 1);
+    assert_eq!(b.hear(&a.broadcast(b"x"), 2).1.len(), 1);
+    a.sec.on_revocation([8; 8], 3);
     let f = a.broadcast(b"x");
     assert!(b.hear(&f, 10_000).1.is_empty());
     b.sec.on_revocation([9; 8], 10_000);
@@ -366,9 +370,11 @@ fn a_neighbor_with_no_key_goes_before_a_rekey() {
     hub.learn(&c);
     c.learn(&hub);
     exchange(&mut b, &mut hub, 0);
-    // C's answer is lost, so the hub still holds no key for it.
+    // C's answer is lost, and so is the spare's retry, so the hub still
+    // holds no key for it.
     let lost = request(&mut c, &mut hub, 1);
     assert_eq!(lost.dst, c.mac);
+    assert_eq!(request(&mut c, &mut hub, 5_001).dst, c.mac);
     b.sec.on_revocation([9; 8], 2);
     assert!(hub.hear(&c.broadcast(b"x"), 200_000).1.is_empty());
     // One request has refilled: it is C's, although B asks first.
@@ -440,8 +446,8 @@ fn a_flood_of_spoiled_certificates_costs_a_signature_check_only_within_the_budge
             assert!(a.hear(&forged, u64::from(i)).1.is_empty());
         }
     }
-    // One answer for the neighbour, one for a stranger.
-    assert_eq!(a.members.verifies.get(), 2);
+    // One answer for the neighbour and the spare, one for a stranger.
+    assert_eq!(a.members.verifies.get(), 3);
 }
 
 /// The same for the answers to a request of ours: its nonce is in the clear
