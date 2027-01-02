@@ -36,6 +36,7 @@ use wayfinder::MAX_INTERFACES;
 use wayfinder::McastPlan;
 use wayfinder::auth::MAX_TRAILER_LEN;
 use wayfinder::auth::VerifiedRenewal;
+use wayfinder::class::Classified;
 use wayfinder::config::TrickleConfig;
 use wayfinder::features::LinkFeatures;
 use wayfinder::interfaces::frame::LinkFrame;
@@ -47,6 +48,7 @@ use wayfinder::wayfinder_auth::MembershipCert;
 use wayfinder_driver_core::Egress;
 use wayfinder_driver_core::MeshSink;
 use wayfinder_driver_core::OutgoingFrame;
+use wayfinder_driver_core::egress_class;
 use wayfinder_driver_core::handle_mesh_frame;
 use wayfinder_driver_core::plan_dispatch;
 use wayfinder_driver_core::poll_due_challenges;
@@ -657,6 +659,36 @@ impl Driver {
     /// Pop the next payload delivered to the local host, if any.
     pub fn poll_local(&mut self) -> Option<Vec<u8>> {
         self.local_rx.pop_front()
+    }
+
+    /// The class of `frame`, one [`poll_egress`](Self::poll_egress) returned,
+    /// by the rule the dispatcher gated it by ([`egress_class`]). Reads the
+    /// router and changes nothing, so a simulator can cap a radio's queue by
+    /// class without a copy of the rule (design 80 §3.1).
+    pub fn classify(&self, frame: &[u8]) -> Result<Classified, MalformedFrameError> {
+        let frame = LinkFrame::ref_from_bytes(frame).map_err(|_| MalformedFrameError)?;
+        Ok(egress_class(
+            &self.router,
+            frame.protocol.get(),
+            &frame.payload,
+        ))
+    }
+
+    /// Take back `frame`, one [`poll_egress`](Self::poll_egress) returned that
+    /// will not be sent, as the dispatcher takes back a frame it refuses: its
+    /// design 36 sent count toward its next hop when auth is on, and its
+    /// tracked number when it is this node's own tracked data. Otherwise its
+    /// destination would report it lost and blame a next hop that never saw
+    /// it (design 80 §3.1.1).
+    pub fn void_sent(&mut self, frame: &[u8]) -> Result<(), MalformedFrameError> {
+        let frame = LinkFrame::ref_from_bytes(frame).map_err(|_| MalformedFrameError)?;
+        if let Some(auth) = self.router.auth_mut() {
+            auth.void_directed_sent(frame.dst, &frame.payload);
+        }
+        if frame.protocol.get() == wayfinder::DEFAULT_BATMAN_ETHER_TYPE {
+            self.router.void_tracked(&frame.payload);
+        }
+        Ok(())
     }
 }
 

@@ -3,7 +3,6 @@
 use core::time::Duration;
 use std::sync::Arc;
 
-use interfaces::frame::LinkFrame;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -15,7 +14,6 @@ use wayfinder_alarm::SharedBoard;
 use wayfinder_alarm::with_board;
 use wayfinder_server::PolledServer;
 use wayfinder_tick_driver::Driver;
-use zerocopy::FromBytes;
 
 use crate::auth::PyKeypair;
 use crate::auth::PyMembershipCert;
@@ -168,17 +166,27 @@ impl PyDriver {
     }
 
     /// Take back `frame`, one [`poll_egress`](Self::poll_egress) returned that
-    /// will not be sent, so this node does not count it as lost by the
-    /// neighbour it was for. Raises `MalformedFrameError` if `frame` doesn't
-    /// parse as an on-wire link frame.
+    /// will not be sent: its sent count toward its next hop, and its tracked
+    /// number if it is this node's own tracked data, so this node does not
+    /// count it as lost by the neighbour it was for. Raises
+    /// `MalformedFrameError` if `frame` doesn't parse as an on-wire link frame.
     fn void_sent(&mut self, frame: &[u8]) -> PyResult<()> {
-        let frame = LinkFrame::ref_from_bytes(frame).map_err(|_| {
-            MalformedFrameError::new_err("frame does not parse as a well-formed on-wire link frame")
-        })?;
-        if let Some(auth) = self.inner.router_mut().auth_mut() {
-            auth.void_directed_sent(frame.dst, &frame.payload);
-        }
-        Ok(())
+        self.inner.void_sent(frame).map_err(malformed)
+    }
+
+    /// The class of `frame`, one [`poll_egress`](Self::poll_egress) returned,
+    /// by the rule the node's dispatcher gates it by: `"control"`, `"urgent"`,
+    /// `"normal"` or `"bulk"` (design 80 §3.1). Reads the router and changes
+    /// nothing. Raises `MalformedFrameError` if `frame` doesn't parse as an
+    /// on-wire link frame.
+    fn classify(&self, frame: &[u8]) -> PyResult<&'static str> {
+        use wayfinder::class::TrafficClass;
+        Ok(match self.inner.classify(frame).map_err(malformed)?.class {
+            TrafficClass::Control => "control",
+            TrafficClass::Urgent => "urgent",
+            TrafficClass::Normal => "normal",
+            TrafficClass::Bulk => "bulk",
+        })
     }
 
     /// Pop the next frame staged for transmission on interface `idx`, if any
@@ -447,4 +455,9 @@ impl PyDriver {
             None => None,
         }
     }
+}
+
+/// The Python error for a frame that does not parse as an on-wire link frame.
+fn malformed(_: wayfinder_tick_driver::MalformedFrameError) -> PyErr {
+    MalformedFrameError::new_err("frame does not parse as a well-formed on-wire link frame")
 }

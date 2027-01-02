@@ -311,8 +311,16 @@ class PyDriver:
     def tick(self, now_ms: float) -> None: ...
     def poll_egress(self, idx: int) -> bytes | None: ...
     def void_sent(self, frame: bytes) -> None:
-        """Take back `frame`, one `poll_egress` returned that will not be sent,
-        so this node does not count it as lost by the neighbour it was for."""
+        """Take back `frame`, one `poll_egress` returned that will not be sent:
+        its sent count toward its next hop, and its tracked number if it is this
+        node's own tracked data, so this node does not count it as lost by the
+        neighbour it was for."""
+
+    def classify(self, frame: bytes) -> str:
+        """The class of `frame`, one `poll_egress` returned, by the rule the
+        node's dispatcher gates it by: `"control"`, `"urgent"`, `"normal"` or
+        `"bulk"`. Reads the router and changes nothing; raises
+        `MalformedFrameError` on a frame that does not parse."""
 
     def poll_local(self) -> bytes | None: ...
     def originator_table(self) -> list[PyOriginatorRecord]:
